@@ -4,8 +4,8 @@ A standalone QuickJS bytecode disassembler and decompiler written in Rust.
 It parses QuickJS compiled bytecode directly, without linking against
 QuickJS, and rebuilds readable JavaScript that behaves like the original.
 
-Version 7 is a rewrite of the original C implementation, which is kept in
-[`legacy/`](legacy) for reference.
+Version 7 is a rewrite of the original C implementation, which is kept on
+the [`legacy`](../../tree/legacy) branch for reference.
 
 ## Features
 
@@ -134,7 +134,6 @@ tests/
 tools/
 ├── gen_tables.py        regenerates src/bytecode/tables.rs
 └── *.h, *.txt           vendored QuickJS headers / Frida opcode list
-legacy/                  the previous C implementation
 ```
 
 ### Opcode and atom tables
