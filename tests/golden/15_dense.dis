@@ -1,0 +1,53 @@
+
+  ; ===== Function #1: function <eval> =====
+  ;   args=0  vars=1  defined_args=0  stack_size=5
+  ;   closure_vars=0  cpool=0  bytecode_len=126  locals=1
+  ;   js_mode=0x00  func_kind=0  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=15_dense.js  line=1  pc2line_len=5
+  ; ----- Locals / Args (1) -----
+  ;   [ 0] <ret>                scope=0 next=-1 kind=0 
+  ; ----- Bytecode (126 bytes) -----
+  [0x0000] check_define_var         x 128    ; stack -0 +0
+  [0x0006] check_define_var         y 128    ; stack -0 +0
+  [0x000C] check_define_var         z 128    ; stack -0 +0
+  [0x0012] define_var               x 130    ; stack -0 +0
+  [0x0018] define_var               y 130    ; stack -0 +0
+  [0x001E] define_var               z 130    ; stack -0 +0
+  [0x0024] push_1                      ; stack -0 +1
+  [0x0025] push_2                      ; stack -0 +1
+  [0x0026] push_3                      ; stack -0 +1
+  [0x0027] mul                         ; stack -2 +1
+  [0x0028] add                         ; stack -2 +1
+  [0x0029] push_4                      ; stack -0 +1
+  [0x002A] push_2                      ; stack -0 +1
+  [0x002B] div                         ; stack -2 +1
+  [0x002C] sub                         ; stack -2 +1
+  [0x002D] put_var_init             x    ; stack -1 +0
+  [0x0032] get_var                  x    ; stack -0 +1
+  [0x0037] push_2                      ; stack -0 +1
+  [0x0038] shl                         ; stack -2 +1
+  [0x0039] push_i16                 255    ; stack -0 +1
+  [0x003C] or                          ; stack -2 +1
+  [0x003D] put_var_init             y    ; stack -1 +0
+  [0x0042] get_var                  x    ; stack -0 +1
+  [0x0047] push_0                      ; stack -0 +1
+  [0x0048] gt                          ; stack -2 +1
+  [0x0049] if_false8                -> 0x0055    ; stack -1 +0
+  [0x004B] get_var                  y    ; stack -0 +1
+  [0x0050] push_i8                  15    ; stack -0 +1
+  [0x0052] and                         ; stack -2 +1
+  [0x0053] goto8                    -> 0x005B    ; stack -0 +0
+  [0x0055] get_var                  y    ; stack -0 +1
+  [0x005A] not                         ; stack -1 +1
+  [0x005B] put_var_init             z    ; stack -1 +0
+  [0x0060] get_var                  console    ; stack -0 +1
+  [0x0065] get_field2               log    ; stack -1 +2
+  [0x006A] get_var                  x    ; stack -0 +1
+  [0x006F] get_var                  y    ; stack -0 +1
+  [0x0074] get_var                  z    ; stack -0 +1
+  [0x0079] call_method              nargs=3    ; stack -2 +1
+  [0x007C] set_loc0                    ; stack -1 +1
+  [0x007D] return                      ; stack -1 +0
+  ; ===== End Function #1 =====
+

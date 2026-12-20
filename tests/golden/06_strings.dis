@@ -1,0 +1,139 @@
+
+  ; ===== Function #1: function <eval> =====
+  ;   args=0  vars=1  defined_args=0  stack_size=10
+  ;   closure_vars=0  cpool=0  bytecode_len=556  locals=1
+  ;   js_mode=0x00  func_kind=0  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=06_strings.js  line=1  pc2line_len=22
+  ; ----- Locals / Args (1) -----
+  ;   [ 0] <ret>                scope=0 next=-1 kind=0 
+  ; ----- Bytecode (556 bytes) -----
+  [0x0000] check_define_var         s 128    ; stack -0 +0
+  [0x0006] check_define_var         n 128    ; stack -0 +0
+  [0x000C] check_define_var         tmpl 128    ; stack -0 +0
+  [0x0012] check_define_var         t0 128    ; stack -0 +0
+  [0x0018] check_define_var         t1 128    ; stack -0 +0
+  [0x001E] check_define_var         t2 128    ; stack -0 +0
+  [0x0024] check_define_var         t3 128    ; stack -0 +0
+  [0x002A] check_define_var         t4 128    ; stack -0 +0
+  [0x0030] check_define_var         t5 128    ; stack -0 +0
+  [0x0036] check_define_var         t6 128    ; stack -0 +0
+  [0x003C] check_define_var         t7 128    ; stack -0 +0
+  [0x0042] define_var               s 130    ; stack -0 +0
+  [0x0048] define_var               n 130    ; stack -0 +0
+  [0x004E] define_var               tmpl 130    ; stack -0 +0
+  [0x0054] define_var               t0 130    ; stack -0 +0
+  [0x005A] define_var               t1 130    ; stack -0 +0
+  [0x0060] define_var               t2 130    ; stack -0 +0
+  [0x0066] define_var               t3 130    ; stack -0 +0
+  [0x006C] define_var               t4 130    ; stack -0 +0
+  [0x0072] define_var               t5 130    ; stack -0 +0
+  [0x0078] define_var               t6 130    ; stack -0 +0
+  [0x007E] define_var               t7 130    ; stack -0 +0
+  [0x0084] push_atom_value          hello world    ; stack -0 +1
+  [0x0089] put_var_init             s    ; stack -1 +0
+  [0x008E] get_var                  console    ; stack -0 +1
+  [0x0093] get_field2               log    ; stack -1 +2
+  [0x0098] get_var                  s    ; stack -0 +1
+  [0x009D] get_length                  ; stack -1 +1
+  [0x009E] get_var                  s    ; stack -0 +1
+  [0x00A3] get_field2               toUpperCase    ; stack -1 +2
+  [0x00A8] call_method              nargs=0    ; stack -2 +1
+  [0x00AB] get_var                  s    ; stack -0 +1
+  [0x00B0] get_field2               split    ; stack -1 +2
+  [0x00B5] push_atom_value               ; stack -0 +1
+  [0x00BA] call_method              nargs=1    ; stack -2 +1
+  [0x00BD] get_field2               join    ; stack -1 +2
+  [0x00C2] push_atom_value          -    ; stack -0 +1
+  [0x00C7] call_method              nargs=1    ; stack -2 +1
+  [0x00CA] call_method              nargs=3    ; stack -2 +1
+  [0x00CD] put_loc0                    ; stack -1 +0
+  [0x00CE] push_i8                  42    ; stack -0 +1
+  [0x00D0] put_var_init             n    ; stack -1 +0
+  [0x00D5] get_var                  console    ; stack -0 +1
+  [0x00DA] get_field2               log    ; stack -1 +2
+  [0x00DF] push_atom_value          n =     ; stack -0 +1
+  [0x00E4] get_field2               concat    ; stack -1 +2
+  [0x00E9] get_var                  n    ; stack -0 +1
+  [0x00EE] push_atom_value          , squared =     ; stack -0 +1
+  [0x00F3] get_var                  n    ; stack -0 +1
+  [0x00F8] get_var                  n    ; stack -0 +1
+  [0x00FD] mul                         ; stack -2 +1
+  [0x00FE] call_method              nargs=3    ; stack -2 +1
+  [0x0101] call_method              nargs=1    ; stack -2 +1
+  [0x0104] put_loc0                    ; stack -1 +0
+  [0x0105] push_atom_value          multi
+line
+string    ; stack -0 +1
+  [0x010A] put_var_init             tmpl    ; stack -1 +0
+  [0x010F] get_var                  console    ; stack -0 +1
+  [0x0114] get_field2               log    ; stack -1 +2
+  [0x0119] get_var                  tmpl    ; stack -0 +1
+  [0x011E] call_method              nargs=1    ; stack -2 +1
+  [0x0121] put_loc0                    ; stack -1 +0
+  [0x0122] push_atom_value          no substitution    ; stack -0 +1
+  [0x0127] put_var_init             t0    ; stack -1 +0
+  [0x012C] push_empty_string           ; stack -0 +1
+  [0x012D] get_field2               concat    ; stack -1 +2
+  [0x0132] get_var                  n    ; stack -0 +1
+  [0x0137] push_atom_value           end    ; stack -0 +1
+  [0x013C] call_method              nargs=2    ; stack -2 +1
+  [0x013F] put_var_init             t1    ; stack -1 +0
+  [0x0144] push_atom_value          start     ; stack -0 +1
+  [0x0149] get_field2               concat    ; stack -1 +2
+  [0x014E] get_var                  n    ; stack -0 +1
+  [0x0153] call_method              nargs=1    ; stack -2 +1
+  [0x0156] put_var_init             t2    ; stack -1 +0
+  [0x015B] push_atom_value          mid     ; stack -0 +1
+  [0x0160] get_field2               concat    ; stack -1 +2
+  [0x0165] get_var                  n    ; stack -0 +1
+  [0x016A] push_atom_value           mid    ; stack -0 +1
+  [0x016F] call_method              nargs=2    ; stack -2 +1
+  [0x0172] put_var_init             t3    ; stack -1 +0
+  [0x0177] push_empty_string           ; stack -0 +1
+  [0x0178] get_field2               concat    ; stack -1 +2
+  [0x017D] get_var                  n    ; stack -0 +1
+  [0x0182] get_var                  n    ; stack -0 +1
+  [0x0187] call_method              nargs=2    ; stack -2 +1
+  [0x018A] put_var_init             t4    ; stack -1 +0
+  [0x018F] push_atom_value          a    ; stack -0 +1
+  [0x0194] get_field2               concat    ; stack -1 +2
+  [0x0199] push_atom_value          b    ; stack -0 +1
+  [0x019E] push_atom_value          c    ; stack -0 +1
+  [0x01A3] call_method              nargs=2    ; stack -2 +1
+  [0x01A6] put_var_init             t5    ; stack -1 +0
+  [0x01AB] push_atom_value          nested     ; stack -0 +1
+  [0x01B0] get_field2               concat    ; stack -1 +2
+  [0x01B5] push_atom_value          inner     ; stack -0 +1
+  [0x01BA] get_field2               concat    ; stack -1 +2
+  [0x01BF] get_var                  n    ; stack -0 +1
+  [0x01C4] call_method              nargs=1    ; stack -2 +1
+  [0x01C7] push_atom_value           tail    ; stack -0 +1
+  [0x01CC] call_method              nargs=2    ; stack -2 +1
+  [0x01CF] put_var_init             t6    ; stack -1 +0
+  [0x01D4] push_empty_string           ; stack -0 +1
+  [0x01D5] get_field2               concat    ; stack -1 +2
+  [0x01DA] get_var                  n    ; stack -0 +1
+  [0x01DF] push_1                      ; stack -0 +1
+  [0x01E0] add                         ; stack -2 +1
+  [0x01E1] push_atom_value           and     ; stack -0 +1
+  [0x01E6] get_var                  n    ; stack -0 +1
+  [0x01EB] push_2                      ; stack -0 +1
+  [0x01EC] mul                         ; stack -2 +1
+  [0x01ED] call_method              nargs=3    ; stack -2 +1
+  [0x01F0] put_var_init             t7    ; stack -1 +0
+  [0x01F5] get_var                  console    ; stack -0 +1
+  [0x01FA] get_field2               log    ; stack -1 +2
+  [0x01FF] get_var                  t0    ; stack -0 +1
+  [0x0204] get_var                  t1    ; stack -0 +1
+  [0x0209] get_var                  t2    ; stack -0 +1
+  [0x020E] get_var                  t3    ; stack -0 +1
+  [0x0213] get_var                  t4    ; stack -0 +1
+  [0x0218] get_var                  t5    ; stack -0 +1
+  [0x021D] get_var                  t6    ; stack -0 +1
+  [0x0222] get_var                  t7    ; stack -0 +1
+  [0x0227] call_method              nargs=8    ; stack -2 +1
+  [0x022A] set_loc0                    ; stack -1 +1
+  [0x022B] return                      ; stack -1 +0
+  ; ===== End Function #1 =====
+

@@ -1,0 +1,121 @@
+
+  ; ===== Function #1: function <anonymous> =====
+  ;   args=0  vars=0  defined_args=0  stack_size=2
+  ;   closure_vars=1  cpool=0  bytecode_len=12  locals=0
+  ;   js_mode=0x00  func_kind=0  has_prototype=1  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=03_closures.js  line=3  pc2line_len=0
+  ; ----- Closure Vars (1) -----
+  ;   [ 0] count                var_idx=0 kind=0 local 
+  ; ----- Bytecode (12 bytes) -----
+  [0x0000] get_var_ref_check        0    ; stack -0 +1
+  [0x0003] post_inc                    ; stack -1 +2
+  [0x0004] put_var_ref_check        0    ; stack -1 +0
+  [0x0007] drop                        ; stack -1 +0
+  [0x0008] get_var_ref_check        0    ; stack -0 +1
+  [0x000B] return                      ; stack -1 +0
+  ; ===== End Function #1 =====
+
+
+  ; ===== Function #2: function makeCounter =====
+  ;   args=0  vars=1  defined_args=0  stack_size=1
+  ;   closure_vars=0  cpool=1  bytecode_len=8  locals=1
+  ;   js_mode=0x00  func_kind=0  has_prototype=1  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=03_closures.js  line=1  pc2line_len=2
+  ; ----- Locals / Args (1) -----
+  ;   [ 0] count                scope=1 next=-1 kind=0 lexical captured
+  ; ----- Constant Pool (1 entries) -----
+  ;   c[2] _function_1
+  ; ----- Bytecode (8 bytes) -----
+  [0x0000] set_loc_uninitialized    0    ; stack -0 +0
+  [0x0003] push_0                      ; stack -0 +1
+  [0x0004] put_loc0                    ; stack -1 +0
+  [0x0005] fclosure8                c[2]    ; stack -0 +1
+  [0x0007] return                      ; stack -1 +0
+  ; ===== End Function #2 =====
+
+
+  ; ===== Function #3: function <anonymous> =====
+  ;   args=1  vars=0  defined_args=1  stack_size=2
+  ;   closure_vars=1  cpool=0  bytecode_len=4  locals=1
+  ;   js_mode=0x00  func_kind=0  has_prototype=1  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=03_closures.js  line=7  pc2line_len=0
+  ; ----- Locals / Args (1) -----
+  ;   [ 0] y                    scope=0 next=0 kind=0 
+  ; ----- Closure Vars (1) -----
+  ;   [ 0] x                    var_idx=0 kind=0 local arg 
+  ; ----- Bytecode (4 bytes) -----
+  [0x0000] get_var_ref0                ; stack -0 +1
+  [0x0001] get_arg0                    ; stack -0 +1
+  [0x0002] add                         ; stack -2 +1
+  [0x0003] return                      ; stack -1 +0
+  ; ===== End Function #3 =====
+
+
+  ; ===== Function #4: function adder =====
+  ;   args=1  vars=0  defined_args=1  stack_size=1
+  ;   closure_vars=0  cpool=1  bytecode_len=3  locals=1
+  ;   js_mode=0x00  func_kind=0  has_prototype=1  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=03_closures.js  line=7  pc2line_len=0
+  ; ----- Locals / Args (1) -----
+  ;   [ 0] x                    scope=0 next=0 kind=0 captured
+  ; ----- Constant Pool (1 entries) -----
+  ;   c[3] _function_3
+  ; ----- Bytecode (3 bytes) -----
+  [0x0000] fclosure8                c[3]    ; stack -0 +1
+  [0x0002] return                      ; stack -1 +0
+  ; ===== End Function #4 =====
+
+
+  ; ===== Function #5: function <eval> =====
+  ;   args=0  vars=1  defined_args=0  stack_size=5
+  ;   closure_vars=0  cpool=2  bytecode_len=130  locals=1
+  ;   js_mode=0x00  func_kind=0  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=03_closures.js  line=1  pc2line_len=7
+  ; ----- Locals / Args (1) -----
+  ;   [ 0] <ret>                scope=0 next=-1 kind=0 
+  ; ----- Constant Pool (2 entries) -----
+  ;   c[0] _function_2
+  ;   c[1] _function_4
+  ; ----- Bytecode (130 bytes) -----
+  [0x0000] check_define_var         makeCounter 64    ; stack -0 +0
+  [0x0006] check_define_var         c 128    ; stack -0 +0
+  [0x000C] check_define_var         adder 64    ; stack -0 +0
+  [0x0012] check_define_var         add5 128    ; stack -0 +0
+  [0x0018] fclosure8                c[0]    ; stack -0 +1
+  [0x001A] define_func              makeCounter 0    ; stack -1 +0
+  [0x0020] define_var               c 128    ; stack -0 +0
+  [0x0026] fclosure8                c[1]    ; stack -0 +1
+  [0x0028] define_func              adder 0    ; stack -1 +0
+  [0x002E] define_var               add5 128    ; stack -0 +0
+  [0x0034] get_var                  makeCounter    ; stack -0 +1
+  [0x0039] call0                       ; stack -1 +1
+  [0x003A] put_var_init             c    ; stack -1 +0
+  [0x003F] get_var                  console    ; stack -0 +1
+  [0x0044] get_field2               log    ; stack -1 +2
+  [0x0049] get_var                  c    ; stack -0 +1
+  [0x004E] call0                       ; stack -1 +1
+  [0x004F] get_var                  c    ; stack -0 +1
+  [0x0054] call0                       ; stack -1 +1
+  [0x0055] get_var                  c    ; stack -0 +1
+  [0x005A] call0                       ; stack -1 +1
+  [0x005B] call_method              nargs=3    ; stack -2 +1
+  [0x005E] put_loc0                    ; stack -1 +0
+  [0x005F] get_var                  adder    ; stack -0 +1
+  [0x0064] push_5                      ; stack -0 +1
+  [0x0065] call1                       ; stack -1 +1
+  [0x0066] put_var_init             add5    ; stack -1 +0
+  [0x006B] get_var                  console    ; stack -0 +1
+  [0x0070] get_field2               log    ; stack -1 +2
+  [0x0075] get_var                  add5    ; stack -0 +1
+  [0x007A] push_i8                  10    ; stack -0 +1
+  [0x007C] call1                       ; stack -1 +1
+  [0x007D] call_method              nargs=1    ; stack -2 +1
+  [0x0080] set_loc0                    ; stack -1 +1
+  [0x0081] return                      ; stack -1 +0
+  ; ===== End Function #5 =====
+

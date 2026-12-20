@@ -1,0 +1,181 @@
+
+  ; ===== Function #1: function <anonymous> =====
+  ;   args=2  vars=0  defined_args=2  stack_size=2
+  ;   closure_vars=0  cpool=0  bytecode_len=4  locals=2
+  ;   js_mode=0x00  func_kind=0  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=24_spread.js  line=2  pc2line_len=0
+  ; ----- Locals / Args (2) -----
+  ;   [ 0] a                    scope=0 next=0 kind=0 
+  ;   [ 1] b                    scope=0 next=0 kind=0 
+  ; ----- Bytecode (4 bytes) -----
+  [0x0000] get_arg0                    ; stack -0 +1
+  [0x0001] get_arg1                    ; stack -0 +1
+  [0x0002] add                         ; stack -2 +1
+  [0x0003] return                      ; stack -1 +0
+  ; ===== End Function #1 =====
+
+
+  ; ===== Function #2: function sum =====
+  ;   args=1  vars=0  defined_args=0  stack_size=4
+  ;   closure_vars=0  cpool=1  bytecode_len=15  locals=1
+  ;   js_mode=0x00  func_kind=0  has_prototype=1  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=24_spread.js  line=2  pc2line_len=0
+  ; ----- Locals / Args (1) -----
+  ;   [ 0] nums                 scope=0 next=0 kind=0 
+  ; ----- Constant Pool (1 entries) -----
+  ;   c[2] _function_1
+  ; ----- Bytecode (15 bytes) -----
+  [0x0000] rest                     0    ; stack -0 +1
+  [0x0003] set_arg0                    ; stack -1 +1
+  [0x0004] get_field2               reduce    ; stack -1 +2
+  [0x0009] fclosure8                c[2]    ; stack -0 +1
+  [0x000B] push_0                      ; stack -0 +1
+  [0x000C] tail_call_method         nargs=2    ; stack -2 +0
+  ; ===== End Function #2 =====
+
+
+  ; ===== Function #3: function first =====
+  ;   args=2  vars=0  defined_args=1  stack_size=2
+  ;   closure_vars=0  cpool=0  bytecode_len=9  locals=2
+  ;   js_mode=0x00  func_kind=0  has_prototype=1  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=24_spread.js  line=11  pc2line_len=0
+  ; ----- Locals / Args (2) -----
+  ;   [ 0] head                 scope=0 next=0 kind=0 
+  ;   [ 1] tail                 scope=0 next=0 kind=0 
+  ; ----- Bytecode (9 bytes) -----
+  [0x0000] rest                     1    ; stack -0 +1
+  [0x0003] put_arg1                    ; stack -1 +0
+  [0x0004] get_arg0                    ; stack -0 +1
+  [0x0005] get_arg1                    ; stack -0 +1
+  [0x0006] get_length                  ; stack -1 +1
+  [0x0007] add                         ; stack -2 +1
+  [0x0008] return                      ; stack -1 +0
+  ; ===== End Function #3 =====
+
+
+  ; ===== Function #4: function <eval> =====
+  ;   args=0  vars=1  defined_args=0  stack_size=7
+  ;   closure_vars=0  cpool=2  bytecode_len=332  locals=1
+  ;   js_mode=0x00  func_kind=0  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=24_spread.js  line=1  pc2line_len=12
+  ; ----- Locals / Args (1) -----
+  ;   [ 0] <ret>                scope=0 next=-1 kind=0 
+  ; ----- Constant Pool (2 entries) -----
+  ;   c[0] _function_2
+  ;   c[1] _function_3
+  ; ----- Bytecode (332 bytes) -----
+  [0x0000] check_define_var         sum 64    ; stack -0 +0
+  [0x0006] check_define_var         arr 128    ; stack -0 +0
+  [0x000C] check_define_var         merged 128    ; stack -0 +0
+  [0x0012] check_define_var         o1 128    ; stack -0 +0
+  [0x0018] check_define_var         o2 128    ; stack -0 +0
+  [0x001E] check_define_var         first 64    ; stack -0 +0
+  [0x0024] fclosure8                c[0]    ; stack -0 +1
+  [0x0026] define_func              sum 0    ; stack -1 +0
+  [0x002C] define_var               arr 128    ; stack -0 +0
+  [0x0032] define_var               merged 128    ; stack -0 +0
+  [0x0038] define_var               o1 128    ; stack -0 +0
+  [0x003E] define_var               o2 128    ; stack -0 +0
+  [0x0044] fclosure8                c[1]    ; stack -0 +1
+  [0x0046] define_func              first 0    ; stack -1 +0
+  [0x004C] push_1                      ; stack -0 +1
+  [0x004D] push_2                      ; stack -0 +1
+  [0x004E] push_3                      ; stack -0 +1
+  [0x004F] array_from               nargs=3    ; stack -0 +1
+  [0x0052] put_var_init             arr    ; stack -1 +0
+  [0x0057] get_var                  console    ; stack -0 +1
+  [0x005C] get_field2               log    ; stack -1 +2
+  [0x0061] get_var                  sum    ; stack -0 +1
+  [0x0066] array_from               nargs=0    ; stack -0 +1
+  [0x0069] push_0                      ; stack -0 +1
+  [0x006A] get_var                  arr    ; stack -0 +1
+  [0x006F] append                      ; stack -3 +2
+  [0x0070] drop                        ; stack -1 +0
+  [0x0071] undefined                   ; stack -0 +1
+  [0x0072] swap                        ; stack -2 +2
+  [0x0073] apply                    0    ; stack -3 +1
+  [0x0076] get_var                  sum    ; stack -0 +1
+  [0x007B] push_0                      ; stack -0 +1
+  [0x007C] array_from               nargs=1    ; stack -0 +1
+  [0x007F] push_1                      ; stack -0 +1
+  [0x0080] get_var                  arr    ; stack -0 +1
+  [0x0085] append                      ; stack -3 +2
+  [0x0086] push_4                      ; stack -0 +1
+  [0x0087] define_array_el             ; stack -3 +2
+  [0x0088] inc                         ; stack -1 +1
+  [0x0089] drop                        ; stack -1 +0
+  [0x008A] undefined                   ; stack -0 +1
+  [0x008B] swap                        ; stack -2 +2
+  [0x008C] apply                    0    ; stack -3 +1
+  [0x008F] call_method              nargs=2    ; stack -2 +1
+  [0x0092] put_loc0                    ; stack -1 +0
+  [0x0093] array_from               nargs=0    ; stack -0 +1
+  [0x0096] push_0                      ; stack -0 +1
+  [0x0097] get_var                  arr    ; stack -0 +1
+  [0x009C] append                      ; stack -3 +2
+  [0x009D] push_4                      ; stack -0 +1
+  [0x009E] push_5                      ; stack -0 +1
+  [0x009F] array_from               nargs=2    ; stack -0 +1
+  [0x00A2] append                      ; stack -3 +2
+  [0x00A3] drop                        ; stack -1 +0
+  [0x00A4] put_var_init             merged    ; stack -1 +0
+  [0x00A9] get_var                  console    ; stack -0 +1
+  [0x00AE] get_field2               log    ; stack -1 +2
+  [0x00B3] get_var                  merged    ; stack -0 +1
+  [0x00B8] get_length                  ; stack -1 +1
+  [0x00B9] call_method              nargs=1    ; stack -2 +1
+  [0x00BC] put_loc0                    ; stack -1 +0
+  [0x00BD] object                      ; stack -0 +1
+  [0x00BE] push_1                      ; stack -0 +1
+  [0x00BF] define_field             a    ; stack -2 +1
+  [0x00C4] push_2                      ; stack -0 +1
+  [0x00C5] define_field             b    ; stack -2 +1
+  [0x00CA] put_var_init             o1    ; stack -1 +0
+  [0x00CF] object                      ; stack -0 +1
+  [0x00D0] get_var                  o1    ; stack -0 +1
+  [0x00D5] null                        ; stack -0 +1
+  [0x00D6] copy_data_properties     6    ; stack -3 +3
+  [0x00D8] drop                        ; stack -1 +0
+  [0x00D9] drop                        ; stack -1 +0
+  [0x00DA] push_3                      ; stack -0 +1
+  [0x00DB] define_field             b    ; stack -2 +1
+  [0x00E0] push_4                      ; stack -0 +1
+  [0x00E1] define_field             c    ; stack -2 +1
+  [0x00E6] put_var_init             o2    ; stack -1 +0
+  [0x00EB] get_var                  console    ; stack -0 +1
+  [0x00F0] get_field2               log    ; stack -1 +2
+  [0x00F5] get_var                  JSON    ; stack -0 +1
+  [0x00FA] get_field2               stringify    ; stack -1 +2
+  [0x00FF] get_var                  o2    ; stack -0 +1
+  [0x0104] call_method              nargs=1    ; stack -2 +1
+  [0x0107] call_method              nargs=1    ; stack -2 +1
+  [0x010A] put_loc0                    ; stack -1 +0
+  [0x010B] get_var                  console    ; stack -0 +1
+  [0x0110] get_field2               log    ; stack -1 +2
+  [0x0115] get_var                  Math    ; stack -0 +1
+  [0x011A] get_field2               max    ; stack -1 +2
+  [0x011F] array_from               nargs=0    ; stack -0 +1
+  [0x0122] push_0                      ; stack -0 +1
+  [0x0123] get_var                  arr    ; stack -0 +1
+  [0x0128] append                      ; stack -3 +2
+  [0x0129] drop                        ; stack -1 +0
+  [0x012A] perm3                       ; stack -3 +3
+  [0x012B] apply                    0    ; stack -3 +1
+  [0x012E] call_method              nargs=1    ; stack -2 +1
+  [0x0131] put_loc0                    ; stack -1 +0
+  [0x0132] get_var                  console    ; stack -0 +1
+  [0x0137] get_field2               log    ; stack -1 +2
+  [0x013C] get_var                  first    ; stack -0 +1
+  [0x0141] push_i8                  9    ; stack -0 +1
+  [0x0143] push_i8                  8    ; stack -0 +1
+  [0x0145] push_7                      ; stack -0 +1
+  [0x0146] call3                       ; stack -1 +1
+  [0x0147] call_method              nargs=1    ; stack -2 +1
+  [0x014A] set_loc0                    ; stack -1 +1
+  [0x014B] return                      ; stack -1 +0
+  ; ===== End Function #4 =====
+

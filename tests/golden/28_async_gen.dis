@@ -1,0 +1,261 @@
+
+  ; ===== Function #1: function* inner =====
+  ;   args=0  vars=0  defined_args=0  stack_size=2
+  ;   closure_vars=0  cpool=0  bytecode_len=15  locals=0
+  ;   js_mode=0x00  func_kind=1  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=28_async_gen.js  line=2  pc2line_len=0
+  ; ----- Bytecode (15 bytes) -----
+  [0x0000] initial_yield               ; stack -0 +0
+  [0x0001] push_1                      ; stack -0 +1
+  [0x0002] yield                       ; stack -1 +2
+  [0x0003] if_false8                -> 0x0006    ; stack -1 +0
+  [0x0005] return_async                ; stack -1 +0
+  [0x0006] drop                        ; stack -1 +0
+  [0x0007] push_2                      ; stack -0 +1
+  [0x0008] yield                       ; stack -1 +2
+  [0x0009] if_false8                -> 0x000C    ; stack -1 +0
+  [0x000B] return_async                ; stack -1 +0
+  [0x000C] drop                        ; stack -1 +0
+  [0x000D] push_3                      ; stack -0 +1
+  [0x000E] return_async                ; stack -1 +0
+  ; ===== End Function #1 =====
+
+
+  ; ===== Function #2: function* outer =====
+  ;   args=0  vars=1  defined_args=0  stack_size=6
+  ;   closure_vars=0  cpool=0  bytecode_len=97  locals=1
+  ;   js_mode=0x00  func_kind=1  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=28_async_gen.js  line=3  pc2line_len=0
+  ; ----- Locals / Args (1) -----
+  ;   [ 0] r                    scope=1 next=-1 kind=0 const lexical 
+  ; ----- Bytecode (97 bytes) -----
+  [0x0000] initial_yield               ; stack -0 +0
+  [0x0001] set_loc_uninitialized    0    ; stack -0 +0
+  [0x0004] get_var                  inner    ; stack -0 +1
+  [0x0009] call0                       ; stack -1 +1
+  [0x000A] for_of_start                ; stack -1 +3
+  [0x000B] drop                        ; stack -1 +0
+  [0x000C] undefined                   ; stack -0 +1
+  [0x000D] undefined                   ; stack -0 +1
+  [0x000E] iterator_next               ; stack -4 +4
+  [0x000F] iterator_check_object       ; stack -1 +1
+  [0x0010] get_field2               done    ; stack -1 +2
+  [0x0015] if_true8                 -> 0x004E    ; stack -1 +0
+  [0x0017] yield_star                  ; stack -1 +2
+  [0x0018] dup                         ; stack -1 +2
+  [0x0019] if_true8                 -> 0x001E    ; stack -1 +0
+  [0x001B] drop                        ; stack -1 +0
+  [0x001C] goto8                    -> 0x000E    ; stack -0 +0
+  [0x001E] push_2                      ; stack -0 +1
+  [0x001F] strict_eq                   ; stack -2 +1
+  [0x0020] if_true8                 -> 0x0037    ; stack -1 +0
+  [0x0022] iterator_call            0    ; stack -4 +5
+  [0x0024] if_true8                 -> 0x0033    ; stack -1 +0
+  [0x0026] iterator_check_object       ; stack -1 +1
+  [0x0027] get_field2               done    ; stack -1 +2
+  [0x002C] if_false8                -> 0x0017    ; stack -1 +0
+  [0x002E] get_field                value    ; stack -1 +1
+  [0x0033] nip                         ; stack -2 +1
+  [0x0034] nip                         ; stack -2 +1
+  [0x0035] nip                         ; stack -2 +1
+  [0x0036] return_async                ; stack -1 +0
+  [0x0037] iterator_call            1    ; stack -4 +5
+  [0x0039] if_true8                 -> 0x0045    ; stack -1 +0
+  [0x003B] iterator_check_object       ; stack -1 +1
+  [0x003C] get_field2               done    ; stack -1 +2
+  [0x0041] if_false8                -> 0x0017    ; stack -1 +0
+  [0x0043] goto8                    -> 0x004E    ; stack -0 +0
+  [0x0045] iterator_call            2    ; stack -4 +5
+  [0x0047] drop                        ; stack -1 +0
+  [0x0048] throw_error              _builtin_0 4    ; stack -0 +0
+  [0x004E] get_field                value    ; stack -1 +1
+  [0x0053] nip                         ; stack -2 +1
+  [0x0054] nip                         ; stack -2 +1
+  [0x0055] nip                         ; stack -2 +1
+  [0x0056] put_loc0                    ; stack -1 +0
+  [0x0057] get_loc_check            0    ; stack -0 +1
+  [0x005A] yield                       ; stack -1 +2
+  [0x005B] if_false8                -> 0x005E    ; stack -1 +0
+  [0x005D] return_async                ; stack -1 +0
+  [0x005E] drop                        ; stack -1 +0
+  [0x005F] undefined                   ; stack -0 +1
+  [0x0060] return_async                ; stack -1 +0
+  ; ===== End Function #2 =====
+
+
+  ; ===== Function #3: async function* agen =====
+  ;   args=0  vars=0  defined_args=0  stack_size=2
+  ;   closure_vars=0  cpool=0  bytecode_len=30  locals=0
+  ;   js_mode=0x00  func_kind=3  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=28_async_gen.js  line=5  pc2line_len=0
+  ; ----- Bytecode (30 bytes) -----
+  [0x0000] initial_yield               ; stack -0 +0
+  [0x0001] push_atom_value          a    ; stack -0 +1
+  [0x0006] await                       ; stack -1 +1
+  [0x0007] yield                       ; stack -1 +2
+  [0x0008] if_false8                -> 0x000C    ; stack -1 +0
+  [0x000A] await                       ; stack -1 +1
+  [0x000B] return_async                ; stack -1 +0
+  [0x000C] drop                        ; stack -1 +0
+  [0x000D] null                        ; stack -0 +1
+  [0x000E] await                       ; stack -1 +1
+  [0x000F] drop                        ; stack -1 +0
+  [0x0010] push_atom_value          b    ; stack -0 +1
+  [0x0015] await                       ; stack -1 +1
+  [0x0016] yield                       ; stack -1 +2
+  [0x0017] if_false8                -> 0x001B    ; stack -1 +0
+  [0x0019] await                       ; stack -1 +1
+  [0x001A] return_async                ; stack -1 +0
+  [0x001B] drop                        ; stack -1 +0
+  [0x001C] undefined                   ; stack -0 +1
+  [0x001D] return_async                ; stack -1 +0
+  ; ===== End Function #3 =====
+
+
+  ; ===== Function #4: async function <anonymous> =====
+  ;   args=0  vars=2  defined_args=0  stack_size=6
+  ;   closure_vars=0  cpool=0  bytecode_len=74  locals=2
+  ;   js_mode=0x00  func_kind=2  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=28_async_gen.js  line=6  pc2line_len=4
+  ; ----- Locals / Args (2) -----
+  ;   [ 0] got                  scope=1 next=-1 kind=0 const lexical 
+  ;   [ 1] v                    scope=2 next=0 kind=0 const lexical 
+  ; ----- Bytecode (74 bytes) -----
+  [0x0000] set_loc_uninitialized    0    ; stack -0 +0
+  [0x0003] array_from               nargs=0    ; stack -0 +1
+  [0x0006] put_loc0                    ; stack -1 +0
+  [0x0007] set_loc_uninitialized    1    ; stack -0 +0
+  [0x000A] get_var                  agen    ; stack -0 +1
+  [0x000F] call0                       ; stack -1 +1
+  [0x0010] for_await_of_start          ; stack -1 +3
+  [0x0011] goto8                    -> 0x0023    ; stack -0 +0
+  [0x0013] put_loc1                    ; stack -1 +0
+  [0x0014] get_loc_check            0    ; stack -0 +1
+  [0x0017] get_field2               push    ; stack -1 +2
+  [0x001C] get_loc_check            1    ; stack -0 +1
+  [0x001F] call_method              nargs=1    ; stack -2 +1
+  [0x0022] drop                        ; stack -1 +0
+  [0x0023] dup3                        ; stack -3 +6
+  [0x0024] drop                        ; stack -1 +0
+  [0x0025] call_method              nargs=0    ; stack -2 +1
+  [0x0028] await                       ; stack -1 +1
+  [0x0029] iterator_get_value_done     ; stack -1 +2
+  [0x002A] if_false8                -> 0x0013    ; stack -1 +0
+  [0x002C] drop                        ; stack -1 +0
+  [0x002D] iterator_close              ; stack -3 +0
+  [0x002E] get_var                  console    ; stack -0 +1
+  [0x0033] get_field2               log    ; stack -1 +2
+  [0x0038] get_loc_check            0    ; stack -0 +1
+  [0x003B] get_field2               join    ; stack -1 +2
+  [0x0040] push_empty_string           ; stack -0 +1
+  [0x0041] call_method              nargs=1    ; stack -2 +1
+  [0x0044] call_method              nargs=1    ; stack -2 +1
+  [0x0047] drop                        ; stack -1 +0
+  [0x0048] undefined                   ; stack -0 +1
+  [0x0049] return_async                ; stack -1 +0
+  ; ===== End Function #4 =====
+
+
+  ; ===== Function #5: function* counter =====
+  ;   args=0  vars=2  defined_args=0  stack_size=2
+  ;   closure_vars=0  cpool=0  bytecode_len=34  locals=2
+  ;   js_mode=0x00  func_kind=1  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=28_async_gen.js  line=11  pc2line_len=0
+  ; ----- Locals / Args (2) -----
+  ;   [ 0] i                    scope=1 next=-1 kind=0 lexical 
+  ;   [ 1] cmd                  scope=2 next=0 kind=0 const lexical 
+  ; ----- Bytecode (34 bytes) -----
+  [0x0000] initial_yield               ; stack -0 +0
+  [0x0001] set_loc_uninitialized    0    ; stack -0 +0
+  [0x0004] push_0                      ; stack -0 +1
+  [0x0005] put_loc0                    ; stack -1 +0
+  [0x0006] set_loc_uninitialized    1    ; stack -0 +0
+  [0x0009] get_loc_check            0    ; stack -0 +1
+  [0x000C] post_inc                    ; stack -1 +2
+  [0x000D] put_loc_check            0    ; stack -1 +0
+  [0x0010] yield                       ; stack -1 +2
+  [0x0011] if_false8                -> 0x0014    ; stack -1 +0
+  [0x0013] return_async                ; stack -1 +0
+  [0x0014] put_loc1                    ; stack -1 +0
+  [0x0015] get_loc_check            1    ; stack -0 +1
+  [0x0018] push_atom_value          stop    ; stack -0 +1
+  [0x001D] strict_eq                   ; stack -2 +1
+  [0x001E] if_false8                -> 0x0006    ; stack -1 +0
+  [0x0020] undefined                   ; stack -0 +1
+  [0x0021] return_async                ; stack -1 +0
+  ; ===== End Function #5 =====
+
+
+  ; ===== Function #6: function <eval> =====
+  ;   args=0  vars=1  defined_args=0  stack_size=7
+  ;   closure_vars=0  cpool=5  bytecode_len=196  locals=1
+  ;   js_mode=0x00  func_kind=0  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=28_async_gen.js  line=1  pc2line_len=9
+  ; ----- Locals / Args (1) -----
+  ;   [ 0] <ret>                scope=0 next=-1 kind=0 
+  ; ----- Constant Pool (5 entries) -----
+  ;   c[0] _function_1
+  ;   c[1] _function_2
+  ;   c[2] _function_3
+  ;   c[3] _function_4
+  ;   c[4] _function_5
+  ; ----- Bytecode (196 bytes) -----
+  [0x0000] check_define_var         inner 64    ; stack -0 +0
+  [0x0006] check_define_var         outer 64    ; stack -0 +0
+  [0x000C] check_define_var         agen 64    ; stack -0 +0
+  [0x0012] check_define_var         counter 64    ; stack -0 +0
+  [0x0018] check_define_var         it 128    ; stack -0 +0
+  [0x001E] fclosure8                c[0]    ; stack -0 +1
+  [0x0020] define_func              inner 0    ; stack -1 +0
+  [0x0026] fclosure8                c[1]    ; stack -0 +1
+  [0x0028] define_func              outer 0    ; stack -1 +0
+  [0x002E] fclosure8                c[2]    ; stack -0 +1
+  [0x0030] define_func              agen 0    ; stack -1 +0
+  [0x0036] fclosure8                c[4]    ; stack -0 +1
+  [0x0038] define_func              counter 0    ; stack -1 +0
+  [0x003E] define_var               it 128    ; stack -0 +0
+  [0x0044] get_var                  console    ; stack -0 +1
+  [0x0049] get_field2               log    ; stack -1 +2
+  [0x004E] array_from               nargs=0    ; stack -0 +1
+  [0x0051] push_0                      ; stack -0 +1
+  [0x0052] get_var                  outer    ; stack -0 +1
+  [0x0057] call0                       ; stack -1 +1
+  [0x0058] append                      ; stack -3 +2
+  [0x0059] drop                        ; stack -1 +0
+  [0x005A] get_field2               join    ; stack -1 +2
+  [0x005F] push_atom_value          ,    ; stack -0 +1
+  [0x0064] call_method              nargs=1    ; stack -2 +1
+  [0x0067] call_method              nargs=1    ; stack -2 +1
+  [0x006A] put_loc0                    ; stack -1 +0
+  [0x006B] fclosure8                c[3]    ; stack -0 +1
+  [0x006D] call0                       ; stack -1 +1
+  [0x006E] put_loc0                    ; stack -1 +0
+  [0x006F] get_var                  counter    ; stack -0 +1
+  [0x0074] call0                       ; stack -1 +1
+  [0x0075] put_var_init             it    ; stack -1 +0
+  [0x007A] get_var                  console    ; stack -0 +1
+  [0x007F] get_field2               log    ; stack -1 +2
+  [0x0084] get_var                  it    ; stack -0 +1
+  [0x0089] get_field2               next    ; stack -1 +2
+  [0x008E] call_method              nargs=0    ; stack -2 +1
+  [0x0091] get_field                value    ; stack -1 +1
+  [0x0096] get_var                  it    ; stack -0 +1
+  [0x009B] get_field2               next    ; stack -1 +2
+  [0x00A0] call_method              nargs=0    ; stack -2 +1
+  [0x00A3] get_field                value    ; stack -1 +1
+  [0x00A8] get_var                  it    ; stack -0 +1
+  [0x00AD] get_field2               next    ; stack -1 +2
+  [0x00B2] push_atom_value          stop    ; stack -0 +1
+  [0x00B7] call_method              nargs=1    ; stack -2 +1
+  [0x00BA] get_field                done    ; stack -1 +1
+  [0x00BF] call_method              nargs=3    ; stack -2 +1
+  [0x00C2] set_loc0                    ; stack -1 +1
+  [0x00C3] return                      ; stack -1 +0
+  ; ===== End Function #6 =====
+

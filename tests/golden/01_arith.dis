@@ -1,0 +1,90 @@
+
+  ; ===== Function #1: function add =====
+  ;   args=2  vars=0  defined_args=2  stack_size=2
+  ;   closure_vars=0  cpool=0  bytecode_len=4  locals=2
+  ;   js_mode=0x00  func_kind=0  has_prototype=1  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=01_arith.js  line=1  pc2line_len=0
+  ; ----- Locals / Args (2) -----
+  ;   [ 0] a                    scope=0 next=0 kind=0 
+  ;   [ 1] b                    scope=0 next=0 kind=0 
+  ; ----- Bytecode (4 bytes) -----
+  [0x0000] get_arg0                    ; stack -0 +1
+  [0x0001] get_arg1                    ; stack -0 +1
+  [0x0002] add                         ; stack -2 +1
+  [0x0003] return                      ; stack -1 +0
+  ; ===== End Function #1 =====
+
+
+  ; ===== Function #2: function fib =====
+  ;   args=1  vars=0  defined_args=1  stack_size=4
+  ;   closure_vars=0  cpool=0  bytecode_len=27  locals=1
+  ;   js_mode=0x00  func_kind=0  has_prototype=1  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=01_arith.js  line=2  pc2line_len=2
+  ; ----- Locals / Args (1) -----
+  ;   [ 0] n                    scope=0 next=0 kind=0 
+  ; ----- Bytecode (27 bytes) -----
+  [0x0000] get_arg0                    ; stack -0 +1
+  [0x0001] push_2                      ; stack -0 +1
+  [0x0002] lt                          ; stack -2 +1
+  [0x0003] if_false8                -> 0x0007    ; stack -1 +0
+  [0x0005] get_arg0                    ; stack -0 +1
+  [0x0006] return                      ; stack -1 +0
+  [0x0007] get_var                  fib    ; stack -0 +1
+  [0x000C] get_arg0                    ; stack -0 +1
+  [0x000D] push_1                      ; stack -0 +1
+  [0x000E] sub                         ; stack -2 +1
+  [0x000F] call1                       ; stack -1 +1
+  [0x0010] get_var                  fib    ; stack -0 +1
+  [0x0015] get_arg0                    ; stack -0 +1
+  [0x0016] push_2                      ; stack -0 +1
+  [0x0017] sub                         ; stack -2 +1
+  [0x0018] call1                       ; stack -1 +1
+  [0x0019] add                         ; stack -2 +1
+  [0x001A] return                      ; stack -1 +0
+  ; ===== End Function #2 =====
+
+
+  ; ===== Function #3: function <eval> =====
+  ;   args=0  vars=1  defined_args=0  stack_size=5
+  ;   closure_vars=0  cpool=2  bytecode_len=105  locals=1
+  ;   js_mode=0x00  func_kind=0  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=01_arith.js  line=1  pc2line_len=6
+  ; ----- Locals / Args (1) -----
+  ;   [ 0] <ret>                scope=0 next=-1 kind=0 
+  ; ----- Constant Pool (2 entries) -----
+  ;   c[0] _function_1
+  ;   c[1] _function_2
+  ; ----- Bytecode (105 bytes) -----
+  [0x0000] check_define_var         add 64    ; stack -0 +0
+  [0x0006] check_define_var         fib 64    ; stack -0 +0
+  [0x000C] check_define_var         x 128    ; stack -0 +0
+  [0x0012] fclosure8                c[0]    ; stack -0 +1
+  [0x0014] define_func              add 0    ; stack -1 +0
+  [0x001A] fclosure8                c[1]    ; stack -0 +1
+  [0x001C] define_func              fib 0    ; stack -1 +0
+  [0x0022] define_var               x 130    ; stack -0 +0
+  [0x0028] get_var                  add    ; stack -0 +1
+  [0x002D] push_3                      ; stack -0 +1
+  [0x002E] push_4                      ; stack -0 +1
+  [0x002F] call2                       ; stack -1 +1
+  [0x0030] put_var_init             x    ; stack -1 +0
+  [0x0035] get_var                  console    ; stack -0 +1
+  [0x003A] get_field2               log    ; stack -1 +2
+  [0x003F] push_atom_value          x =    ; stack -0 +1
+  [0x0044] get_var                  x    ; stack -0 +1
+  [0x0049] call_method              nargs=2    ; stack -2 +1
+  [0x004C] put_loc0                    ; stack -1 +0
+  [0x004D] get_var                  console    ; stack -0 +1
+  [0x0052] get_field2               log    ; stack -1 +2
+  [0x0057] push_atom_value          fib(10) =    ; stack -0 +1
+  [0x005C] get_var                  fib    ; stack -0 +1
+  [0x0061] push_i8                  10    ; stack -0 +1
+  [0x0063] call1                       ; stack -1 +1
+  [0x0064] call_method              nargs=2    ; stack -2 +1
+  [0x0067] set_loc0                    ; stack -1 +1
+  [0x0068] return                      ; stack -1 +0
+  ; ===== End Function #3 =====
+

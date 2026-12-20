@@ -1,0 +1,108 @@
+
+  ; ===== Function #1: function <eval> =====
+  ;   args=0  vars=1  defined_args=0  stack_size=6
+  ;   closure_vars=0  cpool=0  bytecode_len=336  locals=1
+  ;   js_mode=0x00  func_kind=0  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=05_objects.js  line=1  pc2line_len=10
+  ; ----- Locals / Args (1) -----
+  ;   [ 0] <ret>                scope=0 next=-1 kind=0 
+  ; ----- Bytecode (336 bytes) -----
+  [0x0000] check_define_var         obj 128    ; stack -0 +0
+  [0x0006] check_define_var         a 128    ; stack -0 +0
+  [0x000C] check_define_var         b 128    ; stack -0 +0
+  [0x0012] check_define_var         arr 128    ; stack -0 +0
+  [0x0018] check_define_var         p 128    ; stack -0 +0
+  [0x001E] check_define_var         q 128    ; stack -0 +0
+  [0x0024] check_define_var         r 128    ; stack -0 +0
+  [0x002A] define_var               obj 128    ; stack -0 +0
+  [0x0030] define_var               a 128    ; stack -0 +0
+  [0x0036] define_var               b 128    ; stack -0 +0
+  [0x003C] define_var               arr 128    ; stack -0 +0
+  [0x0042] define_var               p 128    ; stack -0 +0
+  [0x0048] define_var               q 128    ; stack -0 +0
+  [0x004E] define_var               r 128    ; stack -0 +0
+  [0x0054] object                      ; stack -0 +1
+  [0x0055] push_1                      ; stack -0 +1
+  [0x0056] define_field             a    ; stack -2 +1
+  [0x005B] push_atom_value          two    ; stack -0 +1
+  [0x0060] define_field             b    ; stack -2 +1
+  [0x0065] push_3                      ; stack -0 +1
+  [0x0066] push_4                      ; stack -0 +1
+  [0x0067] push_5                      ; stack -0 +1
+  [0x0068] array_from               nargs=3    ; stack -0 +1
+  [0x006B] define_field             c    ; stack -2 +1
+  [0x0070] object                      ; stack -0 +1
+  [0x0071] push_true                   ; stack -0 +1
+  [0x0072] define_field             x    ; stack -2 +1
+  [0x0077] define_field             nested    ; stack -2 +1
+  [0x007C] put_var_init             obj    ; stack -1 +0
+  [0x0081] get_var                  console    ; stack -0 +1
+  [0x0086] get_field2               log    ; stack -1 +2
+  [0x008B] get_var                  obj    ; stack -0 +1
+  [0x0090] get_field                a    ; stack -1 +1
+  [0x0095] get_var                  obj    ; stack -0 +1
+  [0x009A] get_field                b    ; stack -1 +1
+  [0x009F] get_var                  obj    ; stack -0 +1
+  [0x00A4] get_field                c    ; stack -1 +1
+  [0x00A9] push_1                      ; stack -0 +1
+  [0x00AA] get_array_el                ; stack -2 +1
+  [0x00AB] get_var                  obj    ; stack -0 +1
+  [0x00B0] get_field                nested    ; stack -1 +1
+  [0x00B5] get_field                x    ; stack -1 +1
+  [0x00BA] call_method              nargs=4    ; stack -2 +1
+  [0x00BD] put_loc0                    ; stack -1 +0
+  [0x00BE] undefined                   ; stack -0 +1
+  [0x00BF] dup                         ; stack -1 +2
+  [0x00C0] is_undefined                ; stack -1 +1
+  [0x00C1] if_true8                 -> 0x00DB    ; stack -1 +0
+  [0x00C3] to_object                   ; stack -1 +1
+  [0x00C4] get_field2               a    ; stack -1 +2
+  [0x00C9] put_var_init             a    ; stack -1 +0
+  [0x00CE] get_field2               b    ; stack -1 +2
+  [0x00D3] put_var_init             b    ; stack -1 +0
+  [0x00D8] drop                        ; stack -1 +0
+  [0x00D9] goto8                    -> 0x00E3    ; stack -0 +0
+  [0x00DB] drop                        ; stack -1 +0
+  [0x00DC] get_var                  obj    ; stack -0 +1
+  [0x00E1] goto8                    -> 0x00C3    ; stack -0 +0
+  [0x00E3] get_var                  console    ; stack -0 +1
+  [0x00E8] get_field2               log    ; stack -1 +2
+  [0x00ED] get_var                  a    ; stack -0 +1
+  [0x00F2] get_var                  b    ; stack -0 +1
+  [0x00F7] call_method              nargs=2    ; stack -2 +1
+  [0x00FA] put_loc0                    ; stack -1 +0
+  [0x00FB] push_i8                  10    ; stack -0 +1
+  [0x00FD] push_i8                  20    ; stack -0 +1
+  [0x00FF] push_i8                  30    ; stack -0 +1
+  [0x0101] array_from               nargs=3    ; stack -0 +1
+  [0x0104] put_var_init             arr    ; stack -1 +0
+  [0x0109] undefined                   ; stack -0 +1
+  [0x010A] dup                         ; stack -1 +2
+  [0x010B] is_undefined                ; stack -1 +1
+  [0x010C] if_true8                 -> 0x012A    ; stack -1 +0
+  [0x010E] for_of_start                ; stack -1 +3
+  [0x010F] for_of_next              0    ; stack -3 +5
+  [0x0111] drop                        ; stack -1 +0
+  [0x0112] put_var_init             p    ; stack -1 +0
+  [0x0117] for_of_next              0    ; stack -3 +5
+  [0x0119] drop                        ; stack -1 +0
+  [0x011A] put_var_init             q    ; stack -1 +0
+  [0x011F] for_of_next              0    ; stack -3 +5
+  [0x0121] drop                        ; stack -1 +0
+  [0x0122] put_var_init             r    ; stack -1 +0
+  [0x0127] iterator_close              ; stack -3 +0
+  [0x0128] goto8                    -> 0x0132    ; stack -0 +0
+  [0x012A] drop                        ; stack -1 +0
+  [0x012B] get_var                  arr    ; stack -0 +1
+  [0x0130] goto8                    -> 0x010E    ; stack -0 +0
+  [0x0132] get_var                  console    ; stack -0 +1
+  [0x0137] get_field2               log    ; stack -1 +2
+  [0x013C] get_var                  p    ; stack -0 +1
+  [0x0141] get_var                  q    ; stack -0 +1
+  [0x0146] get_var                  r    ; stack -0 +1
+  [0x014B] call_method              nargs=3    ; stack -2 +1
+  [0x014E] set_loc0                    ; stack -1 +1
+  [0x014F] return                      ; stack -1 +0
+  ; ===== End Function #1 =====
+

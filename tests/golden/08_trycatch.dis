@@ -1,0 +1,78 @@
+
+  ; ===== Function #1: function risky =====
+  ;   args=1  vars=1  defined_args=1  stack_size=6
+  ;   closure_vars=0  cpool=0  bytecode_len=112  locals=2
+  ;   js_mode=0x00  func_kind=0  has_prototype=1  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=08_trycatch.js  line=1  pc2line_len=9
+  ; ----- Locals / Args (2) -----
+  ;   [ 0] x                    scope=0 next=0 kind=0 
+  ;   [ 1] e                    scope=4 next=-1 kind=3 
+  ; ----- Bytecode (112 bytes) -----
+  [0x0000] catch                    -> 0x002E    ; stack -0 +1
+  [0x0005] get_arg0                    ; stack -0 +1
+  [0x0006] push_0                      ; stack -0 +1
+  [0x0007] lt                          ; stack -2 +1
+  [0x0008] if_false8                -> 0x0019    ; stack -1 +0
+  [0x000A] get_var                  Error    ; stack -0 +1
+  [0x000F] dup                         ; stack -1 +2
+  [0x0010] push_atom_value          negative    ; stack -0 +1
+  [0x0015] call_constructor         nargs=1    ; stack -2 +1
+  [0x0018] throw                       ; stack -1 +0
+  [0x0019] get_var                  Math    ; stack -0 +1
+  [0x001E] get_field2               sqrt    ; stack -1 +2
+  [0x0023] get_arg0                    ; stack -0 +1
+  [0x0024] call_method              nargs=1    ; stack -2 +1
+  [0x0027] nip_catch                   ; stack -2 +1
+  [0x0028] gosub                    -> 0x005B    ; stack -0 +0
+  [0x002D] return                      ; stack -1 +0
+  [0x002E] put_loc0                    ; stack -1 +0
+  [0x002F] catch                    -> 0x0055    ; stack -0 +1
+  [0x0034] get_var                  console    ; stack -0 +1
+  [0x0039] get_field2               log    ; stack -1 +2
+  [0x003E] push_atom_value          caught:    ; stack -0 +1
+  [0x0043] get_loc0                    ; stack -0 +1
+  [0x0044] get_field                message    ; stack -1 +1
+  [0x0049] call_method              nargs=2    ; stack -2 +1
+  [0x004C] drop                        ; stack -1 +0
+  [0x004D] push_0                      ; stack -0 +1
+  [0x004E] nip_catch                   ; stack -2 +1
+  [0x004F] gosub                    -> 0x005B    ; stack -0 +0
+  [0x0054] return                      ; stack -1 +0
+  [0x0055] gosub                    -> 0x005B    ; stack -0 +0
+  [0x005A] throw                       ; stack -1 +0
+  [0x005B] get_var                  console    ; stack -0 +1
+  [0x0060] get_field2               log    ; stack -1 +2
+  [0x0065] push_atom_value          done with    ; stack -0 +1
+  [0x006A] get_arg0                    ; stack -0 +1
+  [0x006B] call_method              nargs=2    ; stack -2 +1
+  [0x006E] drop                        ; stack -1 +0
+  [0x006F] ret                         ; stack -1 +0
+  ; ===== End Function #1 =====
+
+
+  ; ===== Function #2: function <eval> =====
+  ;   args=0  vars=1  defined_args=0  stack_size=2
+  ;   closure_vars=0  cpool=1  bytecode_len=32  locals=1
+  ;   js_mode=0x00  func_kind=0  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=08_trycatch.js  line=1  pc2line_len=5
+  ; ----- Locals / Args (1) -----
+  ;   [ 0] <ret>                scope=0 next=-1 kind=0 
+  ; ----- Constant Pool (1 entries) -----
+  ;   c[0] _function_1
+  ; ----- Bytecode (32 bytes) -----
+  [0x0000] check_define_var         risky 64    ; stack -0 +0
+  [0x0006] fclosure8                c[0]    ; stack -0 +1
+  [0x0008] define_func              risky 0    ; stack -1 +0
+  [0x000E] get_var                  risky    ; stack -0 +1
+  [0x0013] push_i8                  16    ; stack -0 +1
+  [0x0015] call1                       ; stack -1 +1
+  [0x0016] put_loc0                    ; stack -1 +0
+  [0x0017] get_var                  risky    ; stack -0 +1
+  [0x001C] push_minus1                 ; stack -0 +1
+  [0x001D] call1                       ; stack -1 +1
+  [0x001E] set_loc0                    ; stack -1 +1
+  [0x001F] return                      ; stack -1 +0
+  ; ===== End Function #2 =====
+

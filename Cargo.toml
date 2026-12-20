@@ -1,0 +1,26 @@
+[package]
+name = "jarona"
+version = "7.0.0"
+edition = "2021"
+description = "Standalone QuickJS bytecode disassembler and decompiler"
+license-file = "LICENSE"
+readme = "README.md"
+rust-version = "1.74"
+
+[[bin]]
+name = "jarona-decompile"
+path = "src/main.rs"
+
+[lib]
+name = "jarona"
+path = "src/lib.rs"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "1"
+
+[profile.release]
+lto = true
+codegen-units = 1

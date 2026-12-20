@@ -1,0 +1,109 @@
+; ===== Module: dep.js =====
+; Exports:
+;   export A;
+;   export B;
+;   export default;
+;   export other;
+
+
+  ; ===== Function #1: function main =====
+  ;   args=0  vars=0  defined_args=0  stack_size=2
+  ;   closure_vars=2  cpool=0  bytecode_len=8  locals=0
+  ;   js_mode=0x01  func_kind=0  has_prototype=1  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=dep.js  line=4  pc2line_len=1
+  ; ----- Closure Vars (2) -----
+  ;   [ 0] A                    var_idx=0 kind=0 const
+  ;   [ 1] B                    var_idx=1 kind=0 const
+  ; ----- Bytecode (8 bytes) -----
+  [0x0000] get_var_ref_check        0    ; stack -0 +1
+  [0x0003] get_var_ref_check        1    ; stack -0 +1
+  [0x0006] add                         ; stack -2 +1
+  [0x0007] return                      ; stack -1 +0
+  ; ===== End Function #1 =====
+
+
+  ; ===== Function #2: function other =====
+  ;   args=0  vars=0  defined_args=0  stack_size=1
+  ;   closure_vars=0  cpool=0  bytecode_len=6  locals=0
+  ;   js_mode=0x01  func_kind=0  has_prototype=1  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=dep.js  line=8  pc2line_len=1
+  ; ----- Bytecode (6 bytes) -----
+  [0x0000] push_atom_value          other    ; stack -0 +1
+  [0x0005] return                      ; stack -1 +0
+  ; ===== End Function #2 =====
+
+
+  ; ===== Function #3: async function <eval> =====
+  ;   args=0  vars=0  defined_args=0  stack_size=1
+  ;   closure_vars=4  cpool=2  bytecode_len=16  locals=0
+  ;   js_mode=0x01  func_kind=2  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=dep.js  line=1  pc2line_len=6
+  ; ----- Closure Vars (4) -----
+  ;   [ 0] A                    var_idx=0 kind=0 local const
+  ;   [ 1] B                    var_idx=1 kind=0 local const
+  ;   [ 2] main                 var_idx=2 kind=0 local 
+  ;   [ 3] other                var_idx=3 kind=0 local 
+  ; ----- Constant Pool (2 entries) -----
+  ;   c[0] _function_1
+  ;   c[1] _function_2
+  ; ----- Bytecode (16 bytes) -----
+  [0x0000] push_this                   ; stack -0 +1
+  [0x0001] if_false8                -> 0x000A    ; stack -1 +0
+  [0x0003] fclosure8                c[0]    ; stack -0 +1
+  [0x0005] put_var_ref2                ; stack -1 +0
+  [0x0006] fclosure8                c[1]    ; stack -0 +1
+  [0x0008] put_var_ref3                ; stack -1 +0
+  [0x0009] return_undef                ; stack -0 +0
+  [0x000A] push_1                      ; stack -0 +1
+  [0x000B] put_var_ref0                ; stack -1 +0
+  [0x000C] push_2                      ; stack -0 +1
+  [0x000D] put_var_ref1                ; stack -1 +0
+  [0x000E] undefined                   ; stack -0 +1
+  [0x000F] return_async                ; stack -1 +0
+  ; ===== End Function #3 =====
+
+; ===== Module: main.js =====
+; Imports:
+;   from "./dep.js"
+; Exports:
+;   export A;
+;   export renamed;
+;   export local;
+
+
+  ; ===== Function #4: async function <eval> =====
+  ;   args=0  vars=0  defined_args=0  stack_size=7
+  ;   closure_vars=5  cpool=0  bytecode_len=45  locals=0
+  ;   js_mode=0x01  func_kind=2  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=main.js  line=1  pc2line_len=5
+  ; ----- Closure Vars (5) -----
+  ;   [ 0] A                    var_idx=0 kind=0 const
+  ;   [ 1] C                    var_idx=1 kind=0 const
+  ;   [ 2] def                  var_idx=2 kind=0 const
+  ;   [ 3] ns                   var_idx=3 kind=0 local const
+  ;   [ 4] local                var_idx=0 kind=0 local const
+  ; ----- Bytecode (45 bytes) -----
+  [0x0000] push_this                   ; stack -0 +1
+  [0x0001] if_false8                -> 0x0004    ; stack -1 +0
+  [0x0003] return_undef                ; stack -0 +0
+  [0x0004] get_var_ref_check        0    ; stack -0 +1
+  [0x0007] get_var_ref_check        1    ; stack -0 +1
+  [0x000A] add                         ; stack -2 +1
+  [0x000B] put_var_ref              4    ; stack -1 +0
+  [0x000E] get_var                  console    ; stack -0 +1
+  [0x0013] get_field2               log    ; stack -1 +2
+  [0x0018] get_var_ref_check        4    ; stack -0 +1
+  [0x001B] get_var_ref_check        2    ; stack -0 +1
+  [0x001E] get_var_ref_check        3    ; stack -0 +1
+  [0x0021] get_var_ref_check        0    ; stack -0 +1
+  [0x0024] get_var_ref_check        1    ; stack -0 +1
+  [0x0027] call_method              nargs=5    ; stack -2 +1
+  [0x002A] drop                        ; stack -1 +0
+  [0x002B] undefined                   ; stack -0 +1
+  [0x002C] return_async                ; stack -1 +0
+  ; ===== End Function #4 =====
+

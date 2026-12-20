@@ -1,0 +1,78 @@
+; ===== Module: 09_module.js =====
+; Exports:
+;   export PI;
+;   export area;
+;   export default;
+
+
+  ; ===== Function #1: function area =====
+  ;   args=1  vars=0  defined_args=1  stack_size=2
+  ;   closure_vars=1  cpool=0  bytecode_len=8  locals=1
+  ;   js_mode=0x01  func_kind=0  has_prototype=1  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=09_module.js  line=2  pc2line_len=0
+  ; ----- Locals / Args (1) -----
+  ;   [ 0] r                    scope=0 next=0 kind=0 
+  ; ----- Closure Vars (1) -----
+  ;   [ 0] PI                   var_idx=0 kind=0 const
+  ; ----- Bytecode (8 bytes) -----
+  [0x0000] get_var_ref_check        0    ; stack -0 +1
+  [0x0003] get_arg0                    ; stack -0 +1
+  [0x0004] mul                         ; stack -2 +1
+  [0x0005] get_arg0                    ; stack -0 +1
+  [0x0006] mul                         ; stack -2 +1
+  [0x0007] return                      ; stack -1 +0
+  ; ===== End Function #1 =====
+
+
+  ; ===== Function #2: function circumference =====
+  ;   args=1  vars=0  defined_args=1  stack_size=2
+  ;   closure_vars=1  cpool=0  bytecode_len=8  locals=1
+  ;   js_mode=0x01  func_kind=0  has_prototype=1  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=09_module.js  line=3  pc2line_len=0
+  ; ----- Locals / Args (1) -----
+  ;   [ 0] r                    scope=0 next=0 kind=0 
+  ; ----- Closure Vars (1) -----
+  ;   [ 0] PI                   var_idx=0 kind=0 const
+  ; ----- Bytecode (8 bytes) -----
+  [0x0000] push_2                      ; stack -0 +1
+  [0x0001] get_var_ref_check        0    ; stack -0 +1
+  [0x0004] mul                         ; stack -2 +1
+  [0x0005] get_arg0                    ; stack -0 +1
+  [0x0006] mul                         ; stack -2 +1
+  [0x0007] return                      ; stack -1 +0
+  ; ===== End Function #2 =====
+
+
+  ; ===== Function #3: async function <eval> =====
+  ;   args=0  vars=0  defined_args=0  stack_size=1
+  ;   closure_vars=4  cpool=3  bytecode_len=18  locals=0
+  ;   js_mode=0x01  func_kind=2  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=09_module.js  line=1  pc2line_len=3
+  ; ----- Closure Vars (4) -----
+  ;   [ 0] PI                   var_idx=0 kind=0 local const
+  ;   [ 1] area                 var_idx=1 kind=0 local 
+  ;   [ 2] circumference        var_idx=2 kind=0 local 
+  ;   [ 3] internal             var_idx=3 kind=0 local const
+  ; ----- Constant Pool (3 entries) -----
+  ;   c[0] 3.14159
+  ;   c[1] _function_1
+  ;   c[2] _function_2
+  ; ----- Bytecode (18 bytes) -----
+  [0x0000] push_this                   ; stack -0 +1
+  [0x0001] if_false8                -> 0x000A    ; stack -1 +0
+  [0x0003] fclosure8                c[1]    ; stack -0 +1
+  [0x0005] put_var_ref1                ; stack -1 +0
+  [0x0006] fclosure8                c[2]    ; stack -0 +1
+  [0x0008] put_var_ref2                ; stack -1 +0
+  [0x0009] return_undef                ; stack -0 +0
+  [0x000A] push_const8              c[0]    ; stack -0 +1
+  [0x000C] put_var_ref0                ; stack -1 +0
+  [0x000D] push_i8                  42    ; stack -0 +1
+  [0x000F] put_var_ref3                ; stack -1 +0
+  [0x0010] undefined                   ; stack -0 +1
+  [0x0011] return_async                ; stack -1 +0
+  ; ===== End Function #3 =====
+

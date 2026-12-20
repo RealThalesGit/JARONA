@@ -1,0 +1,116 @@
+
+  ; ===== Function #1: function* range =====
+  ;   args=2  vars=1  defined_args=2  stack_size=2
+  ;   closure_vars=0  cpool=0  bytecode_len=33  locals=3
+  ;   js_mode=0x00  func_kind=1  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=07_generators.js  line=1  pc2line_len=2
+  ; ----- Locals / Args (3) -----
+  ;   [ 0] start                scope=0 next=0 kind=0 
+  ;   [ 1] stop                 scope=0 next=0 kind=0 
+  ;   [ 2] i                    scope=2 next=-1 kind=0 lexical 
+  ; ----- Bytecode (33 bytes) -----
+  [0x0000] initial_yield               ; stack -0 +0
+  [0x0001] set_loc_uninitialized    0    ; stack -0 +0
+  [0x0004] get_arg0                    ; stack -0 +1
+  [0x0005] put_loc0                    ; stack -1 +0
+  [0x0006] get_loc_check            0    ; stack -0 +1
+  [0x0009] get_arg1                    ; stack -0 +1
+  [0x000A] lt                          ; stack -2 +1
+  [0x000B] if_false8                -> 0x001F    ; stack -1 +0
+  [0x000D] get_loc_check            0    ; stack -0 +1
+  [0x0010] yield                       ; stack -1 +2
+  [0x0011] if_false8                -> 0x0014    ; stack -1 +0
+  [0x0013] return_async                ; stack -1 +0
+  [0x0014] drop                        ; stack -1 +0
+  [0x0015] get_loc_check            0    ; stack -0 +1
+  [0x0018] post_inc                    ; stack -1 +2
+  [0x0019] put_loc_check            0    ; stack -1 +0
+  [0x001C] drop                        ; stack -1 +0
+  [0x001D] goto8                    -> 0x0006    ; stack -0 +0
+  [0x001F] undefined                   ; stack -0 +1
+  [0x0020] return_async                ; stack -1 +0
+  ; ===== End Function #1 =====
+
+
+  ; ===== Function #2: function <anonymous> =====
+  ;   args=1  vars=0  defined_args=1  stack_size=3
+  ;   closure_vars=0  cpool=0  bytecode_len=10  locals=1
+  ;   js_mode=0x00  func_kind=0  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=07_generators.js  line=5  pc2line_len=0
+  ; ----- Locals / Args (1) -----
+  ;   [ 0] r                    scope=0 next=0 kind=0 
+  ; ----- Bytecode (10 bytes) -----
+  [0x0000] get_var                  setTimeout    ; stack -0 +1
+  [0x0005] get_arg0                    ; stack -0 +1
+  [0x0006] push_1                      ; stack -0 +1
+  [0x0007] tail_call                nargs=2    ; stack -1 +0
+  ; ===== End Function #2 =====
+
+
+  ; ===== Function #3: async function fetchData =====
+  ;   args=0  vars=0  defined_args=0  stack_size=3
+  ;   closure_vars=0  cpool=1  bytecode_len=21  locals=0
+  ;   js_mode=0x00  func_kind=2  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=07_generators.js  line=4  pc2line_len=2
+  ; ----- Constant Pool (1 entries) -----
+  ;   c[2] _function_2
+  ; ----- Bytecode (21 bytes) -----
+  [0x0000] get_var                  Promise    ; stack -0 +1
+  [0x0005] dup                         ; stack -1 +2
+  [0x0006] fclosure8                c[2]    ; stack -0 +1
+  [0x0008] call_constructor         nargs=1    ; stack -2 +1
+  [0x000B] await                       ; stack -1 +1
+  [0x000C] drop                        ; stack -1 +0
+  [0x000D] object                      ; stack -0 +1
+  [0x000E] push_true                   ; stack -0 +1
+  [0x000F] define_field             ok    ; stack -2 +1
+  [0x0014] return_async                ; stack -1 +0
+  ; ===== End Function #3 =====
+
+
+  ; ===== Function #4: function <eval> =====
+  ;   args=0  vars=2  defined_args=0  stack_size=7
+  ;   closure_vars=0  cpool=2  bytecode_len=75  locals=2
+  ;   js_mode=0x00  func_kind=0  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=07_generators.js  line=1  pc2line_len=4
+  ; ----- Locals / Args (2) -----
+  ;   [ 0] <ret>                scope=0 next=-1 kind=0 
+  ;   [ 1] v                    scope=2 next=-1 kind=0 lexical 
+  ; ----- Constant Pool (2 entries) -----
+  ;   c[0] _function_1
+  ;   c[1] _function_3
+  ; ----- Bytecode (75 bytes) -----
+  [0x0000] check_define_var         range 64    ; stack -0 +0
+  [0x0006] check_define_var         fetchData 64    ; stack -0 +0
+  [0x000C] fclosure8                c[0]    ; stack -0 +1
+  [0x000E] define_func              range 0    ; stack -1 +0
+  [0x0014] fclosure8                c[1]    ; stack -0 +1
+  [0x0016] define_func              fetchData 0    ; stack -1 +0
+  [0x001C] undefined                   ; stack -0 +1
+  [0x001D] put_loc0                    ; stack -1 +0
+  [0x001E] set_loc_uninitialized    1    ; stack -0 +0
+  [0x0021] get_var                  range    ; stack -0 +1
+  [0x0026] push_0                      ; stack -0 +1
+  [0x0027] push_5                      ; stack -0 +1
+  [0x0028] call2                       ; stack -1 +1
+  [0x0029] for_of_start                ; stack -1 +3
+  [0x002A] goto8                    -> 0x0043    ; stack -0 +0
+  [0x002C] put_loc1                    ; stack -1 +0
+  [0x002D] get_var                  console    ; stack -0 +1
+  [0x0032] get_field2               log    ; stack -1 +2
+  [0x0037] push_atom_value          gen    ; stack -0 +1
+  [0x003C] get_loc_check            1    ; stack -0 +1
+  [0x003F] call_method              nargs=2    ; stack -2 +1
+  [0x0042] put_loc0                    ; stack -1 +0
+  [0x0043] for_of_next              0    ; stack -3 +5
+  [0x0045] if_false8                -> 0x002C    ; stack -1 +0
+  [0x0047] drop                        ; stack -1 +0
+  [0x0048] iterator_close              ; stack -3 +0
+  [0x0049] get_loc0                    ; stack -0 +1
+  [0x004A] return                      ; stack -1 +0
+  ; ===== End Function #4 =====
+

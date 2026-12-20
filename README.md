@@ -1,145 +1,204 @@
 # JARONA - QuickJS Bytecode Decompiler
 
-A standalone, dependency-free QuickJS bytecode decompiler written in pure C. It parses QuickJS compiled bytecode directly and reconstructs structured JavaScript without linking against QuickJS.
+A standalone QuickJS bytecode disassembler and decompiler written in Rust.
+It parses QuickJS compiled bytecode directly, without linking against
+QuickJS, and rebuilds readable JavaScript that behaves like the original.
+
+Version 7 is a rewrite of the original C implementation, which is kept in
+[`legacy/`](legacy) for reference.
 
 ## Features
 
-- **Standalone** - No QuickJS runtime dependency. Parses the binary format directly.
-- **Broad compatibility** - Handles bytecode from multiple QuickJS versions, including Bignum.
-- **Auto-detection** - Endianness, bytecode format, version and built-in atom table are detected automatically. Supports `QBCF`-wrapped binaries.
-- **Output modes**
-  - Text disassembly (default)
-  - JSON (`-j`) for structured inspection
-  - Pseudo-JS decompilation (`-d`) to reconstruct source-level structure
-  - Hex dump (`-x`)
-- **Recursive analysis** - Walks functions, closures and modules.
-- **Control flow reconstruction** - `if`/`else`, `while`, `do`/`while`, `for`, `for...of`/`for...in`, `try`/`catch`/`finally`, `break`/`continue`, labelled loops, `switch` with fall-through/default, and `goto` where unresolvable.
-- **Expression reconstruction** - Operator precedence, ternary, short-circuit (`&&`/`||`), nullish coalescing (`??`), optional chaining (`?.`), template literals, tagged templates, array/object literals, spread/rest, computed keys, getters/setters, classes, inheritance, private fields, generators, `async/await`, destructuring, default parameters.
-- **Atom resolution** - Built-in atoms + user atoms from the atom table, with vanilla/Frida tables.
-- **Binding sanitization** - Bindings with invalid identifier characters are sanitized deterministically across all uses. String literals and property keys are never renamed. Internal QuickJS identifiers like `this`, `this.active_func`, `new.target`, `home_object`, `arguments` are preserved.
+- **Standalone**: no QuickJS runtime dependency; the binary format is parsed
+  directly.
+- **Input formats**: raw bytecode, `QBCF`-wrapped binaries (`-c` searches a
+  whole executable), and the C source written by `qjsc -c` / `qjsc -e`
+  (detected automatically).
+- **Auto-detection**: endianness, bytecode version, the built-in atom table,
+  and the opcode numbering (stock QuickJS or Frida's fork).
+- **Output modes**: text disassembly (default), JSON (`-j`), JavaScript (`-d`),
+  hex dump (`-x`), statistics (`-s`) and the atom table (`-a`).
+- **Decompiler**: rebuilds the source structure:
+  - **Control flow**: `if`/`else`, `while`, `do`/`while`, `for` (with
+    per-iteration `let` bindings), `for…in`, `for…of`, `for await`, `switch`
+    (including fall-through, `default` in any position, and clauses that all
+    return), labelled statements, `break`/`continue` to outer loops, and
+    `try`/`catch`/`finally` (including optional catch binding, `finally` that
+    returns, and `return`/`break` across `finally`).
+  - **Expressions**: correct precedence; `&&`, `||` and `??`; `&&=`, `||=` and
+    `??=`; compound assignment; `x++` / `++x`; optional chaining (`a?.b`,
+    `a?.[k]`, `f?.()`, `delete a?.b`); template literals and tagged templates;
+    regular expressions; spread in calls, `new`, arrays and objects; BigInt.
+  - **Functions**: arrow functions, named function expressions, generators,
+    `yield*`, async functions, async generators, default parameters, rest
+    parameters, destructured parameters, `arguments`, `new.target`.
+  - **Destructuring**: object and array patterns with defaults, renames, holes,
+    rest elements and nesting, in declarations, assignments, parameters and
+    loop heads.
+  - **Classes**: `extends`, `super(...)`, `super.x`, getters and setters,
+    static members, computed keys, instance and static fields, private fields
+    and methods (`#x`, `#x in o`), and `static {}` blocks. Default
+    constructors are omitted.
+  - **Objects**: shorthand properties, methods, accessors, computed keys,
+    `__proto__`, spread, and `super` in object methods.
+  - **Scripts and modules**: `var`/`let`/`const` and function declarations;
+    imports (default, named and namespace), local exports, re-exports
+    (`export * from`, `export * as ns from`, `export { x as y } from`),
+    `export default`, `import.meta`, dynamic `import()`, and top-level
+    `await`.
+- **Robustness**: malformed or hostile input never crashes the tool. The
+  parser reports typed errors with offsets, all sizes and counts are bounded,
+  recursion is depth-limited, and the decompiler has a work budget. When
+  something cannot be expressed it says so in a comment.
+- **Binding sanitization**: bindings whose names are not valid identifiers
+  are renamed deterministically (`compu-t` becomes `compu_t`). String
+  literals and property keys are never renamed. Locals that would shadow a
+  global used in the same scope get a `$N` suffix.
 
 ## Build
 
 ```bash
-make
+cargo build --release
 ```
 
-Produces `jarona-decompile`.
-
-Requirements: C compiler (gcc/clang), standard library, make. No external dependencies.
+This builds `target/release/jarona-decompile`. It needs a Rust toolchain
+(edition 2021). The dependencies are `clap`, `serde`/`serde_json` and
+`thiserror`.
 
 ## Usage
 
 ```text
-jarona-decompile [options] <bytecode_file>
+jarona-decompile [OPTIONS] <INPUT>
 
-Options:
-  -c, --compiled        Treat input as compiled binary (search for QBCF magic)
-  -j, --json            Output JSON-structured data
-  -d, --decompile       Output pseudo-JS decompilation
-  -s, --stats           Print statistics to stderr
-  -a, --atoms           Print atom table to stderr
-  -x, --hex             Print a hex dump of the bytecode payload
-      --vanilla         Force the vanilla QuickJS built-in atom table
-      --frida           Force Frida's QuickJS built-in atom table
-  -o, --output <file>   Write output to file (default: stdout)
-  -h, --help            Show help
+  -c, --compiled       Treat input as a compiled binary (search for the QBCF magic / byte code)
+  -j, --json           Output JSON-structured data
+  -d, --decompile      Output decompiled JavaScript
+  -s, --stats          Print statistics to stderr
+  -a, --atoms          Print the atom table to stderr
+  -x, --hex            Print a hex dump of the byte code payload
+      --vanilla        Force the vanilla QuickJS built-in atom table
+      --frida          Force Frida's QuickJS built-in atom table
+  -o, --output <FILE>  Write output to a file (default: stdout)
 ```
-
-Format, endianness, version and atom table are detected automatically.
 
 Examples:
 
 ```bash
-# Disassemble
-jarona-decompile test.qjsc
-
-# Extract from compiled binary
-jarona-decompile -c program
-
-# Decompile to JavaScript
-jarona-decompile -d test.qjsc > out.js
-
-# JSON
-jarona-decompile -j test.qjsc > out.json
+jarona-decompile app.bin                  # disassemble
+jarona-decompile -d app.bin > app.js      # decompile
+jarona-decompile -d app.c > app.js        # straight from `qjsc -c` output
+jarona-decompile -c ./program -d          # bytecode embedded in an executable
+jarona-decompile -j app.bin > app.json    # JSON for scripts and tools
 ```
 
-## Project Structure
+A file compiled from several ES modules holds one blob per module. The
+decompiler prints each module after a `/* ===== Module: <name> ===== */`
+header. `tests/split_modules.awk` turns that output back into a source tree.
+
+## Project structure
 
 ```text
-.
-├── Makefile
-├── README.md
-├── src
-│   ├── decompile.h
-│   ├── decompile2.c        # Decompiler: IR -> structured JavaScript
-│   ├── disasm.c            # Disassembler (text/JSON)
-│   ├── disasm.h
-│   ├── expr.h              # Expression precedence/helpers
-│   ├── ir.c                # Instruction IR, labels, branch targets
-│   ├── ir.h
-│   ├── main.c              # CLI
-│   ├── qjs_atoms.c
-│   ├── qjs_builtin_atoms.h
-│   ├── qjs_format.h        # Bytecode format definitions
-│   ├── qjs_opcodes.c
-│   ├── qjs_opcodes.h
-│   ├── qjs_opcodes_enum.inc
-│   ├── qjs_opcodes_frida.inc
-│   ├── qjs_opcodes_vanilla.inc
-│   ├── reader.c            # Binary reader with bounds checking
-│   ├── reader.h
-│   ├── util.c              # Memory/endian/LEB128 helpers
-│   ├── util.h
-│   └── value.c             # Value/parser for constants/functions/modules
-├── tests
-│   ├── extract_bytecode
-│   ├── extract_bytecode.c
-│   ├── extract_bytecode.sh
-│   ├── fixtures/           # Test fixtures
-│   ├── make-fixtures.sh
-│   ├── modules/
-│   ├── run-behaviour.sh
-│   ├── run-modules.sh
-│   ├── run-sanitize.sh
-│   ├── run-tests.sh
-│   └── split_modules.awk
-└── tools
-    ├── frida-quickjs-opcode.h
-    ├── gen_opcodes.sh
-    └── quickjs-opcode.h
+src/
+├── main.rs              CLI
+├── lib.rs
+├── disasm.rs            text / JSON disassembly, hex dump, statistics
+├── bytecode/
+│   ├── reader.rs        bounds-checked reader (LEB128, endianness)
+│   ├── value.rs         parser: atoms, values, functions, modules
+│   ├── insn.rs          instruction decoding and normalisation
+│   ├── opcodes.rs       dialects (vanilla / Frida), jump targets
+│   ├── tables.rs        GENERATED opcode and atom tables
+│   ├── jsstring.rs      UTF-16 strings, JavaScript escaping
+│   └── numfmt.rs        JavaScript number formatting
+└── decompiler/
+    ├── engine.rs        symbolic stack, names, values
+    ├── exec.rs          semantics of every instruction, stores, patterns
+    ├── control.rs       regions, conditionals, loops, switch, try, idioms
+    ├── func.rs          per-function driver, closures, classes
+    ├── passes.rs        parameter recovery and clean-up passes
+    ├── ast.rs           JavaScript syntax tree
+    ├── printer.rs       JavaScript printer
+    └── names.rs         identifier validation and sanitization
+tests/
+├── fixtures/            *.js sources, *.qjsc and *.bin compiled with qjsc
+├── modules/             multi-module projects
+├── golden/              expected disassembly and decompilation
+├── golden.rs            snapshot tests
+├── robustness.rs        truncated / mutated / random input
+├── behaviour.rs         round trip through QuickJS (optional)
+└── *.sh                 the shell test runners
+tools/
+├── gen_tables.py        regenerates src/bytecode/tables.rs
+└── *.h, *.txt           vendored QuickJS headers / Frida opcode list
+legacy/                  the previous C implementation
 ```
 
-### Opcode tables
+### Opcode and atom tables
 
-`src/qjs_opcodes_*.inc` are generated from vendored headers and must not be edited by hand.
+`src/bytecode/tables.rs` is generated from the vendored headers in `tools/`.
+Do not edit it by hand.
 
 ```bash
-make opcodes        # regenerate
-make check-opcodes  # verify
-make check          # run checks
+tools/gen_tables.py           # regenerate
+tools/gen_tables.py --check   # verify it is up to date
 ```
 
-### Binding sanitization
+## How it works
 
-Bindings with non-identifier text are rewritten deterministically across declarations, assignments and references. String literals and property keys are preserved verbatim. Covered by `tests/run-sanitize.sh`.
+1. **Parsing.** The header gives the version and endianness. The atom table,
+   then the tagged values (functions, modules, constants) are read with
+   strict bounds and depth limits. The dialect and the atom table are
+   detected per file.
+2. **Decoding.** Instructions are decoded and normalised: short forms such as
+   `push_1`, `get_loc0` and `if_false8` become their general form, and Frida's
+   opcode numbering is mapped to stock numbering.
+3. **Symbolic execution.** Each function runs over a symbolic operand stack
+   whose entries are expressions. Copies made by `dup` share an identity,
+   which recognises the result of `&&`/`||`/`??`, assignments used as values,
+   and `x++`.
+4. **Structuring.** Regions of code become statements. Loops are found from
+   their back edges. Conditionals are merged into `&&`/`||` chains and
+   ternaries. Switch clauses, try/catch/finally and compiler idioms
+   (destructuring, `yield*`, class field initialisers, iterator closing) are
+   matched directly.
+5. **Clean-up.** Parameter defaults, rest parameters and patterns are
+   recovered from the function prologue. `while` loops with an update become
+   `for`. Locals that are used but never declared get a declaration.
+6. **Printing.** The output is valid JavaScript with minimal parentheses.
 
-## How It Works
+## Testing
 
-### Binary format
-QuickJS bytecode: header (`BC_VERSION`, endianness encoded), atom table (LEB128 count + length-prefixed strings), then top-level tagged value (usually function bytecode or module). Functions contain header, variable definitions, closure vars, bytecode, optional debug info and constant pool.
+```bash
+cargo test                                   # unit, golden and robustness tests
+UPDATE_GOLDEN=1 cargo test --test golden     # accept intended output changes
+JARONA_FUZZ_ITERS=1000 cargo test --release --test robustness   # longer fuzzing
 
-### Atom resolution
-Atoms are 32-bit identifiers: tagged ints, built-ins (< 228), or user atoms from the atom table. All are resolved to strings.
+# Behavioural round trip: needs a QuickJS build (qjs, qjsc)
+QJS_DIR=/path/to/quickjs cargo test --test behaviour
+QJS_DIR=/path/to/quickjs sh tests/run-behaviour.sh   # every fixture
+QJS_DIR=/path/to/quickjs sh tests/run-modules.sh     # multi-module projects
+QJS_DIR=/path/to/quickjs sh tests/run-sanitize.sh    # binding sanitization
+sh tests/run-tests.sh                                # every output mode, no crash
 
-### Decompilation
-A virtual stack tracks expressions as opcodes execute. Statements are built via IR (`ir.h`) with structured control flow recovery (if/else/loops/switch/try/catch/finally). Pattern recognizers rebuild complex forms; unknown patterns fall back to generic reconstruction.
+# Rebuild the fixtures after editing a tests/fixtures/*.js file
+QJS_DIR=/path/to/quickjs sh tests/make-fixtures.sh
+```
+
+The behavioural tests run the original source and the decompiled output with
+QuickJS and require identical output. All 39 fixtures and both module
+projects pass.
 
 ## Limitations
 
-- Best-effort reconstruction; heavily optimized bytecode may be non-idiomatic.
-- Some `break`/`continue` across `try`/`finally` may duplicate inlined `finally` bodies.
-- Class method names may not always be recovered.
-- Bindings that require sanitization are renamed textually (behavior preserved). Strings/keys unchanged.
-- Debug line info not emitted.
-- Typed arrays/shared array buffers only partially supported.
+- The output is equivalent JavaScript, not the original text. Comments,
+  formatting and some syntactic choices are lost:
+  - `if` chains may be rewritten.
+  - Block scopes are flattened. Colliding names are renamed instead.
+  - Class fields are listed before methods.
+- Local names come from the bytecode. Code compiled without debug
+  information, or by a minifier, keeps its short or synthetic names.
+- `with` statements and direct `eval` scope tricks are reconstructed only
+  approximately.
+- Exotic constant-pool values (typed arrays, `SharedArrayBuffer`, BigFloat
+  and BigDecimal from old bignum builds) appear as comments.
+- Debug line information is not used for output.

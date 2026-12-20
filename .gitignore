@@ -32,3 +32,6 @@ tests/modules/*.err
 # IDE
 .vscode/
 .idea/
+
+# Rust
+/target/

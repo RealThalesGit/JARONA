@@ -5,18 +5,20 @@
 set -e
 cd "$(dirname "$0")/.."
 
-BIN=./jarona-decompile
+# The Rust build puts the binary in target/release; JARONA_BIN overrides.
+BIN=${JARONA_BIN:-target/release/jarona-decompile}
+[ -x "$BIN" ] || BIN=./jarona-decompile
 FIX=tests/fixtures
 PASS=0
 FAIL=0
 
 if [ ! -x "$BIN" ]; then
-    echo "FATAL: $BIN not built. Run 'make' first." >&2
+    echo "FATAL: $BIN not built. Run 'cargo build --release' first." >&2
     exit 1
 fi
 
 if [ ! -d "$FIX" ] || [ -z "$(ls "$FIX"/*.bin 2>/dev/null)" ]; then
-    echo "FATAL: no .bin fixtures in $FIX. Run 'make fixtures' first." >&2
+    echo "FATAL: no .bin fixtures in $FIX. Run 'tests/make-fixtures.sh' first." >&2
     exit 1
 fi
 

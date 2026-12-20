@@ -1,0 +1,665 @@
+
+  ; ===== Function #1: function <anonymous> =====
+  ;   args=2  vars=1  defined_args=2  stack_size=4
+  ;   closure_vars=3  cpool=0  bytecode_len=40  locals=3
+  ;   js_mode=0x01  func_kind=0  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=1  arguments_allowed=1
+  ;   filename=39_class_static.js  line=4  pc2line_len=0
+  ; ----- Locals / Args (3) -----
+  ;   [ 0] a                    scope=0 next=0 kind=0 
+  ;   [ 1] b                    scope=0 next=0 kind=0 
+  ;   [ 2] this                 scope=0 next=0 kind=0 
+  ; ----- Closure Vars (3) -----
+  ;   [ 0] <class_fields_init>  var_idx=4 kind=0 local const
+  ;   [ 1] Range                var_idx=1 kind=0 local const
+  ;   [ 2] #made                var_idx=2 kind=0 local const
+  ; ----- Bytecode (40 bytes) -----
+  [0x0000] push_this                   ; stack -0 +1
+  [0x0001] put_loc0                    ; stack -1 +0
+  [0x0002] check_ctor                  ; stack -0 +0
+  [0x0003] get_var_ref_check        0    ; stack -0 +1
+  [0x0006] dup                         ; stack -1 +2
+  [0x0007] if_false8                -> 0x000E    ; stack -1 +0
+  [0x0009] get_loc0                    ; stack -0 +1
+  [0x000A] swap                        ; stack -2 +2
+  [0x000B] call_method              nargs=0    ; stack -2 +1
+  [0x000E] drop                        ; stack -1 +0
+  [0x000F] get_loc0                    ; stack -0 +1
+  [0x0010] get_arg0                    ; stack -0 +1
+  [0x0011] put_field                a    ; stack -2 +0
+  [0x0016] get_loc0                    ; stack -0 +1
+  [0x0017] get_arg1                    ; stack -0 +1
+  [0x0018] put_field                b    ; stack -2 +0
+  [0x001D] get_var_ref_check        1    ; stack -0 +1
+  [0x0020] dup                         ; stack -1 +2
+  [0x0021] get_var_ref2                ; stack -0 +1
+  [0x0022] get_private_field           ; stack -2 +1
+  [0x0023] post_inc                    ; stack -1 +2
+  [0x0024] perm3                       ; stack -3 +3
+  [0x0025] get_var_ref2                ; stack -0 +1
+  [0x0026] put_private_field           ; stack -3 +0
+  [0x0027] return_undef                ; stack -0 +0
+  ; ===== End Function #1 =====
+
+
+  ; ===== Function #2: function* <anonymous> =====
+  ;   args=0  vars=2  defined_args=0  stack_size=2
+  ;   closure_vars=0  cpool=0  bytecode_len=45  locals=2
+  ;   js_mode=0x01  func_kind=1  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=1  arguments_allowed=1
+  ;   filename=39_class_static.js  line=5  pc2line_len=0
+  ; ----- Locals / Args (2) -----
+  ;   [ 0] i                    scope=2 next=-1 kind=0 lexical 
+  ;   [ 1] this                 scope=0 next=0 kind=0 
+  ; ----- Bytecode (45 bytes) -----
+  [0x0000] push_this                   ; stack -0 +1
+  [0x0001] put_loc1                    ; stack -1 +0
+  [0x0002] initial_yield               ; stack -0 +0
+  [0x0003] set_loc_uninitialized    0    ; stack -0 +0
+  [0x0006] get_loc1                    ; stack -0 +1
+  [0x0007] get_field                a    ; stack -1 +1
+  [0x000C] put_loc0                    ; stack -1 +0
+  [0x000D] get_loc_check            0    ; stack -0 +1
+  [0x0010] get_loc1                    ; stack -0 +1
+  [0x0011] get_field                b    ; stack -1 +1
+  [0x0016] lt                          ; stack -2 +1
+  [0x0017] if_false8                -> 0x002B    ; stack -1 +0
+  [0x0019] get_loc_check            0    ; stack -0 +1
+  [0x001C] yield                       ; stack -1 +2
+  [0x001D] if_false8                -> 0x0020    ; stack -1 +0
+  [0x001F] return_async                ; stack -1 +0
+  [0x0020] drop                        ; stack -1 +0
+  [0x0021] get_loc_check            0    ; stack -0 +1
+  [0x0024] post_inc                    ; stack -1 +2
+  [0x0025] put_loc_check            0    ; stack -1 +0
+  [0x0028] drop                        ; stack -1 +0
+  [0x0029] goto8                    -> 0x000D    ; stack -0 +0
+  [0x002B] undefined                   ; stack -0 +1
+  [0x002C] return_async                ; stack -1 +0
+  ; ===== End Function #2 =====
+
+
+  ; ===== Function #3: function <anonymous> =====
+  ;   args=0  vars=0  defined_args=0  stack_size=2
+  ;   closure_vars=2  cpool=0  bytecode_len=6  locals=0
+  ;   js_mode=0x01  func_kind=0  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=1  arguments_allowed=1
+  ;   filename=39_class_static.js  line=6  pc2line_len=0
+  ; ----- Closure Vars (2) -----
+  ;   [ 0] Range                var_idx=1 kind=0 local const
+  ;   [ 1] #made                var_idx=2 kind=0 local const
+  ; ----- Bytecode (6 bytes) -----
+  [0x0000] get_var_ref_check        0    ; stack -0 +1
+  [0x0003] get_var_ref1                ; stack -0 +1
+  [0x0004] get_private_field           ; stack -2 +1
+  [0x0005] return                      ; stack -1 +0
+  ; ===== End Function #3 =====
+
+
+  ; ===== Function #4: function <anonymous> =====
+  ;   args=0  vars=0  defined_args=0  stack_size=1
+  ;   closure_vars=0  cpool=0  bytecode_len=6  locals=0
+  ;   js_mode=0x01  func_kind=0  has_prototype=0  has_debug=1
+  ;   need_home_object=1  is_derived_ctor=0  super_allowed=1  arguments_allowed=1
+  ;   filename=39_class_static.js  line=7  pc2line_len=0
+  ; ----- Bytecode (6 bytes) -----
+  [0x0000] push_atom_value          p    ; stack -0 +1
+  [0x0005] return                      ; stack -1 +0
+  ; ===== End Function #4 =====
+
+
+  ; ===== Function #5: function <anonymous> =====
+  ;   args=0  vars=1  defined_args=0  stack_size=2
+  ;   closure_vars=1  cpool=0  bytecode_len=8  locals=1
+  ;   js_mode=0x01  func_kind=0  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=1  arguments_allowed=1
+  ;   filename=39_class_static.js  line=8  pc2line_len=0
+  ; ----- Locals / Args (1) -----
+  ;   [ 0] this                 scope=0 next=0 kind=0 
+  ; ----- Closure Vars (1) -----
+  ;   [ 0] #priv                var_idx=3 kind=0 local const
+  ; ----- Bytecode (8 bytes) -----
+  [0x0000] push_this                   ; stack -0 +1
+  [0x0001] put_loc0                    ; stack -1 +0
+  [0x0002] get_loc0                    ; stack -0 +1
+  [0x0003] get_var_ref0                ; stack -0 +1
+  [0x0004] check_brand                 ; stack -2 +2
+  [0x0005] tail_call_method         nargs=0    ; stack -2 +0
+  ; ===== End Function #5 =====
+
+
+  ; ===== Function #6: function <anonymous> =====
+  ;   args=0  vars=2  defined_args=0  stack_size=2
+  ;   closure_vars=0  cpool=0  bytecode_len=9  locals=2
+  ;   js_mode=0x01  func_kind=0  has_prototype=0  has_debug=1
+  ;   need_home_object=1  is_derived_ctor=0  super_allowed=1  arguments_allowed=0
+  ;   filename=39_class_static.js  line=0  pc2line_len=3
+  ; ----- Locals / Args (2) -----
+  ;   [ 0] this                 scope=0 next=0 kind=0 
+  ;   [ 1] <home_object>        scope=0 next=0 kind=0 
+  ; ----- Bytecode (9 bytes) -----
+  [0x0000] special_object           4    ; stack -0 +1
+  [0x0002] put_loc1                    ; stack -1 +0
+  [0x0003] push_this                   ; stack -0 +1
+  [0x0004] put_loc0                    ; stack -1 +0
+  [0x0005] get_loc0                    ; stack -0 +1
+  [0x0006] get_loc1                    ; stack -0 +1
+  [0x0007] add_brand                   ; stack -2 +0
+  [0x0008] return_undef                ; stack -0 +0
+  ; ===== End Function #6 =====
+
+
+  ; ===== Function #7: function <anonymous> =====
+  ;   args=0  vars=0  defined_args=0  stack_size=2
+  ;   closure_vars=1  cpool=0  bytecode_len=10  locals=0
+  ;   js_mode=0x01  func_kind=0  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=1  arguments_allowed=0
+  ;   filename=39_class_static.js  line=3  pc2line_len=0
+  ; ----- Closure Vars (1) -----
+  ;   [ 0] Range                var_idx=0 kind=0 const
+  ; ----- Bytecode (10 bytes) -----
+  [0x0000] get_var_ref_check        0    ; stack -0 +1
+  [0x0003] push_true                   ; stack -0 +1
+  [0x0004] put_field                ready    ; stack -2 +0
+  [0x0009] return_undef                ; stack -0 +0
+  ; ===== End Function #7 =====
+
+
+  ; ===== Function #8: function <anonymous> =====
+  ;   args=0  vars=1  defined_args=0  stack_size=3
+  ;   closure_vars=2  cpool=1  bytecode_len=16  locals=1
+  ;   js_mode=0x01  func_kind=0  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=1  arguments_allowed=0
+  ;   filename=39_class_static.js  line=0  pc2line_len=5
+  ; ----- Locals / Args (1) -----
+  ;   [ 0] this                 scope=0 next=0 kind=0 
+  ; ----- Closure Vars (2) -----
+  ;   [ 0] Range                var_idx=1 kind=0 local const
+  ;   [ 1] #made                var_idx=2 kind=5 local const
+  ; ----- Constant Pool (1 entries) -----
+  ;   c[12] _function_7
+  ; ----- Bytecode (16 bytes) -----
+  [0x0000] push_this                   ; stack -0 +1
+  [0x0001] put_loc0                    ; stack -1 +0
+  [0x0002] get_loc0                    ; stack -0 +1
+  [0x0003] get_var_ref_check        1    ; stack -0 +1
+  [0x0006] push_0                      ; stack -0 +1
+  [0x0007] define_private_field        ; stack -3 +1
+  [0x0008] fclosure8                c[12]    ; stack -0 +1
+  [0x000A] get_loc0                    ; stack -0 +1
+  [0x000B] swap                        ; stack -2 +2
+  [0x000C] call_method              nargs=0    ; stack -2 +1
+  [0x000F] return_undef                ; stack -0 +0
+  ; ===== End Function #8 =====
+
+
+  ; ===== Function #9: async function* ticks =====
+  ;   args=1  vars=1  defined_args=1  stack_size=2
+  ;   closure_vars=0  cpool=0  bytecode_len=38  locals=2
+  ;   js_mode=0x00  func_kind=3  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=39_class_static.js  line=11  pc2line_len=0
+  ; ----- Locals / Args (2) -----
+  ;   [ 0] n                    scope=0 next=0 kind=0 
+  ;   [ 1] i                    scope=2 next=-1 kind=0 lexical 
+  ; ----- Bytecode (38 bytes) -----
+  [0x0000] initial_yield               ; stack -0 +0
+  [0x0001] set_loc_uninitialized    0    ; stack -0 +0
+  [0x0004] push_0                      ; stack -0 +1
+  [0x0005] put_loc0                    ; stack -1 +0
+  [0x0006] get_loc_check            0    ; stack -0 +1
+  [0x0009] get_arg0                    ; stack -0 +1
+  [0x000A] lt                          ; stack -2 +1
+  [0x000B] if_false8                -> 0x0024    ; stack -1 +0
+  [0x000D] null                        ; stack -0 +1
+  [0x000E] await                       ; stack -1 +1
+  [0x000F] drop                        ; stack -1 +0
+  [0x0010] get_loc_check            0    ; stack -0 +1
+  [0x0013] await                       ; stack -1 +1
+  [0x0014] yield                       ; stack -1 +2
+  [0x0015] if_false8                -> 0x0019    ; stack -1 +0
+  [0x0017] await                       ; stack -1 +1
+  [0x0018] return_async                ; stack -1 +0
+  [0x0019] drop                        ; stack -1 +0
+  [0x001A] get_loc_check            0    ; stack -0 +1
+  [0x001D] post_inc                    ; stack -1 +2
+  [0x001E] put_loc_check            0    ; stack -1 +0
+  [0x0021] drop                        ; stack -1 +0
+  [0x0022] goto8                    -> 0x0006    ; stack -0 +0
+  [0x0024] undefined                   ; stack -0 +1
+  [0x0025] return_async                ; stack -1 +0
+  ; ===== End Function #9 =====
+
+
+  ; ===== Function #10: async function <anonymous> =====
+  ;   args=0  vars=0  defined_args=0  stack_size=3
+  ;   closure_vars=0  cpool=0  bytecode_len=15  locals=0
+  ;   js_mode=0x00  func_kind=2  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=39_class_static.js  line=16  pc2line_len=0
+  ; ----- Bytecode (15 bytes) -----
+  [0x0000] get_var                  TypeError    ; stack -0 +1
+  [0x0005] dup                         ; stack -1 +2
+  [0x0006] push_atom_value          t    ; stack -0 +1
+  [0x000B] call_constructor         nargs=1    ; stack -2 +1
+  [0x000E] throw                       ; stack -1 +0
+  ; ===== End Function #10 =====
+
+
+  ; ===== Function #11: async function <anonymous> =====
+  ;   args=0  vars=3  defined_args=0  stack_size=6
+  ;   closure_vars=0  cpool=1  bytecode_len=116  locals=3
+  ;   js_mode=0x00  func_kind=2  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=39_class_static.js  line=12  pc2line_len=6
+  ; ----- Locals / Args (3) -----
+  ;   [ 0] s                    scope=1 next=-1 kind=0 lexical 
+  ;   [ 1] t                    scope=2 next=0 kind=0 const lexical 
+  ;   [ 2] err                  scope=4 next=0 kind=3 
+  ; ----- Constant Pool (1 entries) -----
+  ;   c[13] _function_10
+  ; ----- Bytecode (116 bytes) -----
+  [0x0000] set_loc_uninitialized    0    ; stack -0 +0
+  [0x0003] push_0                      ; stack -0 +1
+  [0x0004] put_loc0                    ; stack -1 +0
+  [0x0005] set_loc_uninitialized    1    ; stack -0 +0
+  [0x0008] get_var                  ticks    ; stack -0 +1
+  [0x000D] push_4                      ; stack -0 +1
+  [0x000E] call1                       ; stack -1 +1
+  [0x000F] for_await_of_start          ; stack -1 +3
+  [0x0010] goto8                    -> 0x001F    ; stack -0 +0
+  [0x0012] put_loc1                    ; stack -1 +0
+  [0x0013] get_loc_check            0    ; stack -0 +1
+  [0x0016] get_loc_check            1    ; stack -0 +1
+  [0x0019] add                         ; stack -2 +1
+  [0x001A] dup                         ; stack -1 +2
+  [0x001B] put_loc_check            0    ; stack -1 +0
+  [0x001E] drop                        ; stack -1 +0
+  [0x001F] dup3                        ; stack -3 +6
+  [0x0020] drop                        ; stack -1 +0
+  [0x0021] call_method              nargs=0    ; stack -2 +1
+  [0x0024] await                       ; stack -1 +1
+  [0x0025] iterator_get_value_done     ; stack -1 +2
+  [0x0026] if_false8                -> 0x0012    ; stack -1 +0
+  [0x0028] drop                        ; stack -1 +0
+  [0x0029] iterator_close              ; stack -3 +0
+  [0x002A] get_var                  console    ; stack -0 +1
+  [0x002F] get_field2               log    ; stack -1 +2
+  [0x0034] push_atom_value          ticks    ; stack -0 +1
+  [0x0039] get_loc_check            0    ; stack -0 +1
+  [0x003C] call_method              nargs=2    ; stack -2 +1
+  [0x003F] drop                        ; stack -1 +0
+  [0x0040] catch                    -> 0x004D    ; stack -0 +1
+  [0x0045] fclosure8                c[13]    ; stack -0 +1
+  [0x0047] call0                       ; stack -1 +1
+  [0x0048] await                       ; stack -1 +1
+  [0x0049] drop                        ; stack -1 +0
+  [0x004A] drop                        ; stack -1 +0
+  [0x004B] goto8                    -> 0x0072    ; stack -0 +0
+  [0x004D] put_loc2                    ; stack -1 +0
+  [0x004E] catch                    -> 0x0071    ; stack -0 +1
+  [0x0053] get_var                  console    ; stack -0 +1
+  [0x0058] get_field2               log    ; stack -1 +2
+  [0x005D] get_loc2                    ; stack -0 +1
+  [0x005E] get_var                  TypeError    ; stack -0 +1
+  [0x0063] instanceof                  ; stack -2 +1
+  [0x0064] get_loc2                    ; stack -0 +1
+  [0x0065] get_field                message    ; stack -1 +1
+  [0x006A] call_method              nargs=2    ; stack -2 +1
+  [0x006D] drop                        ; stack -1 +0
+  [0x006E] drop                        ; stack -1 +0
+  [0x006F] goto8                    -> 0x0072    ; stack -0 +0
+  [0x0071] throw                       ; stack -1 +0
+  [0x0072] undefined                   ; stack -0 +1
+  [0x0073] return_async                ; stack -1 +0
+  ; ===== End Function #11 =====
+
+
+  ; ===== Function #12: function* gen =====
+  ;   args=0  vars=2  defined_args=0  stack_size=2
+  ;   closure_vars=0  cpool=0  bytecode_len=31  locals=2
+  ;   js_mode=0x00  func_kind=1  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=39_class_static.js  line=23  pc2line_len=0
+  ; ----- Locals / Args (2) -----
+  ;   [ 0] x                    scope=1 next=-1 kind=0 const lexical 
+  ;   [ 1] y                    scope=1 next=0 kind=0 const lexical 
+  ; ----- Bytecode (31 bytes) -----
+  [0x0000] initial_yield               ; stack -0 +0
+  [0x0001] set_loc_uninitialized    1    ; stack -0 +0
+  [0x0004] set_loc_uninitialized    0    ; stack -0 +0
+  [0x0007] push_1                      ; stack -0 +1
+  [0x0008] yield                       ; stack -1 +2
+  [0x0009] if_false8                -> 0x000C    ; stack -1 +0
+  [0x000B] return_async                ; stack -1 +0
+  [0x000C] put_loc0                    ; stack -1 +0
+  [0x000D] get_loc_check            0    ; stack -0 +1
+  [0x0010] push_1                      ; stack -0 +1
+  [0x0011] add                         ; stack -2 +1
+  [0x0012] yield                       ; stack -1 +2
+  [0x0013] if_false8                -> 0x0016    ; stack -1 +0
+  [0x0015] return_async                ; stack -1 +0
+  [0x0016] put_loc1                    ; stack -1 +0
+  [0x0017] get_loc_check            0    ; stack -0 +1
+  [0x001A] get_loc_check            1    ; stack -0 +1
+  [0x001D] add                         ; stack -2 +1
+  [0x001E] return_async                ; stack -1 +0
+  ; ===== End Function #12 =====
+
+
+  ; ===== Function #13: function <anonymous> =====
+  ;   args=0  vars=0  defined_args=0  stack_size=2
+  ;   closure_vars=0  cpool=0  bytecode_len=12  locals=0
+  ;   js_mode=0x00  func_kind=0  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=39_class_static.js  line=34  pc2line_len=0
+  ; ----- Bytecode (12 bytes) -----
+  [0x0000] get_var                  counter    ; stack -0 +1
+  [0x0005] post_inc                    ; stack -1 +2
+  [0x0006] put_var                  counter    ; stack -1 +0
+  [0x000B] return                      ; stack -1 +0
+  ; ===== End Function #13 =====
+
+
+  ; ===== Function #14: function <anonymous> =====
+  ;   args=0  vars=0  defined_args=0  stack_size=1
+  ;   closure_vars=1  cpool=0  bytecode_len=2  locals=0
+  ;   js_mode=0x01  func_kind=0  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=39_class_static.js  line=36  pc2line_len=0
+  ; ----- Closure Vars (1) -----
+  ;   [ 0] this                 var_idx=6 kind=0 local 
+  ; ----- Bytecode (2 bytes) -----
+  [0x0000] get_var_ref0                ; stack -0 +1
+  [0x0001] return                      ; stack -1 +0
+  ; ===== End Function #14 =====
+
+
+  ; ===== Function #15: function <eval> =====
+  ;   args=0  vars=7  defined_args=0  stack_size=9
+  ;   closure_vars=0  cpool=12  bytecode_len=738  locals=7
+  ;   js_mode=0x00  func_kind=0  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=39_class_static.js  line=1  pc2line_len=35
+  ; ----- Locals / Args (7) -----
+  ;   [ 0] <ret>                scope=0 next=-1 kind=0 
+  ;   [ 1] Range                scope=2 next=-1 kind=0 const lexical captured
+  ;   [ 2] #made                scope=3 next=1 kind=5 const lexical captured
+  ;   [ 3] #priv                scope=3 next=2 kind=6 const lexical 
+  ;   [ 4] <class_fields_init>  scope=3 next=3 kind=0 const lexical captured
+  ;   [ 5] ch                   scope=6 next=-1 kind=0 const lexical 
+  ;   [ 6] this                 scope=0 next=0 kind=0 captured
+  ; ----- Constant Pool (12 entries) -----
+  ;   c[0] _function_1
+  ;   c[1] _function_2
+  ;   c[2] _function_3
+  ;   c[3] _function_4
+  ;   c[4] _function_5
+  ;   c[5] _function_6
+  ;   c[6] _function_8
+  ;   c[7] _function_9
+  ;   c[8] _function_11
+  ;   c[9] _function_12
+  ;   c[10] _function_13
+  ;   c[11] _function_14
+  ; ----- Bytecode (738 bytes) -----
+  [0x0000] push_this                   ; stack -0 +1
+  [0x0001] put_loc8                 6    ; stack -1 +0
+  [0x0003] check_define_var         Range 128    ; stack -0 +0
+  [0x0009] check_define_var         ticks 64    ; stack -0 +0
+  [0x000F] check_define_var         args 128    ; stack -0 +0
+  [0x0015] check_define_var         o2 128    ; stack -0 +0
+  [0x001B] check_define_var         gen 64    ; stack -0 +0
+  [0x0021] check_define_var         it 128    ; stack -0 +0
+  [0x0027] check_define_var         w 128    ; stack -0 +0
+  [0x002D] check_define_var         str 128    ; stack -0 +0
+  [0x0033] check_define_var         counter 0    ; stack -0 +0
+  [0x0039] check_define_var         inc 128    ; stack -0 +0
+  [0x003F] define_var               Range 130    ; stack -0 +0
+  [0x0045] fclosure8                c[7]    ; stack -0 +1
+  [0x0047] define_func              ticks 0    ; stack -1 +0
+  [0x004D] define_var               args 128    ; stack -0 +0
+  [0x0053] define_var               o2 128    ; stack -0 +0
+  [0x0059] fclosure8                c[9]    ; stack -0 +1
+  [0x005B] define_func              gen 0    ; stack -1 +0
+  [0x0061] define_var               it 128    ; stack -0 +0
+  [0x0067] define_var               w 130    ; stack -0 +0
+  [0x006D] define_var               str 130    ; stack -0 +0
+  [0x0073] define_var               counter 0    ; stack -0 +0
+  [0x0079] define_var               inc 128    ; stack -0 +0
+  [0x007F] set_loc_uninitialized    1    ; stack -0 +0
+  [0x0082] undefined                   ; stack -0 +1
+  [0x0083] set_loc_uninitialized    4    ; stack -0 +0
+  [0x0086] set_loc_uninitialized    3    ; stack -0 +0
+  [0x0089] set_loc_uninitialized    2    ; stack -0 +0
+  [0x008C] push_const8              c[0]    ; stack -0 +1
+  [0x008E] define_class             Range 0    ; stack -2 +2
+  [0x0094] swap                        ; stack -2 +2
+  [0x0095] private_symbol           #made    ; stack -0 +1
+  [0x009A] put_loc2                    ; stack -1 +0
+  [0x009B] swap                        ; stack -2 +2
+  [0x009C] get_var                  Symbol    ; stack -0 +1
+  [0x00A1] get_field                iterator    ; stack -1 +1
+  [0x00A6] fclosure8                c[1]    ; stack -0 +1
+  [0x00A8] define_method_computed   0    ; stack -3 +1
+  [0x00AA] swap                        ; stack -2 +2
+  [0x00AB] fclosure8                c[2]    ; stack -0 +1
+  [0x00AD] define_method            made 1    ; stack -2 +1
+  [0x00B3] swap                        ; stack -2 +2
+  [0x00B4] fclosure8                c[3]    ; stack -0 +1
+  [0x00B6] set_home_object             ; stack -2 +2
+  [0x00B7] set_name                 #priv    ; stack -1 +1
+  [0x00BC] put_loc3                    ; stack -1 +0
+  [0x00BD] fclosure8                c[4]    ; stack -0 +1
+  [0x00BF] define_method            callPriv 0    ; stack -2 +1
+  [0x00C5] dup                         ; stack -1 +2
+  [0x00C6] null                        ; stack -0 +1
+  [0x00C7] swap                        ; stack -2 +2
+  [0x00C8] add_brand                   ; stack -2 +0
+  [0x00C9] fclosure8                c[5]    ; stack -0 +1
+  [0x00CB] set_home_object             ; stack -2 +2
+  [0x00CC] put_loc8                 4    ; stack -1 +0
+  [0x00CE] drop                        ; stack -1 +0
+  [0x00CF] set_loc1                    ; stack -1 +1
+  [0x00D0] dup                         ; stack -1 +2
+  [0x00D1] fclosure8                c[6]    ; stack -0 +1
+  [0x00D3] set_home_object             ; stack -2 +2
+  [0x00D4] call_method              nargs=0    ; stack -2 +1
+  [0x00D7] drop                        ; stack -1 +0
+  [0x00D8] close_loc                4    ; stack -0 +0
+  [0x00DB] close_loc                2    ; stack -0 +0
+  [0x00DE] close_loc                1    ; stack -0 +0
+  [0x00E1] put_var_init             Range    ; stack -1 +0
+  [0x00E6] get_var                  console    ; stack -0 +1
+  [0x00EB] get_field2               log    ; stack -1 +2
+  [0x00F0] array_from               nargs=0    ; stack -0 +1
+  [0x00F3] push_0                      ; stack -0 +1
+  [0x00F4] get_var                  Range    ; stack -0 +1
+  [0x00F9] dup                         ; stack -1 +2
+  [0x00FA] push_1                      ; stack -0 +1
+  [0x00FB] push_4                      ; stack -0 +1
+  [0x00FC] call_constructor         nargs=2    ; stack -2 +1
+  [0x00FF] append                      ; stack -3 +2
+  [0x0100] drop                        ; stack -1 +0
+  [0x0101] get_var                  Range    ; stack -0 +1
+  [0x0106] get_field                made    ; stack -1 +1
+  [0x010B] get_var                  Range    ; stack -0 +1
+  [0x0110] get_field                ready    ; stack -1 +1
+  [0x0115] get_var                  Range    ; stack -0 +1
+  [0x011A] dup                         ; stack -1 +2
+  [0x011B] push_0                      ; stack -0 +1
+  [0x011C] push_0                      ; stack -0 +1
+  [0x011D] call_constructor         nargs=2    ; stack -2 +1
+  [0x0120] get_field2               callPriv    ; stack -1 +2
+  [0x0125] call_method              nargs=0    ; stack -2 +1
+  [0x0128] call_method              nargs=4    ; stack -2 +1
+  [0x012B] put_loc0                    ; stack -1 +0
+  [0x012C] fclosure8                c[8]    ; stack -0 +1
+  [0x012E] call0                       ; stack -1 +1
+  [0x012F] put_loc0                    ; stack -1 +0
+  [0x0130] push_1                      ; stack -0 +1
+  [0x0131] push_2                      ; stack -0 +1
+  [0x0132] push_3                      ; stack -0 +1
+  [0x0133] array_from               nargs=3    ; stack -0 +1
+  [0x0136] put_var_init             args    ; stack -1 +0
+  [0x013B] get_var                  console    ; stack -0 +1
+  [0x0140] get_field2               log    ; stack -1 +2
+  [0x0145] get_var                  Math    ; stack -0 +1
+  [0x014A] get_field2               max    ; stack -1 +2
+  [0x014F] array_from               nargs=0    ; stack -0 +1
+  [0x0152] push_0                      ; stack -0 +1
+  [0x0153] get_var                  args    ; stack -0 +1
+  [0x0158] append                      ; stack -3 +2
+  [0x0159] push_0                      ; stack -0 +1
+  [0x015A] define_array_el             ; stack -3 +2
+  [0x015B] inc                         ; stack -1 +1
+  [0x015C] drop                        ; stack -1 +0
+  [0x015D] perm3                       ; stack -3 +3
+  [0x015E] apply                    0    ; stack -3 +1
+  [0x0161] get_var                  Array    ; stack -0 +1
+  [0x0166] dup                         ; stack -1 +2
+  [0x0167] array_from               nargs=0    ; stack -0 +1
+  [0x016A] push_0                      ; stack -0 +1
+  [0x016B] get_var                  args    ; stack -0 +1
+  [0x0170] append                      ; stack -3 +2
+  [0x0171] drop                        ; stack -1 +0
+  [0x0172] perm3                       ; stack -3 +3
+  [0x0173] apply                    1    ; stack -3 +1
+  [0x0176] get_length                  ; stack -1 +1
+  [0x0177] array_from               nargs=0    ; stack -0 +1
+  [0x017A] push_0                      ; stack -0 +1
+  [0x017B] get_var                  args    ; stack -0 +1
+  [0x0180] append                      ; stack -3 +2
+  [0x0181] get_var                  args    ; stack -0 +1
+  [0x0186] append                      ; stack -3 +2
+  [0x0187] drop                        ; stack -1 +0
+  [0x0188] get_length                  ; stack -1 +1
+  [0x0189] call_method              nargs=3    ; stack -2 +1
+  [0x018C] put_loc0                    ; stack -1 +0
+  [0x018D] object                      ; stack -0 +1
+  [0x018E] object                      ; stack -0 +1
+  [0x018F] push_1                      ; stack -0 +1
+  [0x0190] define_field             a    ; stack -2 +1
+  [0x0195] null                        ; stack -0 +1
+  [0x0196] copy_data_properties     6    ; stack -3 +3
+  [0x0198] drop                        ; stack -1 +0
+  [0x0199] drop                        ; stack -1 +0
+  [0x019A] push_2                      ; stack -0 +1
+  [0x019B] define_field             b    ; stack -2 +1
+  [0x01A0] null                        ; stack -0 +1
+  [0x01A1] null                        ; stack -0 +1
+  [0x01A2] copy_data_properties     6    ; stack -3 +3
+  [0x01A4] drop                        ; stack -1 +0
+  [0x01A5] drop                        ; stack -1 +0
+  [0x01A6] put_var_init             o2    ; stack -1 +0
+  [0x01AB] get_var                  console    ; stack -0 +1
+  [0x01B0] get_field2               log    ; stack -1 +2
+  [0x01B5] get_var                  JSON    ; stack -0 +1
+  [0x01BA] get_field2               stringify    ; stack -1 +2
+  [0x01BF] get_var                  o2    ; stack -0 +1
+  [0x01C4] call_method              nargs=1    ; stack -2 +1
+  [0x01C7] call_method              nargs=1    ; stack -2 +1
+  [0x01CA] put_loc0                    ; stack -1 +0
+  [0x01CB] get_var                  gen    ; stack -0 +1
+  [0x01D0] call0                       ; stack -1 +1
+  [0x01D1] put_var_init             it    ; stack -1 +0
+  [0x01D6] get_var                  it    ; stack -0 +1
+  [0x01DB] get_field2               next    ; stack -1 +2
+  [0x01E0] call_method              nargs=0    ; stack -2 +1
+  [0x01E3] put_loc0                    ; stack -1 +0
+  [0x01E4] get_var                  it    ; stack -0 +1
+  [0x01E9] get_field2               next    ; stack -1 +2
+  [0x01EE] push_5                      ; stack -0 +1
+  [0x01EF] call_method              nargs=1    ; stack -2 +1
+  [0x01F2] put_loc0                    ; stack -1 +0
+  [0x01F3] get_var                  console    ; stack -0 +1
+  [0x01F8] get_field2               log    ; stack -1 +2
+  [0x01FD] get_var                  it    ; stack -0 +1
+  [0x0202] get_field2               next    ; stack -1 +2
+  [0x0207] push_i8                  10    ; stack -0 +1
+  [0x0209] call_method              nargs=1    ; stack -2 +1
+  [0x020C] call_method              nargs=1    ; stack -2 +1
+  [0x020F] put_loc0                    ; stack -1 +0
+  [0x0210] push_0                      ; stack -0 +1
+  [0x0211] put_var_init             w    ; stack -1 +0
+  [0x0216] undefined                   ; stack -0 +1
+  [0x0217] put_loc0                    ; stack -1 +0
+  [0x0218] get_var                  w    ; stack -0 +1
+  [0x021D] push_i8                  100    ; stack -0 +1
+  [0x021F] lt                          ; stack -2 +1
+  [0x0220] if_false8                -> 0x0241    ; stack -1 +0
+  [0x0222] get_var                  w    ; stack -0 +1
+  [0x0227] push_2                      ; stack -0 +1
+  [0x0228] mul                         ; stack -2 +1
+  [0x0229] push_1                      ; stack -0 +1
+  [0x022A] add                         ; stack -2 +1
+  [0x022B] dup                         ; stack -1 +2
+  [0x022C] put_var                  w    ; stack -1 +0
+  [0x0231] put_loc0                    ; stack -1 +0
+  [0x0232] undefined                   ; stack -0 +1
+  [0x0233] put_loc0                    ; stack -1 +0
+  [0x0234] get_var                  w    ; stack -0 +1
+  [0x0239] push_7                      ; stack -0 +1
+  [0x023A] mod                         ; stack -2 +1
+  [0x023B] push_0                      ; stack -0 +1
+  [0x023C] strict_eq                   ; stack -2 +1
+  [0x023D] if_true8                 -> 0x0241    ; stack -1 +0
+  [0x023F] goto8                    -> 0x0218    ; stack -0 +0
+  [0x0241] get_var                  console    ; stack -0 +1
+  [0x0246] get_field2               log    ; stack -1 +2
+  [0x024B] get_var                  w    ; stack -0 +1
+  [0x0250] call_method              nargs=1    ; stack -2 +1
+  [0x0253] put_loc0                    ; stack -1 +0
+  [0x0254] push_empty_string           ; stack -0 +1
+  [0x0255] put_var_init             str    ; stack -1 +0
+  [0x025A] undefined                   ; stack -0 +1
+  [0x025B] put_loc0                    ; stack -1 +0
+  [0x025C] set_loc_uninitialized    5    ; stack -0 +0
+  [0x025F] push_atom_value          abc    ; stack -0 +1
+  [0x0264] for_of_start                ; stack -1 +3
+  [0x0265] goto8                    -> 0x0279    ; stack -0 +0
+  [0x0267] put_loc8                 5    ; stack -1 +0
+  [0x0269] get_loc_check            5    ; stack -0 +1
+  [0x026C] get_var                  str    ; stack -0 +1
+  [0x0271] add                         ; stack -2 +1
+  [0x0272] dup                         ; stack -1 +2
+  [0x0273] put_var                  str    ; stack -1 +0
+  [0x0278] put_loc0                    ; stack -1 +0
+  [0x0279] for_of_next              0    ; stack -3 +5
+  [0x027B] if_false8                -> 0x0267    ; stack -1 +0
+  [0x027D] drop                        ; stack -1 +0
+  [0x027E] iterator_close              ; stack -3 +0
+  [0x027F] get_var                  console    ; stack -0 +1
+  [0x0284] get_field2               log    ; stack -1 +2
+  [0x0289] get_var                  str    ; stack -0 +1
+  [0x028E] push_atom_value          multi
+line    ; stack -0 +1
+  [0x0293] push_atom_value               ; stack -0 +1
+  [0x0298] get_length                  ; stack -1 +1
+  [0x0299] push_atom_value               ; stack -0 +1
+  [0x029E] get_field2               charCodeAt    ; stack -1 +2
+  [0x02A3] push_0                      ; stack -0 +1
+  [0x02A4] call_method              nargs=1    ; stack -2 +1
+  [0x02A7] call_method              nargs=4    ; stack -2 +1
+  [0x02AA] put_loc0                    ; stack -1 +0
+  [0x02AB] push_0                      ; stack -0 +1
+  [0x02AC] put_var                  counter    ; stack -1 +0
+  [0x02B1] fclosure8                c[10]    ; stack -0 +1
+  [0x02B3] set_name                 inc    ; stack -1 +1
+  [0x02B8] put_var_init             inc    ; stack -1 +0
+  [0x02BD] get_var                  inc    ; stack -0 +1
+  [0x02C2] call0                       ; stack -1 +1
+  [0x02C3] put_loc0                    ; stack -1 +0
+  [0x02C4] get_var                  inc    ; stack -0 +1
+  [0x02C9] call0                       ; stack -1 +1
+  [0x02CA] put_loc0                    ; stack -1 +0
+  [0x02CB] get_var                  console    ; stack -0 +1
+  [0x02D0] get_field2               log    ; stack -1 +2
+  [0x02D5] get_var                  counter    ; stack -0 +1
+  [0x02DA] fclosure8                c[11]    ; stack -0 +1
+  [0x02DC] call0                       ; stack -1 +1
+  [0x02DD] call_method              nargs=2    ; stack -2 +1
+  [0x02E0] set_loc0                    ; stack -1 +1
+  [0x02E1] return                      ; stack -1 +0
+  ; ===== End Function #15 =====
+

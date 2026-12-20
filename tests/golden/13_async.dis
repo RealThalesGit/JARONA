@@ -1,0 +1,50 @@
+
+  ; ===== Function #1: async function main =====
+  ;   args=0  vars=1  defined_args=0  stack_size=2
+  ;   closure_vars=0  cpool=0  bytecode_len=25  locals=1
+  ;   js_mode=0x00  func_kind=2  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=13_async.js  line=1  pc2line_len=2
+  ; ----- Locals / Args (1) -----
+  ;   [ 0] data                 scope=1 next=-1 kind=0 const lexical 
+  ; ----- Bytecode (25 bytes) -----
+  [0x0000] set_loc_uninitialized    0    ; stack -0 +0
+  [0x0003] get_var                  fetch    ; stack -0 +1
+  [0x0008] push_atom_value          /api    ; stack -0 +1
+  [0x000D] call1                       ; stack -1 +1
+  [0x000E] await                       ; stack -1 +1
+  [0x000F] put_loc0                    ; stack -1 +0
+  [0x0010] get_loc_check            0    ; stack -0 +1
+  [0x0013] get_field                id    ; stack -1 +1
+  [0x0018] return_async                ; stack -1 +0
+  ; ===== End Function #1 =====
+
+
+  ; ===== Function #2: function <eval> =====
+  ;   args=0  vars=1  defined_args=0  stack_size=3
+  ;   closure_vars=0  cpool=1  bytecode_len=58  locals=1
+  ;   js_mode=0x00  func_kind=0  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=13_async.js  line=1  pc2line_len=4
+  ; ----- Locals / Args (1) -----
+  ;   [ 0] <ret>                scope=0 next=-1 kind=0 
+  ; ----- Constant Pool (1 entries) -----
+  ;   c[0] _function_1
+  ; ----- Bytecode (58 bytes) -----
+  [0x0000] check_define_var         main 64    ; stack -0 +0
+  [0x0006] fclosure8                c[0]    ; stack -0 +1
+  [0x0008] define_func              main 0    ; stack -1 +0
+  [0x000E] get_var                  main    ; stack -0 +1
+  [0x0013] call0                       ; stack -1 +1
+  [0x0014] get_field2               then    ; stack -1 +2
+  [0x0019] get_var                  console    ; stack -0 +1
+  [0x001E] get_field                log    ; stack -1 +1
+  [0x0023] call_method              nargs=1    ; stack -2 +1
+  [0x0026] get_field2               catch    ; stack -1 +2
+  [0x002B] get_var                  console    ; stack -0 +1
+  [0x0030] get_field                error    ; stack -1 +1
+  [0x0035] call_method              nargs=1    ; stack -2 +1
+  [0x0038] set_loc0                    ; stack -1 +1
+  [0x0039] return                      ; stack -1 +0
+  ; ===== End Function #2 =====
+

@@ -1,0 +1,52 @@
+
+  ; ===== Function #1: function dayName =====
+  ;   args=1  vars=0  defined_args=1  stack_size=3
+  ;   closure_vars=0  cpool=0  bytecode_len=29  locals=1
+  ;   js_mode=0x00  func_kind=0  has_prototype=1  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=12_switch.js  line=1  pc2line_len=4
+  ; ----- Locals / Args (1) -----
+  ;   [ 0] n                    scope=0 next=0 kind=0 
+  ; ----- Bytecode (29 bytes) -----
+  [0x0000] get_arg0                    ; stack -0 +1
+  [0x0001] dup                         ; stack -1 +2
+  [0x0002] push_0                      ; stack -0 +1
+  [0x0003] strict_eq                   ; stack -2 +1
+  [0x0004] if_false8                -> 0x000C    ; stack -1 +0
+  [0x0006] push_atom_value          Sun    ; stack -0 +1
+  [0x000B] return                      ; stack -1 +0
+  [0x000C] dup                         ; stack -1 +2
+  [0x000D] push_6                      ; stack -0 +1
+  [0x000E] strict_eq                   ; stack -2 +1
+  [0x000F] if_false8                -> 0x0017    ; stack -1 +0
+  [0x0011] push_atom_value          Sat    ; stack -0 +1
+  [0x0016] return                      ; stack -1 +0
+  [0x0017] push_atom_value          Weekday    ; stack -0 +1
+  [0x001C] return                      ; stack -1 +0
+  ; ===== End Function #1 =====
+
+
+  ; ===== Function #2: function <eval> =====
+  ;   args=0  vars=1  defined_args=0  stack_size=4
+  ;   closure_vars=0  cpool=1  bytecode_len=36  locals=1
+  ;   js_mode=0x00  func_kind=0  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=12_switch.js  line=1  pc2line_len=4
+  ; ----- Locals / Args (1) -----
+  ;   [ 0] <ret>                scope=0 next=-1 kind=0 
+  ; ----- Constant Pool (1 entries) -----
+  ;   c[0] _function_1
+  ; ----- Bytecode (36 bytes) -----
+  [0x0000] check_define_var         dayName 64    ; stack -0 +0
+  [0x0006] fclosure8                c[0]    ; stack -0 +1
+  [0x0008] define_func              dayName 0    ; stack -1 +0
+  [0x000E] get_var                  console    ; stack -0 +1
+  [0x0013] get_field2               log    ; stack -1 +2
+  [0x0018] get_var                  dayName    ; stack -0 +1
+  [0x001D] push_3                      ; stack -0 +1
+  [0x001E] call1                       ; stack -1 +1
+  [0x001F] call_method              nargs=1    ; stack -2 +1
+  [0x0022] set_loc0                    ; stack -1 +1
+  [0x0023] return                      ; stack -1 +0
+  ; ===== End Function #2 =====
+

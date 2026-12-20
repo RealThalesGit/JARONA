@@ -1,0 +1,304 @@
+
+  ; ===== Function #1: function fallthrough =====
+  ;   args=1  vars=1  defined_args=1  stack_size=3
+  ;   closure_vars=0  cpool=0  bytecode_len=86  locals=2
+  ;   js_mode=0x00  func_kind=0  has_prototype=1  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=16_switch_flow.js  line=2  pc2line_len=12
+  ; ----- Locals / Args (2) -----
+  ;   [ 0] x                    scope=0 next=0 kind=0 
+  ;   [ 1] r                    scope=1 next=-1 kind=0 lexical 
+  ; ----- Bytecode (86 bytes) -----
+  [0x0000] set_loc_uninitialized    0    ; stack -0 +0
+  [0x0003] push_empty_string           ; stack -0 +1
+  [0x0004] put_loc0                    ; stack -1 +0
+  [0x0005] get_arg0                    ; stack -0 +1
+  [0x0006] dup                         ; stack -1 +2
+  [0x0007] push_1                      ; stack -0 +1
+  [0x0008] strict_eq                   ; stack -2 +1
+  [0x0009] if_false8                -> 0x001B    ; stack -1 +0
+  [0x000B] get_loc_check            0    ; stack -0 +1
+  [0x000E] push_atom_value          a    ; stack -0 +1
+  [0x0013] add                         ; stack -2 +1
+  [0x0014] dup                         ; stack -1 +2
+  [0x0015] put_loc_check            0    ; stack -1 +0
+  [0x0018] drop                        ; stack -1 +0
+  [0x0019] goto8                    -> 0x0020    ; stack -0 +0
+  [0x001B] dup                         ; stack -1 +2
+  [0x001C] push_2                      ; stack -0 +1
+  [0x001D] strict_eq                   ; stack -2 +1
+  [0x001E] if_false8                -> 0x0030    ; stack -1 +0
+  [0x0020] get_loc_check            0    ; stack -0 +1
+  [0x0023] push_atom_value          b    ; stack -0 +1
+  [0x0028] add                         ; stack -2 +1
+  [0x0029] dup                         ; stack -1 +2
+  [0x002A] put_loc_check            0    ; stack -1 +0
+  [0x002D] drop                        ; stack -1 +0
+  [0x002E] goto8                    -> 0x0051    ; stack -0 +0
+  [0x0030] dup                         ; stack -1 +2
+  [0x0031] push_3                      ; stack -0 +1
+  [0x0032] strict_eq                   ; stack -2 +1
+  [0x0033] if_false8                -> 0x0043    ; stack -1 +0
+  [0x0035] get_loc_check            0    ; stack -0 +1
+  [0x0038] push_atom_value          c    ; stack -0 +1
+  [0x003D] add                         ; stack -2 +1
+  [0x003E] dup                         ; stack -1 +2
+  [0x003F] put_loc_check            0    ; stack -1 +0
+  [0x0042] drop                        ; stack -1 +0
+  [0x0043] get_loc_check            0    ; stack -0 +1
+  [0x0046] push_atom_value          d    ; stack -0 +1
+  [0x004B] add                         ; stack -2 +1
+  [0x004C] dup                         ; stack -1 +2
+  [0x004D] put_loc_check            0    ; stack -1 +0
+  [0x0050] drop                        ; stack -1 +0
+  [0x0051] drop                        ; stack -1 +0
+  [0x0052] get_loc_check            0    ; stack -0 +1
+  [0x0055] return                      ; stack -1 +0
+  ; ===== End Function #1 =====
+
+
+  ; ===== Function #2: function continueInside =====
+  ;   args=1  vars=2  defined_args=1  stack_size=4
+  ;   closure_vars=0  cpool=0  bytecode_len=141  locals=3
+  ;   js_mode=0x00  func_kind=0  has_prototype=1  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=16_switch_flow.js  line=18  pc2line_len=16
+  ; ----- Locals / Args (3) -----
+  ;   [ 0] x                    scope=0 next=0 kind=0 
+  ;   [ 1] out                  scope=1 next=-1 kind=0 lexical 
+  ;   [ 2] i                    scope=2 next=0 kind=0 lexical 
+  ; ----- Bytecode (141 bytes) -----
+  [0x0000] set_loc_uninitialized    0    ; stack -0 +0
+  [0x0003] array_from               nargs=0    ; stack -0 +1
+  [0x0006] put_loc0                    ; stack -1 +0
+  [0x0007] set_loc_uninitialized    1    ; stack -0 +0
+  [0x000A] push_0                      ; stack -0 +1
+  [0x000B] put_loc1                    ; stack -1 +0
+  [0x000C] get_loc_check            1    ; stack -0 +1
+  [0x000F] push_5                      ; stack -0 +1
+  [0x0010] lt                          ; stack -2 +1
+  [0x0011] if_false8                -> 0x007D    ; stack -1 +0
+  [0x0013] get_loc_check            1    ; stack -0 +1
+  [0x0016] dup                         ; stack -1 +2
+  [0x0017] push_0                      ; stack -0 +1
+  [0x0018] strict_eq                   ; stack -2 +1
+  [0x0019] if_false8                -> 0x002E    ; stack -1 +0
+  [0x001B] get_loc_check            0    ; stack -0 +1
+  [0x001E] get_field2               push    ; stack -1 +2
+  [0x0023] push_atom_value          zero    ; stack -0 +1
+  [0x0028] call_method              nargs=1    ; stack -2 +1
+  [0x002B] drop                        ; stack -1 +0
+  [0x002C] goto8                    -> 0x005F    ; stack -0 +0
+  [0x002E] dup                         ; stack -1 +2
+  [0x002F] push_1                      ; stack -0 +1
+  [0x0030] strict_eq                   ; stack -2 +1
+  [0x0031] if_false8                -> 0x0036    ; stack -1 +0
+  [0x0033] drop                        ; stack -1 +0
+  [0x0034] goto8                    -> 0x0073    ; stack -0 +0
+  [0x0036] dup                         ; stack -1 +2
+  [0x0037] push_2                      ; stack -0 +1
+  [0x0038] strict_eq                   ; stack -2 +1
+  [0x0039] if_false8                -> 0x004E    ; stack -1 +0
+  [0x003B] get_loc_check            0    ; stack -0 +1
+  [0x003E] get_field2               push    ; stack -1 +2
+  [0x0043] push_atom_value          two    ; stack -0 +1
+  [0x0048] call_method              nargs=1    ; stack -2 +1
+  [0x004B] drop                        ; stack -1 +0
+  [0x004C] goto8                    -> 0x005F    ; stack -0 +0
+  [0x004E] get_loc_check            0    ; stack -0 +1
+  [0x0051] get_field2               push    ; stack -1 +2
+  [0x0056] push_atom_value          other    ; stack -0 +1
+  [0x005B] call_method              nargs=1    ; stack -2 +1
+  [0x005E] drop                        ; stack -1 +0
+  [0x005F] drop                        ; stack -1 +0
+  [0x0060] get_loc_check            0    ; stack -0 +1
+  [0x0063] get_field2               push    ; stack -1 +2
+  [0x0068] push_atom_value          after    ; stack -0 +1
+  [0x006D] get_arg0                    ; stack -0 +1
+  [0x006E] add                         ; stack -2 +1
+  [0x006F] call_method              nargs=1    ; stack -2 +1
+  [0x0072] drop                        ; stack -1 +0
+  [0x0073] get_loc_check            1    ; stack -0 +1
+  [0x0076] post_inc                    ; stack -1 +2
+  [0x0077] put_loc_check            1    ; stack -1 +0
+  [0x007A] drop                        ; stack -1 +0
+  [0x007B] goto8                    -> 0x000C    ; stack -0 +0
+  [0x007D] get_loc_check            0    ; stack -0 +1
+  [0x0080] get_field2               join    ; stack -1 +2
+  [0x0085] push_atom_value          ,    ; stack -0 +1
+  [0x008A] tail_call_method         nargs=1    ; stack -2 +0
+  ; ===== End Function #2 =====
+
+
+  ; ===== Function #3: function continueLast =====
+  ;   args=1  vars=2  defined_args=1  stack_size=3
+  ;   closure_vars=0  cpool=0  bytecode_len=73  locals=3
+  ;   js_mode=0x00  func_kind=0  has_prototype=1  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=16_switch_flow.js  line=38  pc2line_len=11
+  ; ----- Locals / Args (3) -----
+  ;   [ 0] x                    scope=0 next=0 kind=0 
+  ;   [ 1] r                    scope=1 next=-1 kind=0 lexical 
+  ;   [ 2] i                    scope=2 next=0 kind=0 lexical 
+  ; ----- Bytecode (73 bytes) -----
+  [0x0000] set_loc_uninitialized    0    ; stack -0 +0
+  [0x0003] push_empty_string           ; stack -0 +1
+  [0x0004] put_loc0                    ; stack -1 +0
+  [0x0005] set_loc_uninitialized    1    ; stack -0 +0
+  [0x0008] push_0                      ; stack -0 +1
+  [0x0009] put_loc1                    ; stack -1 +0
+  [0x000A] get_loc_check            1    ; stack -0 +1
+  [0x000D] push_3                      ; stack -0 +1
+  [0x000E] lt                          ; stack -2 +1
+  [0x000F] if_false8                -> 0x0045    ; stack -1 +0
+  [0x0011] get_loc_check            1    ; stack -0 +1
+  [0x0014] dup                         ; stack -1 +2
+  [0x0015] push_0                      ; stack -0 +1
+  [0x0016] strict_eq                   ; stack -2 +1
+  [0x0017] if_false8                -> 0x0029    ; stack -1 +0
+  [0x0019] get_loc_check            0    ; stack -0 +1
+  [0x001C] push_atom_value          a    ; stack -0 +1
+  [0x0021] add                         ; stack -2 +1
+  [0x0022] dup                         ; stack -1 +2
+  [0x0023] put_loc_check            0    ; stack -1 +0
+  [0x0026] drop                        ; stack -1 +0
+  [0x0027] goto8                    -> 0x002C    ; stack -0 +0
+  [0x0029] drop                        ; stack -1 +0
+  [0x002A] goto8                    -> 0x003B    ; stack -0 +0
+  [0x002C] drop                        ; stack -1 +0
+  [0x002D] get_loc_check            0    ; stack -0 +1
+  [0x0030] push_atom_value          -    ; stack -0 +1
+  [0x0035] add                         ; stack -2 +1
+  [0x0036] dup                         ; stack -1 +2
+  [0x0037] put_loc_check            0    ; stack -1 +0
+  [0x003A] drop                        ; stack -1 +0
+  [0x003B] get_loc_check            1    ; stack -0 +1
+  [0x003E] post_inc                    ; stack -1 +2
+  [0x003F] put_loc_check            1    ; stack -1 +0
+  [0x0042] drop                        ; stack -1 +0
+  [0x0043] goto8                    -> 0x000A    ; stack -0 +0
+  [0x0045] get_loc_check            0    ; stack -0 +1
+  [0x0048] return                      ; stack -1 +0
+  ; ===== End Function #3 =====
+
+
+  ; ===== Function #4: function shared =====
+  ;   args=1  vars=1  defined_args=1  stack_size=3
+  ;   closure_vars=0  cpool=0  bytecode_len=56  locals=2
+  ;   js_mode=0x00  func_kind=0  has_prototype=1  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=16_switch_flow.js  line=53  pc2line_len=10
+  ; ----- Locals / Args (2) -----
+  ;   [ 0] x                    scope=0 next=0 kind=0 
+  ;   [ 1] r                    scope=1 next=-1 kind=0 lexical 
+  ; ----- Bytecode (56 bytes) -----
+  [0x0000] set_loc_uninitialized    0    ; stack -0 +0
+  [0x0003] push_empty_string           ; stack -0 +1
+  [0x0004] put_loc0                    ; stack -1 +0
+  [0x0005] get_arg0                    ; stack -0 +1
+  [0x0006] dup                         ; stack -1 +2
+  [0x0007] push_1                      ; stack -0 +1
+  [0x0008] strict_eq                   ; stack -2 +1
+  [0x0009] if_true8                 -> 0x0010    ; stack -1 +0
+  [0x000B] dup                         ; stack -1 +2
+  [0x000C] push_2                      ; stack -0 +1
+  [0x000D] strict_eq                   ; stack -2 +1
+  [0x000E] if_false8                -> 0x0020    ; stack -1 +0
+  [0x0010] get_loc_check            0    ; stack -0 +1
+  [0x0013] push_atom_value          low    ; stack -0 +1
+  [0x0018] add                         ; stack -2 +1
+  [0x0019] dup                         ; stack -1 +2
+  [0x001A] put_loc_check            0    ; stack -1 +0
+  [0x001D] drop                        ; stack -1 +0
+  [0x001E] goto8                    -> 0x0033    ; stack -0 +0
+  [0x0020] dup                         ; stack -1 +2
+  [0x0021] push_3                      ; stack -0 +1
+  [0x0022] strict_eq                   ; stack -2 +1
+  [0x0023] if_false8                -> 0x0033    ; stack -1 +0
+  [0x0025] get_loc_check            0    ; stack -0 +1
+  [0x0028] push_atom_value          three    ; stack -0 +1
+  [0x002D] add                         ; stack -2 +1
+  [0x002E] dup                         ; stack -1 +2
+  [0x002F] put_loc_check            0    ; stack -1 +0
+  [0x0032] drop                        ; stack -1 +0
+  [0x0033] drop                        ; stack -1 +0
+  [0x0034] get_loc_check            0    ; stack -0 +1
+  [0x0037] return                      ; stack -1 +0
+  ; ===== End Function #4 =====
+
+
+  ; ===== Function #5: function <eval> =====
+  ;   args=0  vars=1  defined_args=0  stack_size=7
+  ;   closure_vars=0  cpool=4  bytecode_len=183  locals=1
+  ;   js_mode=0x00  func_kind=0  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=16_switch_flow.js  line=1  pc2line_len=8
+  ; ----- Locals / Args (1) -----
+  ;   [ 0] <ret>                scope=0 next=-1 kind=0 
+  ; ----- Constant Pool (4 entries) -----
+  ;   c[0] _function_1
+  ;   c[1] _function_2
+  ;   c[2] _function_3
+  ;   c[3] _function_4
+  ; ----- Bytecode (183 bytes) -----
+  [0x0000] check_define_var         fallthrough 64    ; stack -0 +0
+  [0x0006] check_define_var         continueInside 64    ; stack -0 +0
+  [0x000C] check_define_var         continueLast 64    ; stack -0 +0
+  [0x0012] check_define_var         shared 64    ; stack -0 +0
+  [0x0018] fclosure8                c[0]    ; stack -0 +1
+  [0x001A] define_func              fallthrough 0    ; stack -1 +0
+  [0x0020] fclosure8                c[1]    ; stack -0 +1
+  [0x0022] define_func              continueInside 0    ; stack -1 +0
+  [0x0028] fclosure8                c[2]    ; stack -0 +1
+  [0x002A] define_func              continueLast 0    ; stack -1 +0
+  [0x0030] fclosure8                c[3]    ; stack -0 +1
+  [0x0032] define_func              shared 0    ; stack -1 +0
+  [0x0038] get_var                  console    ; stack -0 +1
+  [0x003D] get_field2               log    ; stack -1 +2
+  [0x0042] get_var                  fallthrough    ; stack -0 +1
+  [0x0047] push_1                      ; stack -0 +1
+  [0x0048] call1                       ; stack -1 +1
+  [0x0049] get_var                  fallthrough    ; stack -0 +1
+  [0x004E] push_2                      ; stack -0 +1
+  [0x004F] call1                       ; stack -1 +1
+  [0x0050] get_var                  fallthrough    ; stack -0 +1
+  [0x0055] push_3                      ; stack -0 +1
+  [0x0056] call1                       ; stack -1 +1
+  [0x0057] get_var                  fallthrough    ; stack -0 +1
+  [0x005C] push_4                      ; stack -0 +1
+  [0x005D] call1                       ; stack -1 +1
+  [0x005E] call_method              nargs=4    ; stack -2 +1
+  [0x0061] put_loc0                    ; stack -1 +0
+  [0x0062] get_var                  console    ; stack -0 +1
+  [0x0067] get_field2               log    ; stack -1 +2
+  [0x006C] get_var                  continueInside    ; stack -0 +1
+  [0x0071] push_7                      ; stack -0 +1
+  [0x0072] call1                       ; stack -1 +1
+  [0x0073] call_method              nargs=1    ; stack -2 +1
+  [0x0076] put_loc0                    ; stack -1 +0
+  [0x0077] get_var                  console    ; stack -0 +1
+  [0x007C] get_field2               log    ; stack -1 +2
+  [0x0081] get_var                  continueLast    ; stack -0 +1
+  [0x0086] push_0                      ; stack -0 +1
+  [0x0087] call1                       ; stack -1 +1
+  [0x0088] call_method              nargs=1    ; stack -2 +1
+  [0x008B] put_loc0                    ; stack -1 +0
+  [0x008C] get_var                  console    ; stack -0 +1
+  [0x0091] get_field2               log    ; stack -1 +2
+  [0x0096] get_var                  shared    ; stack -0 +1
+  [0x009B] push_1                      ; stack -0 +1
+  [0x009C] call1                       ; stack -1 +1
+  [0x009D] get_var                  shared    ; stack -0 +1
+  [0x00A2] push_2                      ; stack -0 +1
+  [0x00A3] call1                       ; stack -1 +1
+  [0x00A4] get_var                  shared    ; stack -0 +1
+  [0x00A9] push_3                      ; stack -0 +1
+  [0x00AA] call1                       ; stack -1 +1
+  [0x00AB] get_var                  shared    ; stack -0 +1
+  [0x00B0] push_4                      ; stack -0 +1
+  [0x00B1] call1                       ; stack -1 +1
+  [0x00B2] call_method              nargs=4    ; stack -2 +1
+  [0x00B5] set_loc0                    ; stack -1 +1
+  [0x00B6] return                      ; stack -1 +0
+  ; ===== End Function #5 =====
+

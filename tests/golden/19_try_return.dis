@@ -1,0 +1,314 @@
+
+  ; ===== Function #1: function finallyReturns =====
+  ;   args=1  vars=0  defined_args=1  stack_size=3
+  ;   closure_vars=0  cpool=0  bytecode_len=58  locals=1
+  ;   js_mode=0x00  func_kind=0  has_prototype=1  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=19_try_return.js  line=2  pc2line_len=6
+  ; ----- Locals / Args (1) -----
+  ;   [ 0] x                    scope=0 next=0 kind=0 
+  ; ----- Bytecode (58 bytes) -----
+  [0x0000] catch                    -> 0x0033    ; stack -0 +1
+  [0x0005] get_arg0                    ; stack -0 +1
+  [0x0006] push_1                      ; stack -0 +1
+  [0x0007] strict_eq                   ; stack -2 +1
+  [0x0008] if_false8                -> 0x0016    ; stack -1 +0
+  [0x000A] push_atom_value          one    ; stack -0 +1
+  [0x000F] nip_catch                   ; stack -2 +1
+  [0x0010] gosub                    -> 0x0039    ; stack -0 +0
+  [0x0015] return                      ; stack -1 +0
+  [0x0016] get_arg0                    ; stack -0 +1
+  [0x0017] push_2                      ; stack -0 +1
+  [0x0018] strict_eq                   ; stack -2 +1
+  [0x0019] if_false8                -> 0x0027    ; stack -1 +0
+  [0x001B] push_atom_value          two    ; stack -0 +1
+  [0x0020] nip_catch                   ; stack -2 +1
+  [0x0021] gosub                    -> 0x0039    ; stack -0 +0
+  [0x0026] return                      ; stack -1 +0
+  [0x0027] push_atom_value          many    ; stack -0 +1
+  [0x002C] nip_catch                   ; stack -2 +1
+  [0x002D] gosub                    -> 0x0039    ; stack -0 +0
+  [0x0032] return                      ; stack -1 +0
+  [0x0033] gosub                    -> 0x0039    ; stack -0 +0
+  [0x0038] throw                       ; stack -1 +0
+  [0x0039] ret                         ; stack -1 +0
+  ; ===== End Function #1 =====
+
+
+  ; ===== Function #2: function finallyNormal =====
+  ;   args=1  vars=1  defined_args=1  stack_size=4
+  ;   closure_vars=0  cpool=1  bytecode_len=91  locals=2
+  ;   js_mode=0x00  func_kind=0  has_prototype=1  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=19_try_return.js  line=12  pc2line_len=9
+  ; ----- Locals / Args (2) -----
+  ;   [ 0] x                    scope=0 next=0 kind=0 
+  ;   [ 1] r                    scope=1 next=-1 kind=0 lexical 
+  ; ----- Constant Pool (1 entries) -----
+  ;   c[5] "1"
+  ; ----- Bytecode (91 bytes) -----
+  [0x0000] set_loc_uninitialized    0    ; stack -0 +0
+  [0x0003] push_empty_string           ; stack -0 +1
+  [0x0004] put_loc0                    ; stack -1 +0
+  [0x0005] catch                    -> 0x0042    ; stack -0 +1
+  [0x000A] get_loc_check            0    ; stack -0 +1
+  [0x000D] push_atom_value          t    ; stack -0 +1
+  [0x0012] add                         ; stack -2 +1
+  [0x0013] dup                         ; stack -1 +2
+  [0x0014] put_loc_check            0    ; stack -1 +0
+  [0x0017] drop                        ; stack -1 +0
+  [0x0018] get_arg0                    ; stack -0 +1
+  [0x0019] push_1                      ; stack -0 +1
+  [0x001A] strict_eq                   ; stack -2 +1
+  [0x001B] if_false8                -> 0x002A    ; stack -1 +0
+  [0x001D] get_loc_check            0    ; stack -0 +1
+  [0x0020] push_const8              c[5]    ; stack -0 +1
+  [0x0022] add                         ; stack -2 +1
+  [0x0023] nip_catch                   ; stack -2 +1
+  [0x0024] gosub                    -> 0x0048    ; stack -0 +0
+  [0x0029] return                      ; stack -1 +0
+  [0x002A] get_loc_check            0    ; stack -0 +1
+  [0x002D] push_atom_value          n    ; stack -0 +1
+  [0x0032] add                         ; stack -2 +1
+  [0x0033] dup                         ; stack -1 +2
+  [0x0034] put_loc_check            0    ; stack -1 +0
+  [0x0037] drop                        ; stack -1 +0
+  [0x0038] drop                        ; stack -1 +0
+  [0x0039] undefined                   ; stack -0 +1
+  [0x003A] gosub                    -> 0x0048    ; stack -0 +0
+  [0x003F] drop                        ; stack -1 +0
+  [0x0040] goto8                    -> 0x0057    ; stack -0 +0
+  [0x0042] gosub                    -> 0x0048    ; stack -0 +0
+  [0x0047] throw                       ; stack -1 +0
+  [0x0048] get_loc_check            0    ; stack -0 +1
+  [0x004B] push_atom_value          f    ; stack -0 +1
+  [0x0050] add                         ; stack -2 +1
+  [0x0051] dup                         ; stack -1 +2
+  [0x0052] put_loc_check            0    ; stack -1 +0
+  [0x0055] drop                        ; stack -1 +0
+  [0x0056] ret                         ; stack -1 +0
+  [0x0057] get_loc_check            0    ; stack -0 +1
+  [0x005A] return                      ; stack -1 +0
+  ; ===== End Function #2 =====
+
+
+  ; ===== Function #3: function catchReturns =====
+  ;   args=1  vars=1  defined_args=1  stack_size=4
+  ;   closure_vars=0  cpool=0  bytecode_len=65  locals=2
+  ;   js_mode=0x00  func_kind=0  has_prototype=1  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=19_try_return.js  line=24  pc2line_len=7
+  ; ----- Locals / Args (2) -----
+  ;   [ 0] x                    scope=0 next=0 kind=0 
+  ;   [ 1] e                    scope=5 next=-1 kind=3 
+  ; ----- Bytecode (65 bytes) -----
+  [0x0000] catch                    -> 0x002C    ; stack -0 +1
+  [0x0005] get_arg0                    ; stack -0 +1
+  [0x0006] push_1                      ; stack -0 +1
+  [0x0007] strict_eq                   ; stack -2 +1
+  [0x0008] if_false8                -> 0x0011    ; stack -1 +0
+  [0x000A] push_atom_value          one    ; stack -0 +1
+  [0x000F] nip_catch                   ; stack -2 +1
+  [0x0010] return                      ; stack -1 +0
+  [0x0011] get_arg0                    ; stack -0 +1
+  [0x0012] push_2                      ; stack -0 +1
+  [0x0013] strict_eq                   ; stack -2 +1
+  [0x0014] if_false8                -> 0x0025    ; stack -1 +0
+  [0x0016] get_var                  Error    ; stack -0 +1
+  [0x001B] dup                         ; stack -1 +2
+  [0x001C] push_atom_value          two    ; stack -0 +1
+  [0x0021] call_constructor         nargs=1    ; stack -2 +1
+  [0x0024] throw                       ; stack -1 +0
+  [0x0025] push_atom_value          many    ; stack -0 +1
+  [0x002A] nip_catch                   ; stack -2 +1
+  [0x002B] return                      ; stack -1 +0
+  [0x002C] put_loc0                    ; stack -1 +0
+  [0x002D] catch                    -> 0x0040    ; stack -0 +1
+  [0x0032] push_atom_value          caught:    ; stack -0 +1
+  [0x0037] get_loc0                    ; stack -0 +1
+  [0x0038] get_field                message    ; stack -1 +1
+  [0x003D] add                         ; stack -2 +1
+  [0x003E] nip_catch                   ; stack -2 +1
+  [0x003F] return                      ; stack -1 +0
+  [0x0040] throw                       ; stack -1 +0
+  ; ===== End Function #3 =====
+
+
+  ; ===== Function #4: function switchInTry =====
+  ;   args=1  vars=0  defined_args=1  stack_size=4
+  ;   closure_vars=0  cpool=0  bytecode_len=59  locals=1
+  ;   js_mode=0x00  func_kind=0  has_prototype=1  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=19_try_return.js  line=34  pc2line_len=7
+  ; ----- Locals / Args (1) -----
+  ;   [ 0] x                    scope=0 next=0 kind=0 
+  ; ----- Bytecode (59 bytes) -----
+  [0x0000] catch                    -> 0x0034    ; stack -0 +1
+  [0x0005] get_arg0                    ; stack -0 +1
+  [0x0006] dup                         ; stack -1 +2
+  [0x0007] push_1                      ; stack -0 +1
+  [0x0008] strict_eq                   ; stack -2 +1
+  [0x0009] if_false8                -> 0x0017    ; stack -1 +0
+  [0x000B] push_atom_value          one    ; stack -0 +1
+  [0x0010] nip_catch                   ; stack -2 +1
+  [0x0011] gosub                    -> 0x003A    ; stack -0 +0
+  [0x0016] return                      ; stack -1 +0
+  [0x0017] dup                         ; stack -1 +2
+  [0x0018] push_2                      ; stack -0 +1
+  [0x0019] strict_eq                   ; stack -2 +1
+  [0x001A] if_false8                -> 0x0028    ; stack -1 +0
+  [0x001C] push_atom_value          two    ; stack -0 +1
+  [0x0021] nip_catch                   ; stack -2 +1
+  [0x0022] gosub                    -> 0x003A    ; stack -0 +0
+  [0x0027] return                      ; stack -1 +0
+  [0x0028] push_atom_value          other    ; stack -0 +1
+  [0x002D] nip_catch                   ; stack -2 +1
+  [0x002E] gosub                    -> 0x003A    ; stack -0 +0
+  [0x0033] return                      ; stack -1 +0
+  [0x0034] gosub                    -> 0x003A    ; stack -0 +0
+  [0x0039] throw                       ; stack -1 +0
+  [0x003A] ret                         ; stack -1 +0
+  ; ===== End Function #4 =====
+
+
+  ; ===== Function #5: function nestedTry =====
+  ;   args=1  vars=1  defined_args=1  stack_size=5
+  ;   closure_vars=0  cpool=0  bytecode_len=81  locals=2
+  ;   js_mode=0x00  func_kind=0  has_prototype=1  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=19_try_return.js  line=46  pc2line_len=10
+  ; ----- Locals / Args (2) -----
+  ;   [ 0] x                    scope=0 next=0 kind=0 
+  ;   [ 1] e                    scope=7 next=-1 kind=3 
+  ; ----- Bytecode (81 bytes) -----
+  [0x0000] catch                    -> 0x003C    ; stack -0 +1
+  [0x0005] catch                    -> 0x0029    ; stack -0 +1
+  [0x000A] get_arg0                    ; stack -0 +1
+  [0x000B] if_false8                -> 0x001C    ; stack -1 +0
+  [0x000D] get_var                  Error    ; stack -0 +1
+  [0x0012] dup                         ; stack -1 +2
+  [0x0013] push_atom_value          boom    ; stack -0 +1
+  [0x0018] call_constructor         nargs=1    ; stack -2 +1
+  [0x001B] throw                       ; stack -1 +0
+  [0x001C] push_atom_value          ok    ; stack -0 +1
+  [0x0021] nip_catch                   ; stack -2 +1
+  [0x0022] gosub                    -> 0x002F    ; stack -0 +0
+  [0x0027] nip_catch                   ; stack -2 +1
+  [0x0028] return                      ; stack -1 +0
+  [0x0029] gosub                    -> 0x002F    ; stack -0 +0
+  [0x002E] throw                       ; stack -1 +0
+  [0x002F] get_arg0                    ; stack -0 +1
+  [0x0030] push_2                      ; stack -0 +1
+  [0x0031] strict_eq                   ; stack -2 +1
+  [0x0032] if_false8                -> 0x003B    ; stack -1 +0
+  [0x0034] push_atom_value          over    ; stack -0 +1
+  [0x0039] nip_catch                   ; stack -2 +1
+  [0x003A] return                      ; stack -1 +0
+  [0x003B] ret                         ; stack -1 +0
+  [0x003C] put_loc0                    ; stack -1 +0
+  [0x003D] catch                    -> 0x0050    ; stack -0 +1
+  [0x0042] push_atom_value          caught:    ; stack -0 +1
+  [0x0047] get_loc0                    ; stack -0 +1
+  [0x0048] get_field                message    ; stack -1 +1
+  [0x004D] add                         ; stack -2 +1
+  [0x004E] nip_catch                   ; stack -2 +1
+  [0x004F] return                      ; stack -1 +0
+  [0x0050] throw                       ; stack -1 +0
+  ; ===== End Function #5 =====
+
+
+  ; ===== Function #6: function <eval> =====
+  ;   args=0  vars=1  defined_args=0  stack_size=6
+  ;   closure_vars=0  cpool=5  bytecode_len=239  locals=1
+  ;   js_mode=0x00  func_kind=0  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=19_try_return.js  line=1  pc2line_len=8
+  ; ----- Locals / Args (1) -----
+  ;   [ 0] <ret>                scope=0 next=-1 kind=0 
+  ; ----- Constant Pool (5 entries) -----
+  ;   c[0] _function_1
+  ;   c[1] _function_2
+  ;   c[2] _function_3
+  ;   c[3] _function_4
+  ;   c[4] _function_5
+  ; ----- Bytecode (239 bytes) -----
+  [0x0000] check_define_var         finallyReturns 64    ; stack -0 +0
+  [0x0006] check_define_var         finallyNormal 64    ; stack -0 +0
+  [0x000C] check_define_var         catchReturns 64    ; stack -0 +0
+  [0x0012] check_define_var         switchInTry 64    ; stack -0 +0
+  [0x0018] check_define_var         nestedTry 64    ; stack -0 +0
+  [0x001E] fclosure8                c[0]    ; stack -0 +1
+  [0x0020] define_func              finallyReturns 0    ; stack -1 +0
+  [0x0026] fclosure8                c[1]    ; stack -0 +1
+  [0x0028] define_func              finallyNormal 0    ; stack -1 +0
+  [0x002E] fclosure8                c[2]    ; stack -0 +1
+  [0x0030] define_func              catchReturns 0    ; stack -1 +0
+  [0x0036] fclosure8                c[3]    ; stack -0 +1
+  [0x0038] define_func              switchInTry 0    ; stack -1 +0
+  [0x003E] fclosure8                c[4]    ; stack -0 +1
+  [0x0040] define_func              nestedTry 0    ; stack -1 +0
+  [0x0046] get_var                  console    ; stack -0 +1
+  [0x004B] get_field2               log    ; stack -1 +2
+  [0x0050] get_var                  finallyReturns    ; stack -0 +1
+  [0x0055] push_1                      ; stack -0 +1
+  [0x0056] call1                       ; stack -1 +1
+  [0x0057] get_var                  finallyReturns    ; stack -0 +1
+  [0x005C] push_2                      ; stack -0 +1
+  [0x005D] call1                       ; stack -1 +1
+  [0x005E] get_var                  finallyReturns    ; stack -0 +1
+  [0x0063] push_3                      ; stack -0 +1
+  [0x0064] call1                       ; stack -1 +1
+  [0x0065] call_method              nargs=3    ; stack -2 +1
+  [0x0068] put_loc0                    ; stack -1 +0
+  [0x0069] get_var                  console    ; stack -0 +1
+  [0x006E] get_field2               log    ; stack -1 +2
+  [0x0073] get_var                  finallyNormal    ; stack -0 +1
+  [0x0078] push_1                      ; stack -0 +1
+  [0x0079] call1                       ; stack -1 +1
+  [0x007A] get_var                  finallyNormal    ; stack -0 +1
+  [0x007F] push_2                      ; stack -0 +1
+  [0x0080] call1                       ; stack -1 +1
+  [0x0081] call_method              nargs=2    ; stack -2 +1
+  [0x0084] put_loc0                    ; stack -1 +0
+  [0x0085] get_var                  console    ; stack -0 +1
+  [0x008A] get_field2               log    ; stack -1 +2
+  [0x008F] get_var                  catchReturns    ; stack -0 +1
+  [0x0094] push_1                      ; stack -0 +1
+  [0x0095] call1                       ; stack -1 +1
+  [0x0096] get_var                  catchReturns    ; stack -0 +1
+  [0x009B] push_2                      ; stack -0 +1
+  [0x009C] call1                       ; stack -1 +1
+  [0x009D] get_var                  catchReturns    ; stack -0 +1
+  [0x00A2] push_3                      ; stack -0 +1
+  [0x00A3] call1                       ; stack -1 +1
+  [0x00A4] call_method              nargs=3    ; stack -2 +1
+  [0x00A7] put_loc0                    ; stack -1 +0
+  [0x00A8] get_var                  console    ; stack -0 +1
+  [0x00AD] get_field2               log    ; stack -1 +2
+  [0x00B2] get_var                  switchInTry    ; stack -0 +1
+  [0x00B7] push_1                      ; stack -0 +1
+  [0x00B8] call1                       ; stack -1 +1
+  [0x00B9] get_var                  switchInTry    ; stack -0 +1
+  [0x00BE] push_2                      ; stack -0 +1
+  [0x00BF] call1                       ; stack -1 +1
+  [0x00C0] get_var                  switchInTry    ; stack -0 +1
+  [0x00C5] push_3                      ; stack -0 +1
+  [0x00C6] call1                       ; stack -1 +1
+  [0x00C7] call_method              nargs=3    ; stack -2 +1
+  [0x00CA] put_loc0                    ; stack -1 +0
+  [0x00CB] get_var                  console    ; stack -0 +1
+  [0x00D0] get_field2               log    ; stack -1 +2
+  [0x00D5] get_var                  nestedTry    ; stack -0 +1
+  [0x00DA] push_0                      ; stack -0 +1
+  [0x00DB] call1                       ; stack -1 +1
+  [0x00DC] get_var                  nestedTry    ; stack -0 +1
+  [0x00E1] push_1                      ; stack -0 +1
+  [0x00E2] call1                       ; stack -1 +1
+  [0x00E3] get_var                  nestedTry    ; stack -0 +1
+  [0x00E8] push_2                      ; stack -0 +1
+  [0x00E9] call1                       ; stack -1 +1
+  [0x00EA] call_method              nargs=3    ; stack -2 +1
+  [0x00ED] set_loc0                    ; stack -1 +1
+  [0x00EE] return                      ; stack -1 +0
+  ; ===== End Function #6 =====
+

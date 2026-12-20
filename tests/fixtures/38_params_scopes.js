@@ -1,0 +1,40 @@
+function f(a, b = a * 2, { c = b + 1 } = {}) { return [a, b, c].join(); }
+console.log(f(1), f(1, 5), f(1, undefined, { c: 0 }));
+function g() { return arguments.length + [].slice.call(arguments).join("-"); }
+console.log(g(1, 2, 3));
+function Ctor() { if (!new.target) return "plain"; this.v = 1; }
+console.log(Ctor(), new Ctor().v);
+blk: {
+  if (g.length === 0) break blk;
+  console.log("unreachable");
+}
+let r = 0;
+for (let i = 0, j = 10; i < j; i += 2, j--) r += i * j;
+console.log(r);
+const fns = [];
+for (var k = 0; k < 3; k++) fns.push(() => k);
+console.log(fns.map(h => h()).join());
+let cnt = 0;
+for (let i = 0; i < 5; i++) {
+  switch (i % 3) {
+    case 0: continue;
+    case 1: cnt += 10; break;
+    default: cnt += 1;
+  }
+  cnt += 100;
+}
+console.log(cnt);
+function fin() { try { return "a"; } finally { console.log("cleanup"); } }
+function over() { try { throw 1; } catch (e) { return e; } finally { console.log("over"); } }
+console.log(fin(), over());
+const big = 2n ** 64n - 1n;
+console.log(big.toString(16), typeof big, -big);
+let e = 3; e **= 2; e >>= 1; e |= 8; e ^= 1;
+console.log(e, (1, 2, 3), !!e, ~e, +"4" + 1);
+const nested = (a) => a > 0 ? a > 10 ? "big" : "small" : a < 0 ? "neg" : "zero";
+console.log([-1, 0, 5, 50].map(nested).join());
+for (const [key, val] of Object.entries({ x: 1, y: 2 })) console.log(key + val);
+for (const p in [7, 8]) console.log(p);
+const sym = Symbol("s");
+const obj = { [sym]: 1, __proto__: { inh: true }, "quoted-key": 2, 0.5: "half" };
+console.log(obj[sym], obj.inh, obj["quoted-key"], obj[0.5], Object.keys(obj));

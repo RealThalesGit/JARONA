@@ -1,0 +1,105 @@
+
+  ; ===== Function #1: function ackermann =====
+  ;   args=2  vars=0  defined_args=2  stack_size=6
+  ;   closure_vars=0  cpool=0  bytecode_len=47  locals=2
+  ;   js_mode=0x00  func_kind=0  has_prototype=1  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=11_recursion.js  line=1  pc2line_len=3
+  ; ----- Locals / Args (2) -----
+  ;   [ 0] m                    scope=0 next=0 kind=0 
+  ;   [ 1] n                    scope=0 next=0 kind=0 
+  ; ----- Bytecode (47 bytes) -----
+  [0x0000] get_arg0                    ; stack -0 +1
+  [0x0001] push_0                      ; stack -0 +1
+  [0x0002] strict_eq                   ; stack -2 +1
+  [0x0003] if_false8                -> 0x0009    ; stack -1 +0
+  [0x0005] get_arg1                    ; stack -0 +1
+  [0x0006] push_1                      ; stack -0 +1
+  [0x0007] add                         ; stack -2 +1
+  [0x0008] return                      ; stack -1 +0
+  [0x0009] get_arg1                    ; stack -0 +1
+  [0x000A] push_0                      ; stack -0 +1
+  [0x000B] strict_eq                   ; stack -2 +1
+  [0x000C] if_false8                -> 0x001A    ; stack -1 +0
+  [0x000E] get_var                  ackermann    ; stack -0 +1
+  [0x0013] get_arg0                    ; stack -0 +1
+  [0x0014] push_1                      ; stack -0 +1
+  [0x0015] sub                         ; stack -2 +1
+  [0x0016] push_1                      ; stack -0 +1
+  [0x0017] tail_call                nargs=2    ; stack -1 +0
+  [0x001A] get_var                  ackermann    ; stack -0 +1
+  [0x001F] get_arg0                    ; stack -0 +1
+  [0x0020] push_1                      ; stack -0 +1
+  [0x0021] sub                         ; stack -2 +1
+  [0x0022] get_var                  ackermann    ; stack -0 +1
+  [0x0027] get_arg0                    ; stack -0 +1
+  [0x0028] get_arg1                    ; stack -0 +1
+  [0x0029] push_1                      ; stack -0 +1
+  [0x002A] sub                         ; stack -2 +1
+  [0x002B] call2                       ; stack -1 +1
+  [0x002C] tail_call                nargs=2    ; stack -1 +0
+  ; ===== End Function #1 =====
+
+
+  ; ===== Function #2: function factorial =====
+  ;   args=1  vars=0  defined_args=1  stack_size=4
+  ;   closure_vars=0  cpool=0  bytecode_len=19  locals=1
+  ;   js_mode=0x00  func_kind=0  has_prototype=1  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=11_recursion.js  line=6  pc2line_len=0
+  ; ----- Locals / Args (1) -----
+  ;   [ 0] n                    scope=0 next=0 kind=0 
+  ; ----- Bytecode (19 bytes) -----
+  [0x0000] get_arg0                    ; stack -0 +1
+  [0x0001] push_1                      ; stack -0 +1
+  [0x0002] lte                         ; stack -2 +1
+  [0x0003] if_false8                -> 0x0007    ; stack -1 +0
+  [0x0005] push_1                      ; stack -0 +1
+  [0x0006] return                      ; stack -1 +0
+  [0x0007] get_arg0                    ; stack -0 +1
+  [0x0008] get_var                  factorial    ; stack -0 +1
+  [0x000D] get_arg0                    ; stack -0 +1
+  [0x000E] push_1                      ; stack -0 +1
+  [0x000F] sub                         ; stack -2 +1
+  [0x0010] call1                       ; stack -1 +1
+  [0x0011] mul                         ; stack -2 +1
+  [0x0012] return                      ; stack -1 +0
+  ; ===== End Function #2 =====
+
+
+  ; ===== Function #3: function <eval> =====
+  ;   args=0  vars=1  defined_args=0  stack_size=5
+  ;   closure_vars=0  cpool=2  bytecode_len=72  locals=1
+  ;   js_mode=0x00  func_kind=0  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=11_recursion.js  line=1  pc2line_len=5
+  ; ----- Locals / Args (1) -----
+  ;   [ 0] <ret>                scope=0 next=-1 kind=0 
+  ; ----- Constant Pool (2 entries) -----
+  ;   c[0] _function_1
+  ;   c[1] _function_2
+  ; ----- Bytecode (72 bytes) -----
+  [0x0000] check_define_var         ackermann 64    ; stack -0 +0
+  [0x0006] check_define_var         factorial 64    ; stack -0 +0
+  [0x000C] fclosure8                c[0]    ; stack -0 +1
+  [0x000E] define_func              ackermann 0    ; stack -1 +0
+  [0x0014] fclosure8                c[1]    ; stack -0 +1
+  [0x0016] define_func              factorial 0    ; stack -1 +0
+  [0x001C] get_var                  console    ; stack -0 +1
+  [0x0021] get_field2               log    ; stack -1 +2
+  [0x0026] get_var                  ackermann    ; stack -0 +1
+  [0x002B] push_2                      ; stack -0 +1
+  [0x002C] push_3                      ; stack -0 +1
+  [0x002D] call2                       ; stack -1 +1
+  [0x002E] call_method              nargs=1    ; stack -2 +1
+  [0x0031] put_loc0                    ; stack -1 +0
+  [0x0032] get_var                  console    ; stack -0 +1
+  [0x0037] get_field2               log    ; stack -1 +2
+  [0x003C] get_var                  factorial    ; stack -0 +1
+  [0x0041] push_5                      ; stack -0 +1
+  [0x0042] call1                       ; stack -1 +1
+  [0x0043] call_method              nargs=1    ; stack -2 +1
+  [0x0046] set_loc0                    ; stack -1 +1
+  [0x0047] return                      ; stack -1 +0
+  ; ===== End Function #3 =====
+

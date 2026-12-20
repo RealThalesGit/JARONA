@@ -1,0 +1,304 @@
+
+  ; ===== Function #1: function <anonymous> =====
+  ;   args=1  vars=0  defined_args=1  stack_size=2
+  ;   closure_vars=0  cpool=0  bytecode_len=4  locals=1
+  ;   js_mode=0x00  func_kind=0  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=22_arrows.js  line=2  pc2line_len=0
+  ; ----- Locals / Args (1) -----
+  ;   [ 0] x                    scope=0 next=0 kind=0 
+  ; ----- Bytecode (4 bytes) -----
+  [0x0000] get_arg0                    ; stack -0 +1
+  [0x0001] get_arg0                    ; stack -0 +1
+  [0x0002] mul                         ; stack -2 +1
+  [0x0003] return                      ; stack -1 +0
+  ; ===== End Function #1 =====
+
+
+  ; ===== Function #2: function <anonymous> =====
+  ;   args=2  vars=0  defined_args=2  stack_size=2
+  ;   closure_vars=0  cpool=0  bytecode_len=4  locals=2
+  ;   js_mode=0x00  func_kind=0  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=22_arrows.js  line=3  pc2line_len=0
+  ; ----- Locals / Args (2) -----
+  ;   [ 0] a                    scope=0 next=0 kind=0 
+  ;   [ 1] b                    scope=0 next=0 kind=0 
+  ; ----- Bytecode (4 bytes) -----
+  [0x0000] get_arg0                    ; stack -0 +1
+  [0x0001] get_arg1                    ; stack -0 +1
+  [0x0002] add                         ; stack -2 +1
+  [0x0003] return                      ; stack -1 +0
+  ; ===== End Function #2 =====
+
+
+  ; ===== Function #3: function <anonymous> =====
+  ;   args=0  vars=0  defined_args=0  stack_size=2
+  ;   closure_vars=0  cpool=0  bytecode_len=8  locals=0
+  ;   js_mode=0x00  func_kind=0  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=22_arrows.js  line=4  pc2line_len=0
+  ; ----- Bytecode (8 bytes) -----
+  [0x0000] object                      ; stack -0 +1
+  [0x0001] push_1                      ; stack -0 +1
+  [0x0002] define_field             v    ; stack -2 +1
+  [0x0007] return                      ; stack -1 +0
+  ; ===== End Function #3 =====
+
+
+  ; ===== Function #4: function <anonymous> =====
+  ;   args=1  vars=1  defined_args=1  stack_size=2
+  ;   closure_vars=0  cpool=0  bytecode_len=13  locals=2
+  ;   js_mode=0x00  func_kind=0  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=22_arrows.js  line=5  pc2line_len=0
+  ; ----- Locals / Args (2) -----
+  ;   [ 0] n                    scope=0 next=0 kind=0 
+  ;   [ 1] r                    scope=1 next=-1 kind=0 const lexical 
+  ; ----- Bytecode (13 bytes) -----
+  [0x0000] set_loc_uninitialized    0    ; stack -0 +0
+  [0x0003] get_arg0                    ; stack -0 +1
+  [0x0004] push_1                      ; stack -0 +1
+  [0x0005] add                         ; stack -2 +1
+  [0x0006] put_loc0                    ; stack -1 +0
+  [0x0007] get_loc_check            0    ; stack -0 +1
+  [0x000A] push_2                      ; stack -0 +1
+  [0x000B] mul                         ; stack -2 +1
+  [0x000C] return                      ; stack -1 +0
+  ; ===== End Function #4 =====
+
+
+  ; ===== Function #5: function <anonymous> =====
+  ;   args=1  vars=0  defined_args=1  stack_size=2
+  ;   closure_vars=1  cpool=0  bytecode_len=9  locals=1
+  ;   js_mode=0x00  func_kind=0  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=1  arguments_allowed=1
+  ;   filename=22_arrows.js  line=9  pc2line_len=0
+  ; ----- Locals / Args (1) -----
+  ;   [ 0] x                    scope=0 next=0 kind=0 
+  ; ----- Closure Vars (1) -----
+  ;   [ 0] this                 var_idx=0 kind=0 local 
+  ; ----- Bytecode (9 bytes) -----
+  [0x0000] get_arg0                    ; stack -0 +1
+  [0x0001] get_var_ref0                ; stack -0 +1
+  [0x0002] get_field                base    ; stack -1 +1
+  [0x0007] add                         ; stack -2 +1
+  [0x0008] return                      ; stack -1 +0
+  ; ===== End Function #5 =====
+
+
+  ; ===== Function #6: function <anonymous> =====
+  ;   args=0  vars=1  defined_args=0  stack_size=3
+  ;   closure_vars=0  cpool=1  bytecode_len=18  locals=1
+  ;   js_mode=0x00  func_kind=0  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=1  arguments_allowed=1
+  ;   filename=22_arrows.js  line=9  pc2line_len=0
+  ; ----- Locals / Args (1) -----
+  ;   [ 0] this                 scope=0 next=0 kind=0 captured
+  ; ----- Constant Pool (1 entries) -----
+  ;   c[8] _function_5
+  ; ----- Bytecode (18 bytes) -----
+  [0x0000] push_this                   ; stack -0 +1
+  [0x0001] put_loc0                    ; stack -1 +0
+  [0x0002] push_1                      ; stack -0 +1
+  [0x0003] push_2                      ; stack -0 +1
+  [0x0004] push_3                      ; stack -0 +1
+  [0x0005] array_from               nargs=3    ; stack -0 +1
+  [0x0008] get_field2               map    ; stack -1 +2
+  [0x000D] fclosure8                c[8]    ; stack -0 +1
+  [0x000F] tail_call_method         nargs=1    ; stack -2 +0
+  ; ===== End Function #6 =====
+
+
+  ; ===== Function #7: async function <anonymous> =====
+  ;   args=1  vars=0  defined_args=1  stack_size=2
+  ;   closure_vars=0  cpool=0  bytecode_len=4  locals=1
+  ;   js_mode=0x00  func_kind=2  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=22_arrows.js  line=12  pc2line_len=0
+  ; ----- Locals / Args (1) -----
+  ;   [ 0] x                    scope=0 next=0 kind=0 
+  ; ----- Bytecode (4 bytes) -----
+  [0x0000] get_arg0                    ; stack -0 +1
+  [0x0001] push_3                      ; stack -0 +1
+  [0x0002] mul                         ; stack -2 +1
+  [0x0003] return_async                ; stack -1 +0
+  ; ===== End Function #7 =====
+
+
+  ; ===== Function #8: function <anonymous> =====
+  ;   args=1  vars=0  defined_args=1  stack_size=4
+  ;   closure_vars=0  cpool=0  bytecode_len=19  locals=1
+  ;   js_mode=0x00  func_kind=0  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=22_arrows.js  line=13  pc2line_len=0
+  ; ----- Locals / Args (1) -----
+  ;   [ 0] v                    scope=0 next=0 kind=0 
+  ; ----- Bytecode (19 bytes) -----
+  [0x0000] get_var                  console    ; stack -0 +1
+  [0x0005] get_field2               log    ; stack -1 +2
+  [0x000A] push_atom_value          async    ; stack -0 +1
+  [0x000F] get_arg0                    ; stack -0 +1
+  [0x0010] tail_call_method         nargs=2    ; stack -2 +0
+  ; ===== End Function #8 =====
+
+
+  ; ===== Function #9: function <anonymous> =====
+  ;   args=1  vars=0  defined_args=1  stack_size=2
+  ;   closure_vars=2  cpool=0  bytecode_len=6  locals=1
+  ;   js_mode=0x00  func_kind=0  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=22_arrows.js  line=14  pc2line_len=0
+  ; ----- Locals / Args (1) -----
+  ;   [ 0] c                    scope=0 next=0 kind=0 
+  ; ----- Closure Vars (2) -----
+  ;   [ 0] a                    var_idx=0 kind=0 arg 
+  ;   [ 1] b                    var_idx=0 kind=0 local arg 
+  ; ----- Bytecode (6 bytes) -----
+  [0x0000] get_var_ref0                ; stack -0 +1
+  [0x0001] get_var_ref1                ; stack -0 +1
+  [0x0002] add                         ; stack -2 +1
+  [0x0003] get_arg0                    ; stack -0 +1
+  [0x0004] add                         ; stack -2 +1
+  [0x0005] return                      ; stack -1 +0
+  ; ===== End Function #9 =====
+
+
+  ; ===== Function #10: function <anonymous> =====
+  ;   args=1  vars=0  defined_args=1  stack_size=1
+  ;   closure_vars=1  cpool=1  bytecode_len=3  locals=1
+  ;   js_mode=0x00  func_kind=0  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=22_arrows.js  line=14  pc2line_len=0
+  ; ----- Locals / Args (1) -----
+  ;   [ 0] b                    scope=0 next=0 kind=0 captured
+  ; ----- Closure Vars (1) -----
+  ;   [ 0] a                    var_idx=0 kind=0 local arg 
+  ; ----- Constant Pool (1 entries) -----
+  ;   c[10] _function_9
+  ; ----- Bytecode (3 bytes) -----
+  [0x0000] fclosure8                c[10]    ; stack -0 +1
+  [0x0002] return                      ; stack -1 +0
+  ; ===== End Function #10 =====
+
+
+  ; ===== Function #11: function <anonymous> =====
+  ;   args=1  vars=0  defined_args=1  stack_size=1
+  ;   closure_vars=0  cpool=1  bytecode_len=3  locals=1
+  ;   js_mode=0x00  func_kind=0  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=22_arrows.js  line=14  pc2line_len=0
+  ; ----- Locals / Args (1) -----
+  ;   [ 0] a                    scope=0 next=0 kind=0 captured
+  ; ----- Constant Pool (1 entries) -----
+  ;   c[9] _function_10
+  ; ----- Bytecode (3 bytes) -----
+  [0x0000] fclosure8                c[9]    ; stack -0 +1
+  [0x0002] return                      ; stack -1 +0
+  ; ===== End Function #11 =====
+
+
+  ; ===== Function #12: function <eval> =====
+  ;   args=0  vars=1  defined_args=0  stack_size=7
+  ;   closure_vars=0  cpool=8  bytecode_len=308  locals=1
+  ;   js_mode=0x00  func_kind=0  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=22_arrows.js  line=1  pc2line_len=15
+  ; ----- Locals / Args (1) -----
+  ;   [ 0] <ret>                scope=0 next=-1 kind=0 
+  ; ----- Constant Pool (8 entries) -----
+  ;   c[0] _function_1
+  ;   c[1] _function_2
+  ;   c[2] _function_3
+  ;   c[3] _function_4
+  ;   c[4] _function_6
+  ;   c[5] _function_7
+  ;   c[6] _function_8
+  ;   c[7] _function_11
+  ; ----- Bytecode (308 bytes) -----
+  [0x0000] check_define_var         sq 128    ; stack -0 +0
+  [0x0006] check_define_var         add 128    ; stack -0 +0
+  [0x000C] check_define_var         mk 128    ; stack -0 +0
+  [0x0012] check_define_var         block 128    ; stack -0 +0
+  [0x0018] check_define_var         obj 128    ; stack -0 +0
+  [0x001E] check_define_var         asyncArrow 128    ; stack -0 +0
+  [0x0024] check_define_var         nested 128    ; stack -0 +0
+  [0x002A] define_var               sq 128    ; stack -0 +0
+  [0x0030] define_var               add 128    ; stack -0 +0
+  [0x0036] define_var               mk 128    ; stack -0 +0
+  [0x003C] define_var               block 128    ; stack -0 +0
+  [0x0042] define_var               obj 128    ; stack -0 +0
+  [0x0048] define_var               asyncArrow 128    ; stack -0 +0
+  [0x004E] define_var               nested 128    ; stack -0 +0
+  [0x0054] fclosure8                c[0]    ; stack -0 +1
+  [0x0056] set_name                 sq    ; stack -1 +1
+  [0x005B] put_var_init             sq    ; stack -1 +0
+  [0x0060] fclosure8                c[1]    ; stack -0 +1
+  [0x0062] set_name                 add    ; stack -1 +1
+  [0x0067] put_var_init             add    ; stack -1 +0
+  [0x006C] fclosure8                c[2]    ; stack -0 +1
+  [0x006E] set_name                 mk    ; stack -1 +1
+  [0x0073] put_var_init             mk    ; stack -1 +0
+  [0x0078] fclosure8                c[3]    ; stack -0 +1
+  [0x007A] set_name                 block    ; stack -1 +1
+  [0x007F] put_var_init             block    ; stack -1 +0
+  [0x0084] get_var                  console    ; stack -0 +1
+  [0x0089] get_field2               log    ; stack -1 +2
+  [0x008E] get_var                  sq    ; stack -0 +1
+  [0x0093] push_4                      ; stack -0 +1
+  [0x0094] call1                       ; stack -1 +1
+  [0x0095] get_var                  add    ; stack -0 +1
+  [0x009A] push_2                      ; stack -0 +1
+  [0x009B] push_3                      ; stack -0 +1
+  [0x009C] call2                       ; stack -1 +1
+  [0x009D] get_var                  mk    ; stack -0 +1
+  [0x00A2] call0                       ; stack -1 +1
+  [0x00A3] get_field                v    ; stack -1 +1
+  [0x00A8] get_var                  block    ; stack -0 +1
+  [0x00AD] push_3                      ; stack -0 +1
+  [0x00AE] call1                       ; stack -1 +1
+  [0x00AF] call_method              nargs=4    ; stack -2 +1
+  [0x00B2] put_loc0                    ; stack -1 +0
+  [0x00B3] object                      ; stack -0 +1
+  [0x00B4] push_i8                  10    ; stack -0 +1
+  [0x00B6] define_field             base    ; stack -2 +1
+  [0x00BB] fclosure8                c[4]    ; stack -0 +1
+  [0x00BD] define_method            run 4    ; stack -2 +1
+  [0x00C3] put_var_init             obj    ; stack -1 +0
+  [0x00C8] get_var                  console    ; stack -0 +1
+  [0x00CD] get_field2               log    ; stack -1 +2
+  [0x00D2] get_var                  obj    ; stack -0 +1
+  [0x00D7] get_field2               run    ; stack -1 +2
+  [0x00DC] call_method              nargs=0    ; stack -2 +1
+  [0x00DF] get_field2               join    ; stack -1 +2
+  [0x00E4] push_atom_value          ,    ; stack -0 +1
+  [0x00E9] call_method              nargs=1    ; stack -2 +1
+  [0x00EC] call_method              nargs=1    ; stack -2 +1
+  [0x00EF] put_loc0                    ; stack -1 +0
+  [0x00F0] fclosure8                c[5]    ; stack -0 +1
+  [0x00F2] set_name                 asyncArrow    ; stack -1 +1
+  [0x00F7] put_var_init             asyncArrow    ; stack -1 +0
+  [0x00FC] get_var                  asyncArrow    ; stack -0 +1
+  [0x0101] push_5                      ; stack -0 +1
+  [0x0102] call1                       ; stack -1 +1
+  [0x0103] get_field2               then    ; stack -1 +2
+  [0x0108] fclosure8                c[6]    ; stack -0 +1
+  [0x010A] call_method              nargs=1    ; stack -2 +1
+  [0x010D] put_loc0                    ; stack -1 +0
+  [0x010E] fclosure8                c[7]    ; stack -0 +1
+  [0x0110] set_name                 nested    ; stack -1 +1
+  [0x0115] put_var_init             nested    ; stack -1 +0
+  [0x011A] get_var                  console    ; stack -0 +1
+  [0x011F] get_field2               log    ; stack -1 +2
+  [0x0124] get_var                  nested    ; stack -0 +1
+  [0x0129] push_1                      ; stack -0 +1
+  [0x012A] call1                       ; stack -1 +1
+  [0x012B] push_2                      ; stack -0 +1
+  [0x012C] call1                       ; stack -1 +1
+  [0x012D] push_3                      ; stack -0 +1
+  [0x012E] call1                       ; stack -1 +1
+  [0x012F] call_method              nargs=1    ; stack -2 +1
+  [0x0132] set_loc0                    ; stack -1 +1
+  [0x0133] return                      ; stack -1 +0
+  ; ===== End Function #12 =====
+

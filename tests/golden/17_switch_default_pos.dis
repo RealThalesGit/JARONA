@@ -1,0 +1,332 @@
+
+  ; ===== Function #1: function defaultLast =====
+  ;   args=1  vars=1  defined_args=1  stack_size=3
+  ;   closure_vars=0  cpool=0  bytecode_len=67  locals=2
+  ;   js_mode=0x00  func_kind=0  has_prototype=1  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=17_switch_default_pos.js  line=2  pc2line_len=7
+  ; ----- Locals / Args (2) -----
+  ;   [ 0] x                    scope=0 next=0 kind=0 
+  ;   [ 1] r                    scope=1 next=-1 kind=0 lexical 
+  ; ----- Bytecode (67 bytes) -----
+  [0x0000] set_loc_uninitialized    0    ; stack -0 +0
+  [0x0003] push_empty_string           ; stack -0 +1
+  [0x0004] put_loc0                    ; stack -1 +0
+  [0x0005] get_arg0                    ; stack -0 +1
+  [0x0006] dup                         ; stack -1 +2
+  [0x0007] push_1                      ; stack -0 +1
+  [0x0008] strict_eq                   ; stack -2 +1
+  [0x0009] if_false8                -> 0x001B    ; stack -1 +0
+  [0x000B] get_loc_check            0    ; stack -0 +1
+  [0x000E] push_atom_value          a    ; stack -0 +1
+  [0x0013] add                         ; stack -2 +1
+  [0x0014] dup                         ; stack -1 +2
+  [0x0015] put_loc_check            0    ; stack -1 +0
+  [0x0018] drop                        ; stack -1 +0
+  [0x0019] goto8                    -> 0x003E    ; stack -0 +0
+  [0x001B] dup                         ; stack -1 +2
+  [0x001C] push_2                      ; stack -0 +1
+  [0x001D] strict_eq                   ; stack -2 +1
+  [0x001E] if_false8                -> 0x0030    ; stack -1 +0
+  [0x0020] get_loc_check            0    ; stack -0 +1
+  [0x0023] push_atom_value          b    ; stack -0 +1
+  [0x0028] add                         ; stack -2 +1
+  [0x0029] dup                         ; stack -1 +2
+  [0x002A] put_loc_check            0    ; stack -1 +0
+  [0x002D] drop                        ; stack -1 +0
+  [0x002E] goto8                    -> 0x003E    ; stack -0 +0
+  [0x0030] get_loc_check            0    ; stack -0 +1
+  [0x0033] push_atom_value          d    ; stack -0 +1
+  [0x0038] add                         ; stack -2 +1
+  [0x0039] dup                         ; stack -1 +2
+  [0x003A] put_loc_check            0    ; stack -1 +0
+  [0x003D] drop                        ; stack -1 +0
+  [0x003E] drop                        ; stack -1 +0
+  [0x003F] get_loc_check            0    ; stack -0 +1
+  [0x0042] return                      ; stack -1 +0
+  ; ===== End Function #1 =====
+
+
+  ; ===== Function #2: function defaultMiddle =====
+  ;   args=1  vars=1  defined_args=1  stack_size=3
+  ;   closure_vars=0  cpool=0  bytecode_len=67  locals=2
+  ;   js_mode=0x00  func_kind=0  has_prototype=1  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=17_switch_default_pos.js  line=12  pc2line_len=7
+  ; ----- Locals / Args (2) -----
+  ;   [ 0] x                    scope=0 next=0 kind=0 
+  ;   [ 1] r                    scope=1 next=-1 kind=0 lexical 
+  ; ----- Bytecode (67 bytes) -----
+  [0x0000] set_loc_uninitialized    0    ; stack -0 +0
+  [0x0003] push_empty_string           ; stack -0 +1
+  [0x0004] put_loc0                    ; stack -1 +0
+  [0x0005] get_arg0                    ; stack -0 +1
+  [0x0006] dup                         ; stack -1 +2
+  [0x0007] push_1                      ; stack -0 +1
+  [0x0008] strict_eq                   ; stack -2 +1
+  [0x0009] if_false8                -> 0x002B    ; stack -1 +0
+  [0x000B] get_loc_check            0    ; stack -0 +1
+  [0x000E] push_atom_value          a    ; stack -0 +1
+  [0x0013] add                         ; stack -2 +1
+  [0x0014] dup                         ; stack -1 +2
+  [0x0015] put_loc_check            0    ; stack -1 +0
+  [0x0018] drop                        ; stack -1 +0
+  [0x0019] goto8                    -> 0x003E    ; stack -0 +0
+  [0x001B] get_loc_check            0    ; stack -0 +1
+  [0x001E] push_atom_value          d    ; stack -0 +1
+  [0x0023] add                         ; stack -2 +1
+  [0x0024] dup                         ; stack -1 +2
+  [0x0025] put_loc_check            0    ; stack -1 +0
+  [0x0028] drop                        ; stack -1 +0
+  [0x0029] goto8                    -> 0x003E    ; stack -0 +0
+  [0x002B] dup                         ; stack -1 +2
+  [0x002C] push_2                      ; stack -0 +1
+  [0x002D] strict_eq                   ; stack -2 +1
+  [0x002E] if_false8                -> 0x001B    ; stack -1 +0
+  [0x0030] get_loc_check            0    ; stack -0 +1
+  [0x0033] push_atom_value          b    ; stack -0 +1
+  [0x0038] add                         ; stack -2 +1
+  [0x0039] dup                         ; stack -1 +2
+  [0x003A] put_loc_check            0    ; stack -1 +0
+  [0x003D] drop                        ; stack -1 +0
+  [0x003E] drop                        ; stack -1 +0
+  [0x003F] get_loc_check            0    ; stack -0 +1
+  [0x0042] return                      ; stack -1 +0
+  ; ===== End Function #2 =====
+
+
+  ; ===== Function #3: function defaultFirst =====
+  ;   args=1  vars=1  defined_args=1  stack_size=3
+  ;   closure_vars=0  cpool=0  bytecode_len=67  locals=2
+  ;   js_mode=0x00  func_kind=0  has_prototype=1  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=17_switch_default_pos.js  line=22  pc2line_len=7
+  ; ----- Locals / Args (2) -----
+  ;   [ 0] x                    scope=0 next=0 kind=0 
+  ;   [ 1] r                    scope=1 next=-1 kind=0 lexical 
+  ; ----- Bytecode (67 bytes) -----
+  [0x0000] set_loc_uninitialized    0    ; stack -0 +0
+  [0x0003] push_atom_value          z    ; stack -0 +1
+  [0x0008] put_loc0                    ; stack -1 +0
+  [0x0009] get_arg0                    ; stack -0 +1
+  [0x000A] goto8                    -> 0x0018    ; stack -0 +0
+  [0x000C] push_atom_value          def    ; stack -0 +1
+  [0x0011] dup                         ; stack -1 +2
+  [0x0012] put_loc_check            0    ; stack -1 +0
+  [0x0015] drop                        ; stack -1 +0
+  [0x0016] goto8                    -> 0x001E    ; stack -0 +0
+  [0x0018] dup                         ; stack -1 +2
+  [0x0019] push_i8                  9    ; stack -0 +1
+  [0x001B] strict_eq                   ; stack -2 +1
+  [0x001C] if_false8                -> 0x002E    ; stack -1 +0
+  [0x001E] get_loc_check            0    ; stack -0 +1
+  [0x0021] push_atom_value          nine    ; stack -0 +1
+  [0x0026] add                         ; stack -2 +1
+  [0x0027] dup                         ; stack -1 +2
+  [0x0028] put_loc_check            0    ; stack -1 +0
+  [0x002B] drop                        ; stack -1 +0
+  [0x002C] goto8                    -> 0x003E    ; stack -0 +0
+  [0x002E] dup                         ; stack -1 +2
+  [0x002F] push_i8                  10    ; stack -0 +1
+  [0x0031] strict_eq                   ; stack -2 +1
+  [0x0032] if_false8                -> 0x000C    ; stack -1 +0
+  [0x0034] push_atom_value          ten    ; stack -0 +1
+  [0x0039] dup                         ; stack -1 +2
+  [0x003A] put_loc_check            0    ; stack -1 +0
+  [0x003D] drop                        ; stack -1 +0
+  [0x003E] drop                        ; stack -1 +0
+  [0x003F] get_loc_check            0    ; stack -0 +1
+  [0x0042] return                      ; stack -1 +0
+  ; ===== End Function #3 =====
+
+
+  ; ===== Function #4: function defaultMiddleFall =====
+  ;   args=1  vars=1  defined_args=1  stack_size=3
+  ;   closure_vars=0  cpool=0  bytecode_len=65  locals=2
+  ;   js_mode=0x00  func_kind=0  has_prototype=1  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=17_switch_default_pos.js  line=32  pc2line_len=7
+  ; ----- Locals / Args (2) -----
+  ;   [ 0] x                    scope=0 next=0 kind=0 
+  ;   [ 1] r                    scope=1 next=-1 kind=0 lexical 
+  ; ----- Bytecode (65 bytes) -----
+  [0x0000] set_loc_uninitialized    0    ; stack -0 +0
+  [0x0003] push_empty_string           ; stack -0 +1
+  [0x0004] put_loc0                    ; stack -1 +0
+  [0x0005] get_arg0                    ; stack -0 +1
+  [0x0006] dup                         ; stack -1 +2
+  [0x0007] push_1                      ; stack -0 +1
+  [0x0008] strict_eq                   ; stack -2 +1
+  [0x0009] if_false8                -> 0x0029    ; stack -1 +0
+  [0x000B] get_loc_check            0    ; stack -0 +1
+  [0x000E] push_atom_value          a    ; stack -0 +1
+  [0x0013] add                         ; stack -2 +1
+  [0x0014] dup                         ; stack -1 +2
+  [0x0015] put_loc_check            0    ; stack -1 +0
+  [0x0018] drop                        ; stack -1 +0
+  [0x0019] get_loc_check            0    ; stack -0 +1
+  [0x001C] push_atom_value          d    ; stack -0 +1
+  [0x0021] add                         ; stack -2 +1
+  [0x0022] dup                         ; stack -1 +2
+  [0x0023] put_loc_check            0    ; stack -1 +0
+  [0x0026] drop                        ; stack -1 +0
+  [0x0027] goto8                    -> 0x002E    ; stack -0 +0
+  [0x0029] dup                         ; stack -1 +2
+  [0x002A] push_2                      ; stack -0 +1
+  [0x002B] strict_eq                   ; stack -2 +1
+  [0x002C] if_false8                -> 0x0019    ; stack -1 +0
+  [0x002E] get_loc_check            0    ; stack -0 +1
+  [0x0031] push_atom_value          b    ; stack -0 +1
+  [0x0036] add                         ; stack -2 +1
+  [0x0037] dup                         ; stack -1 +2
+  [0x0038] put_loc_check            0    ; stack -1 +0
+  [0x003B] drop                        ; stack -1 +0
+  [0x003C] drop                        ; stack -1 +0
+  [0x003D] get_loc_check            0    ; stack -0 +1
+  [0x0040] return                      ; stack -1 +0
+  ; ===== End Function #4 =====
+
+
+  ; ===== Function #5: function nestedIf =====
+  ;   args=1  vars=0  defined_args=1  stack_size=3
+  ;   closure_vars=0  cpool=0  bytecode_len=52  locals=1
+  ;   js_mode=0x00  func_kind=0  has_prototype=1  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=17_switch_default_pos.js  line=42  pc2line_len=9
+  ; ----- Locals / Args (1) -----
+  ;   [ 0] x                    scope=0 next=0 kind=0 
+  ; ----- Bytecode (52 bytes) -----
+  [0x0000] get_arg0                    ; stack -0 +1
+  [0x0001] push_0                      ; stack -0 +1
+  [0x0002] gt                          ; stack -2 +1
+  [0x0003] if_false8                -> 0x002E    ; stack -1 +0
+  [0x0005] get_arg0                    ; stack -0 +1
+  [0x0006] dup                         ; stack -1 +2
+  [0x0007] push_1                      ; stack -0 +1
+  [0x0008] strict_eq                   ; stack -2 +1
+  [0x0009] if_false8                -> 0x0011    ; stack -1 +0
+  [0x000B] push_atom_value          one    ; stack -0 +1
+  [0x0010] return                      ; stack -1 +0
+  [0x0011] dup                         ; stack -1 +2
+  [0x0012] push_2                      ; stack -0 +1
+  [0x0013] strict_eq                   ; stack -2 +1
+  [0x0014] if_false8                -> 0x001C    ; stack -1 +0
+  [0x0016] push_atom_value          two    ; stack -0 +1
+  [0x001B] return                      ; stack -1 +0
+  [0x001C] get_arg0                    ; stack -0 +1
+  [0x001D] push_i8                  10    ; stack -0 +1
+  [0x001F] gt                          ; stack -2 +1
+  [0x0020] if_false8                -> 0x0028    ; stack -1 +0
+  [0x0022] push_atom_value          big    ; stack -0 +1
+  [0x0027] return                      ; stack -1 +0
+  [0x0028] push_atom_value          small    ; stack -0 +1
+  [0x002D] return                      ; stack -1 +0
+  [0x002E] push_atom_value          neg    ; stack -0 +1
+  [0x0033] return                      ; stack -1 +0
+  ; ===== End Function #5 =====
+
+
+  ; ===== Function #6: function <eval> =====
+  ;   args=0  vars=1  defined_args=0  stack_size=8
+  ;   closure_vars=0  cpool=5  bytecode_len=265  locals=1
+  ;   js_mode=0x00  func_kind=0  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=17_switch_default_pos.js  line=1  pc2line_len=8
+  ; ----- Locals / Args (1) -----
+  ;   [ 0] <ret>                scope=0 next=-1 kind=0 
+  ; ----- Constant Pool (5 entries) -----
+  ;   c[0] _function_1
+  ;   c[1] _function_2
+  ;   c[2] _function_3
+  ;   c[3] _function_4
+  ;   c[4] _function_5
+  ; ----- Bytecode (265 bytes) -----
+  [0x0000] check_define_var         defaultLast 64    ; stack -0 +0
+  [0x0006] check_define_var         defaultMiddle 64    ; stack -0 +0
+  [0x000C] check_define_var         defaultFirst 64    ; stack -0 +0
+  [0x0012] check_define_var         defaultMiddleFall 64    ; stack -0 +0
+  [0x0018] check_define_var         nestedIf 64    ; stack -0 +0
+  [0x001E] fclosure8                c[0]    ; stack -0 +1
+  [0x0020] define_func              defaultLast 0    ; stack -1 +0
+  [0x0026] fclosure8                c[1]    ; stack -0 +1
+  [0x0028] define_func              defaultMiddle 0    ; stack -1 +0
+  [0x002E] fclosure8                c[2]    ; stack -0 +1
+  [0x0030] define_func              defaultFirst 0    ; stack -1 +0
+  [0x0036] fclosure8                c[3]    ; stack -0 +1
+  [0x0038] define_func              defaultMiddleFall 0    ; stack -1 +0
+  [0x003E] fclosure8                c[4]    ; stack -0 +1
+  [0x0040] define_func              nestedIf 0    ; stack -1 +0
+  [0x0046] get_var                  console    ; stack -0 +1
+  [0x004B] get_field2               log    ; stack -1 +2
+  [0x0050] get_var                  defaultLast    ; stack -0 +1
+  [0x0055] push_1                      ; stack -0 +1
+  [0x0056] call1                       ; stack -1 +1
+  [0x0057] get_var                  defaultLast    ; stack -0 +1
+  [0x005C] push_2                      ; stack -0 +1
+  [0x005D] call1                       ; stack -1 +1
+  [0x005E] get_var                  defaultLast    ; stack -0 +1
+  [0x0063] push_i8                  9    ; stack -0 +1
+  [0x0065] call1                       ; stack -1 +1
+  [0x0066] call_method              nargs=3    ; stack -2 +1
+  [0x0069] put_loc0                    ; stack -1 +0
+  [0x006A] get_var                  console    ; stack -0 +1
+  [0x006F] get_field2               log    ; stack -1 +2
+  [0x0074] get_var                  defaultMiddle    ; stack -0 +1
+  [0x0079] push_1                      ; stack -0 +1
+  [0x007A] call1                       ; stack -1 +1
+  [0x007B] get_var                  defaultMiddle    ; stack -0 +1
+  [0x0080] push_2                      ; stack -0 +1
+  [0x0081] call1                       ; stack -1 +1
+  [0x0082] get_var                  defaultMiddle    ; stack -0 +1
+  [0x0087] push_i8                  9    ; stack -0 +1
+  [0x0089] call1                       ; stack -1 +1
+  [0x008A] call_method              nargs=3    ; stack -2 +1
+  [0x008D] put_loc0                    ; stack -1 +0
+  [0x008E] get_var                  console    ; stack -0 +1
+  [0x0093] get_field2               log    ; stack -1 +2
+  [0x0098] get_var                  defaultFirst    ; stack -0 +1
+  [0x009D] push_i8                  9    ; stack -0 +1
+  [0x009F] call1                       ; stack -1 +1
+  [0x00A0] get_var                  defaultFirst    ; stack -0 +1
+  [0x00A5] push_i8                  10    ; stack -0 +1
+  [0x00A7] call1                       ; stack -1 +1
+  [0x00A8] get_var                  defaultFirst    ; stack -0 +1
+  [0x00AD] push_5                      ; stack -0 +1
+  [0x00AE] call1                       ; stack -1 +1
+  [0x00AF] call_method              nargs=3    ; stack -2 +1
+  [0x00B2] put_loc0                    ; stack -1 +0
+  [0x00B3] get_var                  console    ; stack -0 +1
+  [0x00B8] get_field2               log    ; stack -1 +2
+  [0x00BD] get_var                  defaultMiddleFall    ; stack -0 +1
+  [0x00C2] push_1                      ; stack -0 +1
+  [0x00C3] call1                       ; stack -1 +1
+  [0x00C4] get_var                  defaultMiddleFall    ; stack -0 +1
+  [0x00C9] push_2                      ; stack -0 +1
+  [0x00CA] call1                       ; stack -1 +1
+  [0x00CB] get_var                  defaultMiddleFall    ; stack -0 +1
+  [0x00D0] push_5                      ; stack -0 +1
+  [0x00D1] call1                       ; stack -1 +1
+  [0x00D2] call_method              nargs=3    ; stack -2 +1
+  [0x00D5] put_loc0                    ; stack -1 +0
+  [0x00D6] get_var                  console    ; stack -0 +1
+  [0x00DB] get_field2               log    ; stack -1 +2
+  [0x00E0] get_var                  nestedIf    ; stack -0 +1
+  [0x00E5] push_1                      ; stack -0 +1
+  [0x00E6] call1                       ; stack -1 +1
+  [0x00E7] get_var                  nestedIf    ; stack -0 +1
+  [0x00EC] push_2                      ; stack -0 +1
+  [0x00ED] call1                       ; stack -1 +1
+  [0x00EE] get_var                  nestedIf    ; stack -0 +1
+  [0x00F3] push_i8                  50    ; stack -0 +1
+  [0x00F5] call1                       ; stack -1 +1
+  [0x00F6] get_var                  nestedIf    ; stack -0 +1
+  [0x00FB] push_5                      ; stack -0 +1
+  [0x00FC] call1                       ; stack -1 +1
+  [0x00FD] get_var                  nestedIf    ; stack -0 +1
+  [0x0102] push_minus1                 ; stack -0 +1
+  [0x0103] call1                       ; stack -1 +1
+  [0x0104] call_method              nargs=5    ; stack -2 +1
+  [0x0107] set_loc0                    ; stack -1 +1
+  [0x0108] return                      ; stack -1 +0
+  ; ===== End Function #6 =====
+

@@ -1,0 +1,759 @@
+//! Symbolic execution of a function's byte code.
+//!
+//! The engine walks the instructions with a symbolic operand stack whose
+//! entries are expressions.  Statements are produced when a value is
+//! stored or dropped; control flow is rebuilt by `control.rs`.
+
+use std::collections::HashSet;
+
+use super::ast::*;
+use super::names::{is_identifier_name, sanitize};
+use crate::bytecode::insn::{Code, Insn};
+use crate::bytecode::opcodes::Op;
+use crate::bytecode::value::{Function, Program, Value, ATOM_TAG_INT};
+use crate::bytecode::JsString;
+
+/// One entry of the symbolic stack.  Copies made by `dup`-like
+/// instructions share the `id`, which lets the engine recognise values that
+/// are used twice (conditions of `&&`, assignment results, ...).
+#[derive(Clone, Debug)]
+pub struct SVal {
+    pub e: Expr,
+    pub id: u32,
+}
+
+pub type Stack = Vec<SVal>;
+
+/// Key under which a destructuring element is read.
+#[derive(Clone, Debug)]
+pub enum PatSlot {
+    Key(PropKey),
+    Index(usize),
+}
+
+/// Internal stack markers.
+#[derive(Clone, Debug)]
+pub enum Mk {
+    CatchOffset,
+    RetAddr,
+    /// One of the three for-of iterator slots.
+    IterSlot,
+    ForInEnum,
+    Done,
+    /// Spread position counter of an array literal.
+    ArrIdx,
+    ClassCtor(usize),
+    ClassProto(usize),
+    HomeObject,
+    ActiveFunc,
+    SuperCtor,
+    /// First half of a reference (`make_*_ref`).
+    Ref(Box<Expr>),
+    RefProp,
+    /// Value produced by `for (... in/of ...)` (index into `loop_bind`).
+    IterValue(usize),
+    /// Destructuring source being taken apart.
+    PatSrc(usize),
+    PatArr(usize),
+    PatValue(usize, PatSlot),
+    PatRestObj(usize),
+    PatRestArr(usize),
+    /// `post_inc`/`post_dec`: old value and new value.
+    PostOld(u32, Box<Expr>, bool),
+    PostNew(u32, Box<Expr>, bool),
+    /// `inc`/`dec` result.
+    IncOf(Box<Expr>, bool),
+    /// Script completion value.
+    RetVal,
+    /// Result of `check_ctor_return`.
+    CtorRet,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct PatBuild {
+    pub is_array: bool,
+    pub source: Option<SVal>,
+    pub parent: Option<(usize, PatSlot, Option<Expr>)>,
+    pub props: Vec<(PropKey, PatElem)>,
+    pub elems: Vec<Option<PatElem>>,
+    pub rest: Option<Pattern>,
+    pub next_index: usize,
+    /// Declaration kinds needed by the targets (None: plain assignment).
+    pub decls: Vec<Option<DeclKind>>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ClassBuild {
+    pub name: Option<String>,
+    pub extends: Option<Expr>,
+    pub ctor: Option<usize>,
+    pub members: Vec<ClassMember>,
+    pub fields_init: Option<usize>,
+    pub static_init: Vec<usize>,
+    pub derived: bool,
+}
+
+/// Enclosing breakable statement.
+#[derive(Clone, Debug)]
+pub struct Brk {
+    pub break_pc: Option<u32>,
+    pub cont_pc: Option<u32>,
+    pub label: Option<String>,
+    pub used_label: bool,
+    pub is_loop: bool,
+}
+
+/// Where a variable lives.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Var {
+    /// Index into `vardefs` (arguments first).
+    Local(usize),
+    Closure(usize),
+    Global(u32),
+}
+
+/// Naming environment of a function, inherited by nested functions.
+#[derive(Clone, Debug, Default)]
+pub struct Env {
+    pub vardef_names: Vec<String>,
+    pub closure_names: Vec<String>,
+    pub func_name: Option<String>,
+    pub is_module: bool,
+    pub arg_count: usize,
+}
+
+/// Role of the function being decompiled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    Script,
+    Module,
+    Nested,
+    Method,
+    ClassCtor { derived: bool },
+    FieldsInit,
+}
+
+pub struct Eng<'a> {
+    pub prog: &'a Program,
+    pub f: &'a Function,
+    pub code: Code,
+    pub depth: Vec<i32>,
+    pub jump_srcs: Vec<Vec<usize>>,
+    pub env: Env,
+    pub parent: Option<&'a Env>,
+    pub role: Role,
+    pub internals: Vec<Mk>,
+    next_id: u32,
+    pub consumed: HashSet<u32>,
+    pub ctxs: Vec<Brk>,
+    pub active_loops: Vec<usize>,
+    pub pure_depth: u32,
+    pub declared: Vec<bool>,
+    pub classes: Vec<ClassBuild>,
+    pub pats: Vec<PatBuild>,
+    pub loop_bind: Vec<Option<ForBinding>>,
+    pub label_count: u32,
+    pub tmp_count: u32,
+    /// Global declarations of a script: (name, kind) in order.
+    pub globals: Vec<(String, Option<DeclKind>)>,
+    pub declared_globals: HashSet<String>,
+    /// Constant pool functions already decompiled (memo for methods).
+    pub warnings: Vec<String>,
+    pub uses_tmp: Vec<String>,
+    /// Natural exits of the regions being decompiled: (end index, pc).
+    pub exits: Vec<(usize, u32)>,
+    /// Decompiled helper functions (constructors, field initialisers).
+    pub funcs: Vec<FuncDef>,
+    pub closure_cache: std::collections::HashMap<usize, Expr>,
+    /// Function nesting depth.
+    pub nest: usize,
+    /// Region nesting depth and work budget (protection against
+    /// adversarial input).
+    pub rdepth: usize,
+    pub steps: u64,
+    /// Method closures bound to a class: value id -> (class, is static).
+    pub home_of: std::collections::HashMap<u32, (usize, bool)>,
+}
+
+pub fn sval_ids_contains(st: &Stack, id: u32) -> bool {
+    st.iter().any(|v| v.id == id)
+}
+
+impl<'a> Eng<'a> {
+    pub fn new(prog: &'a Program, f: &'a Function, parent: Option<&'a Env>, role: Role) -> Self {
+        let mut code = Code::decode(&f.bytecode, f.dialect, prog.big_endian);
+        rewrite_delete_optional(&mut code);
+        let n = code.insns.len();
+        let mut jump_srcs = vec![Vec::new(); n + 1];
+        for (i, ins) in code.insns.iter().enumerate() {
+            if let Some(t) = ins.target {
+                let ti = code.index_of(t);
+                if ti <= n {
+                    jump_srcs[ti].push(i);
+                }
+            }
+        }
+        let mut e = Eng {
+            prog,
+            f,
+            code,
+            depth: Vec::new(),
+            jump_srcs,
+            env: Env::default(),
+            parent,
+            role,
+            internals: Vec::new(),
+            next_id: 1,
+            consumed: HashSet::new(),
+            ctxs: Vec::new(),
+            active_loops: Vec::new(),
+            pure_depth: 0,
+            declared: vec![false; f.vardefs.len()],
+            classes: Vec::new(),
+            pats: Vec::new(),
+            loop_bind: Vec::new(),
+            label_count: 0,
+            tmp_count: 0,
+            globals: Vec::new(),
+            declared_globals: HashSet::new(),
+            warnings: Vec::new(),
+            uses_tmp: Vec::new(),
+            exits: Vec::new(),
+            funcs: Vec::new(),
+            closure_cache: std::collections::HashMap::new(),
+            nest: 0,
+            rdepth: 0,
+            steps: 0,
+            home_of: std::collections::HashMap::new(),
+        };
+        e.depth = e.compute_depth();
+        e.env = e.build_env();
+        e
+    }
+
+    // ------------------------------------------------------------ names --
+
+    fn build_env(&self) -> Env {
+        let atoms = &self.prog.atoms;
+        let f = self.f;
+        let mut names: Vec<String> = Vec::with_capacity(f.vardefs.len());
+        for (i, vd) in f.vardefs.iter().enumerate() {
+            let raw = if vd.name == 0 { String::new() } else { atoms.text(vd.name) };
+            let n = match raw.as_str() {
+                "" => {
+                    if i < f.arg_count as usize {
+                        format!("_arg{i}")
+                    } else {
+                        format!("_v{i}")
+                    }
+                }
+                "this"
+                | "new.target"
+                | "this.active_func"
+                | "<home_object>"
+                | "<ret>"
+                | "arguments"
+                | "<class_fields_init>"
+                | "<brand>" => raw.clone(),
+                s if s.starts_with('#') => raw.clone(),
+                s => sanitize(s),
+            };
+            names.push(n);
+        }
+        // Names a local must not take: globals referenced here or in nested
+        // functions (blocks are flattened, so a block-scoped local would
+        // capture them) and the closure variables of this function.
+        let mut taken: HashSet<String> = HashSet::new();
+        referenced_globals(self.prog, f, &mut taken, 0);
+        for cv in &f.closure_vars {
+            let i = cv.var_idx as usize;
+            let n = self.parent.and_then(|p| {
+                if cv.is_local {
+                    p.vardef_names.get(if cv.is_arg { i } else { p.arg_count + i }).cloned()
+                } else {
+                    p.closure_names.get(i).cloned()
+                }
+            });
+            taken.insert(n.unwrap_or_else(|| sanitize(&atoms.text(cv.name))));
+        }
+        // the inner binding of a class name must keep the class's name
+        for ins in &self.code.insns {
+            if matches!(ins.op, Op::DefineClass | Op::DefineClassComputed) {
+                taken.remove(&sanitize(&atoms.text(ins.atom)));
+            }
+        }
+        // Give distinct locals distinct names, except body copies of
+        // parameter-scope bindings which alias them.
+        let simple_params = f.flags.has_simple_parameter_list;
+        let arg_count = f.arg_count as usize;
+        let mut seen: Vec<(String, usize)> = Vec::new();
+        for i in 0..names.len() {
+            let n = names[i].clone();
+            if n.starts_with('<')
+                || n == "this"
+                || n == "new.target"
+                || n == "arguments"
+                || n.starts_with('#')
+                || n.contains('.')
+            {
+                continue;
+            }
+            let clash = taken.contains(&n) && i >= f.arg_count as usize && f.vardefs[i].scope_level > 0;
+            if clash {
+                let mut k = 1;
+                let mut cand = format!("{n}${k}");
+                while names.contains(&cand) || taken.contains(&cand) {
+                    k += 1;
+                    cand = format!("{n}${k}");
+                }
+                names[i] = cand.clone();
+                seen.push((cand, i));
+                continue;
+            }
+            if let Some(&(_, j)) = seen.iter().find(|(m, _)| *m == n) {
+                let alias = !simple_params
+                    && i >= arg_count
+                    && f.vardefs[i].scope_level == 0
+                    && !f.vardefs[i].is_lexical
+                    && (j < arg_count || f.vardefs[j].scope_level > 0);
+                if alias {
+                    continue;
+                }
+                let mut k = 1;
+                let mut cand = format!("{n}${k}");
+                while names.contains(&cand) {
+                    k += 1;
+                    cand = format!("{n}${k}");
+                }
+                names[i] = cand;
+            } else {
+                seen.push((n, i));
+            }
+        }
+        let parent = self.parent;
+        let closure_names = f
+            .closure_vars
+            .iter()
+            .map(|cv| {
+                let from_parent = parent.and_then(|p| {
+                    let i = cv.var_idx as usize;
+                    if cv.is_local {
+                        p.vardef_names.get(if cv.is_arg { i } else { p.arg_count + i }).cloned()
+                    } else {
+                        p.closure_names.get(i).cloned()
+                    }
+                });
+                match from_parent {
+                    Some(n) if !n.is_empty() => n,
+                    _ => {
+                        let raw = atoms.text(cv.name);
+                        match raw.as_str() {
+                            "this"
+                            | "new.target"
+                            | "this.active_func"
+                            | "<home_object>"
+                            | "arguments"
+                            | "<class_fields_init>"
+                            | "<brand>" => raw,
+                            s if s.starts_with('#') => raw,
+                            s => sanitize(s),
+                        }
+                    }
+                }
+            })
+            .collect();
+        let func_name = if f.name == 0 { None } else { Some(sanitize(&atoms.text(f.name))) };
+        Env { vardef_names: names, closure_names, func_name, is_module: self.role == Role::Module, arg_count }
+    }
+
+    pub fn arg_count(&self) -> usize {
+        self.f.arg_count as usize
+    }
+
+    pub fn var_name(&self, v: &Var) -> String {
+        match v {
+            Var::Local(i) => self.env.vardef_names.get(*i).cloned().unwrap_or_else(|| format!("_loc{i}")),
+            Var::Closure(i) => self.env.closure_names.get(*i).cloned().unwrap_or_else(|| format!("_ref{i}")),
+            Var::Global(a) => self.global_name(*a),
+        }
+    }
+
+    pub fn global_name(&self, atom: u32) -> String {
+        sanitize(&self.prog.atoms.text(atom))
+    }
+
+    pub fn atom_js(&self, atom: u32) -> JsString {
+        self.prog.atoms.js(atom)
+    }
+
+    /// Expression that reads a variable.
+    pub fn read_var(&mut self, v: &Var) -> Expr {
+        let n = self.var_name(v);
+        match n.as_str() {
+            "this" => Expr::This,
+            "new.target" => Expr::NewTarget,
+            "this.active_func" => self.mk(Mk::ActiveFunc),
+            "<home_object>" => self.mk(Mk::HomeObject),
+            "<ret>" => self.mk(Mk::RetVal),
+            "undefined" if matches!(v, Var::Global(_)) => Expr::Undefined,
+            _ => Expr::Id(n),
+        }
+    }
+
+    // ------------------------------------------------------- internals --
+
+    pub fn mk(&mut self, m: Mk) -> Expr {
+        self.internals.push(m);
+        Expr::Internal((self.internals.len() - 1) as u32)
+    }
+
+    pub fn mk_of(&self, e: &Expr) -> Option<&Mk> {
+        match e {
+            Expr::Internal(k) => self.internals.get(*k as usize),
+            _ => None,
+        }
+    }
+
+    pub fn new_id(&mut self) -> u32 {
+        self.next_id += 1;
+        self.next_id
+    }
+
+    pub fn sv(&mut self, e: Expr) -> SVal {
+        let id = self.new_id();
+        SVal { e, id }
+    }
+
+    pub fn push(&mut self, st: &mut Stack, e: Expr) {
+        let v = self.sv(e);
+        st.push(v);
+    }
+
+    pub fn pop(&mut self, st: &mut Stack) -> SVal {
+        match st.pop() {
+            Some(v) => v,
+            None => {
+                self.warn("stack underflow");
+                SVal { e: Expr::Raw("undefined /* stack underflow */".into()), id: 0 }
+            }
+        }
+    }
+
+    pub fn warn(&mut self, msg: &str) {
+        if self.warnings.len() < 50 {
+            self.warnings.push(msg.to_string());
+        }
+    }
+
+    /// Convert internal markers that stand for values into expressions.
+    pub fn val(&mut self, v: SVal) -> Expr {
+        self.materialize(v.e)
+    }
+
+    pub fn materialize(&mut self, e: Expr) -> Expr {
+        let Expr::Internal(k) = e else { return e };
+        match self.internals.get(k as usize).cloned() {
+            Some(Mk::PostOld(_, x, _)) => Expr::Unary(UnOp::Plus, x),
+            Some(Mk::PostNew(_, x, inc)) | Some(Mk::IncOf(x, inc)) => Expr::Bin(
+                if inc { BinOp::Add } else { BinOp::Sub },
+                Box::new(Expr::Unary(UnOp::Plus, x)),
+                Box::new(Expr::Num(1.0)),
+            ),
+            Some(Mk::ActiveFunc) => match &self.env.func_name {
+                Some(n) => Expr::Id(n.clone()),
+                None => Expr::Raw("/* active function */ undefined".into()),
+            },
+            Some(Mk::HomeObject) => Expr::Raw("/* home object */ undefined".into()),
+            Some(Mk::SuperCtor) => Expr::Super,
+            Some(Mk::ClassCtor(c)) => Expr::Class(Box::new(self.build_class(c))),
+            Some(Mk::IterValue(_)) => Expr::Raw("/* loop value */ undefined".into()),
+            Some(Mk::RetVal) => Expr::Undefined,
+            _ => Expr::Internal(k),
+        }
+    }
+
+    pub fn is_marker(&self, e: &Expr) -> bool {
+        matches!(e, Expr::Internal(_))
+    }
+
+    // --------------------------------------------------- stack depths --
+
+    fn compute_depth(&self) -> Vec<i32> {
+        let n = self.code.insns.len();
+        let mut depth = vec![-1i32; n + 1];
+        if n == 0 {
+            return depth;
+        }
+        let mut work = vec![(0usize, 0i32)];
+        while let Some((i, d)) = work.pop() {
+            if i > n || depth[i] != -1 {
+                continue;
+            }
+            depth[i] = d;
+            if i == n {
+                continue;
+            }
+            let ins = &self.code.insns[i];
+            let (pop, push) = stack_effect(ins);
+            let after = (d - pop).max(0) + push;
+            if let Some(t) = ins.target {
+                let ti = self.code.index_of(t);
+                let td = match ins.op {
+                    Op::Catch => d + 1,
+                    Op::Gosub => d + 1,
+                    Op::IfTrue | Op::IfFalse => d - 1,
+                    Op::Goto => d,
+                    Op::WithGetVar | Op::WithGetRef | Op::WithGetRefUndef | Op::WithMakeRef => after,
+                    _ => after,
+                };
+                work.push((ti, td.max(0)));
+            }
+            let falls = !matches!(
+                ins.op,
+                Op::Goto
+                    | Op::Return
+                    | Op::ReturnUndef
+                    | Op::ReturnAsync
+                    | Op::Throw
+                    | Op::ThrowError
+                    | Op::Ret
+                    | Op::TailCall
+                    | Op::TailCallMethod
+            );
+            if falls {
+                work.push((i + 1, after));
+            }
+        }
+        depth
+    }
+
+    pub fn insn(&self, i: usize) -> Option<&Insn> {
+        self.code.insns.get(i)
+    }
+
+    pub fn op_at(&self, i: usize) -> Option<Op> {
+        self.code.insns.get(i).map(|x| x.op)
+    }
+
+    pub fn pc(&self, i: usize) -> u32 {
+        self.code.pc_of(i)
+    }
+
+    pub fn idx(&self, pc: u32) -> usize {
+        self.code.index_of(pc)
+    }
+
+    /// Follow chains of unconditional jumps (and no-ops).
+    pub fn resolve(&self, pc: u32) -> u32 {
+        let mut pc = pc;
+        for _ in 0..32 {
+            let i = self.idx(pc);
+            match self.code.insns.get(i) {
+                Some(ins) if ins.pc == pc => match ins.op {
+                    Op::Goto => match ins.target {
+                        Some(t) if t != pc => pc = t,
+                        _ => return pc,
+                    },
+                    Op::Nop | Op::CloseLoc => pc = self.pc(i + 1),
+                    _ => return pc,
+                },
+                _ => return pc,
+            }
+        }
+        pc
+    }
+
+    pub fn same_target(&self, a: u32, b: u32) -> bool {
+        a == b || self.resolve(a) == self.resolve(b)
+    }
+
+    /// Number of jumps landing on instruction `i` from outside [lo, hi).
+    pub fn has_jump_into(&self, i: usize, lo: usize, hi: usize) -> bool {
+        self.jump_srcs.get(i).is_some_and(|v| v.iter().any(|&s| s < lo || s >= hi))
+    }
+
+    // ------------------------------------------------------- values --
+
+    pub fn cpool_expr(&mut self, k: usize) -> Expr {
+        let Some(v) = self.f.cpool.get(k) else {
+            return Expr::Raw(format!("/* cpool[{k}] */ undefined"));
+        };
+        self.value_expr(v)
+    }
+
+    pub fn value_expr(&mut self, v: &Value) -> Expr {
+        match v {
+            Value::Null => Expr::Null,
+            Value::Undefined => Expr::Undefined,
+            Value::Bool(b) => Expr::Bool(*b),
+            Value::Int32(i) => Expr::Num(*i as f64),
+            Value::Float64(d) => Expr::Num(*d),
+            Value::String(s) => Expr::Str(s.clone()),
+            Value::BigNum { kind: crate::bytecode::value::BigKind::Int, digits } => {
+                if let Some(d) = digits.strip_prefix('-') {
+                    Expr::Unary(UnOp::Neg, Box::new(Expr::BigInt(d.to_string())))
+                } else {
+                    Expr::BigInt(digits.clone())
+                }
+            }
+            Value::BigNum { digits, .. } => Expr::Raw(digits.clone()),
+            Value::Array(items) => Expr::Array(items.iter().map(|x| Some(self.value_expr(x))).collect()),
+            Value::Template { items, raw } => {
+                let raw_strs: Vec<JsString> = match &**raw {
+                    Value::Array(r) | Value::Template { items: r, .. } => r
+                        .iter()
+                        .map(|x| match x {
+                            Value::String(s) => s.clone(),
+                            _ => JsString::default(),
+                        })
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                let cooked: Vec<Expr> = items.iter().map(|x| self.value_expr(x)).collect();
+                // Represented as an array; the call site turns it into a
+                // tagged template.
+                Expr::Tagged(Box::new(Expr::Raw("/*template*/".into())), raw_strs, cooked)
+            }
+            Value::Object(props) => Expr::Object(
+                props
+                    .iter()
+                    .map(|(k, x)| Prop::KeyValue(PropKey::Name(self.atom_js(*k)), self.value_expr(x)))
+                    .collect(),
+            ),
+            Value::Function(_) => Expr::Raw("/* function */ undefined".into()),
+            other => {
+                Expr::Raw(format!("/* {} */ undefined", crate::disasm::format_value(&self.prog.atoms, other, 0, 2)))
+            }
+        }
+    }
+
+    pub fn atom_key(&self, atom: u32) -> PropKey {
+        if atom & ATOM_TAG_INT != 0 {
+            return PropKey::Name(JsString::from_str(&(atom & !ATOM_TAG_INT).to_string()));
+        }
+        PropKey::Name(self.atom_js(atom))
+    }
+
+    /// `obj.atom` / `obj["atom"]`.
+    pub fn member_atom(&self, obj: Expr, atom: u32) -> Expr {
+        if atom & ATOM_TAG_INT != 0 {
+            return Expr::Index {
+                obj: Box::new(obj),
+                index: Box::new(Expr::Num((atom & !ATOM_TAG_INT) as f64)),
+                optional: false,
+            };
+        }
+        member(obj, self.atom_js(atom))
+    }
+
+    // --------------------------------------------------- statements --
+
+    /// Emit an expression evaluated only for its side effects.
+    pub fn emit_effect(&mut self, e: Expr, out: &mut Vec<Stmt>) {
+        let e = self.materialize(e);
+        match &e {
+            Expr::Internal(_) => {}
+            _ if e.is_pure() => {}
+            Expr::Seq(items) => {
+                for x in items.clone() {
+                    self.emit_effect(x, out);
+                }
+            }
+            _ => out.push(Stmt::Expr(e)),
+        }
+    }
+
+    pub fn new_label(&mut self) -> String {
+        self.label_count += 1;
+        format!("L{}", self.label_count)
+    }
+
+    pub fn new_tmp(&mut self) -> String {
+        self.tmp_count += 1;
+        let n = format!("_t{}", self.tmp_count);
+        self.uses_tmp.push(n.clone());
+        n
+    }
+}
+
+/// `delete a?.b`: the short-circuit paths are `undefined; goto J` with
+/// `J: drop; push_true`, the normal path `delete; goto J+2`.  Make the
+/// short-circuit paths push `true` and jump past J so the usual
+/// optional-chain recognition applies.
+fn rewrite_delete_optional(code: &mut Code) {
+    let n = code.insns.len();
+    for k in 1..n {
+        if code.insns[k].op != Op::Goto || code.insns[k - 1].op != Op::Undefined {
+            continue;
+        }
+        let Some(t) = code.insns[k].target else { continue };
+        let ti = code.index_of(t);
+        if ti == 0 || ti + 2 > n || code.insns.get(ti).map(|x| x.pc) != Some(t) {
+            continue;
+        }
+        let after = code.pc_of(ti + 2);
+        if code.insns[ti].op == Op::Drop
+            && code.insns[ti + 1].op == Op::PushTrue
+            && code.insns[ti - 1].op == Op::Goto
+            && code.insns[ti - 1].target == Some(after)
+        {
+            code.insns[k - 1].op = Op::PushTrue;
+            code.insns[k].target = Some(after);
+        }
+    }
+}
+
+/// Names of the global variables referenced by `f` and every function
+/// nested in it.
+pub fn referenced_globals(prog: &Program, f: &Function, out: &mut HashSet<String>, depth: usize) {
+    if depth > 64 {
+        return;
+    }
+    let code = Code::decode(&f.bytecode, f.dialect, prog.big_endian);
+    for ins in &code.insns {
+        if matches!(
+            ins.op,
+            Op::GetVar
+                | Op::GetVarUndef
+                | Op::PutVar
+                | Op::PutVarInit
+                | Op::PutVarStrict
+                | Op::DeleteVar
+                | Op::MakeVarRef
+                | Op::CheckVar
+        ) {
+            out.insert(sanitize(&prog.atoms.text(ins.atom)));
+        }
+    }
+    for v in &f.cpool {
+        if let Value::Function(child) = v {
+            referenced_globals(prog, child, out, depth + 1);
+        }
+    }
+}
+
+pub fn member(obj: Expr, name: JsString) -> Expr {
+    if name.is_well_formed() && is_identifier_name(&name.to_string_lossy()) {
+        Expr::Member { obj: Box::new(obj), name, optional: false }
+    } else {
+        Expr::Index { obj: Box::new(obj), index: Box::new(Expr::Str(name)), optional: false }
+    }
+}
+
+/// Stack effect (pop, push) of an instruction.
+pub fn stack_effect(ins: &Insn) -> (i32, i32) {
+    let info = ins.op.info();
+    let mut pop = info.n_pop as i32;
+    let push = info.n_push as i32;
+    use crate::bytecode::opcodes::Fmt;
+    match info.fmt {
+        Fmt::npop | Fmt::npopx => pop += ins.arg,
+        Fmt::npop_u16 => pop += ins.arg,
+        _ => {}
+    }
+    if ins.op == Op::Call {
+        // normalised call0..3 carry the argument count in `arg`
+        pop = 1 + ins.arg;
+    }
+    (pop, push)
+}

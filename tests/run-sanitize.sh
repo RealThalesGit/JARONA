@@ -23,10 +23,12 @@ set -u
 
 cd "$(dirname "$0")/.."
 FIX=tests/fixtures
-BIN=./jarona-decompile
+# The Rust build puts the binary in target/release; JARONA_BIN overrides.
+BIN=${JARONA_BIN:-target/release/jarona-decompile}
+[ -x "$BIN" ] || BIN=./jarona-decompile
 
 if [ ! -x "$BIN" ]; then
-    echo "FATAL: $BIN not built. Run 'make' first." >&2
+    echo "FATAL: $BIN not built. Run 'cargo build --release' first." >&2
     exit 1
 fi
 

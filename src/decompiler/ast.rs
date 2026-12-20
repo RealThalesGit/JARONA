@@ -1,0 +1,472 @@
+//! JavaScript syntax tree produced by the decompiler.
+
+use crate::bytecode::JsString;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnOp {
+    Not,
+    BitNot,
+    Neg,
+    Plus,
+    Typeof,
+    Void,
+    Delete,
+}
+
+impl UnOp {
+    pub fn text(self) -> &'static str {
+        match self {
+            UnOp::Not => "!",
+            UnOp::BitNot => "~",
+            UnOp::Neg => "-",
+            UnOp::Plus => "+",
+            UnOp::Typeof => "typeof ",
+            UnOp::Void => "void ",
+            UnOp::Delete => "delete ",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BinOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
+    Pow,
+    Shl,
+    Sar,
+    Shr,
+    Lt,
+    Lte,
+    Gt,
+    Gte,
+    Instanceof,
+    In,
+    Eq,
+    Neq,
+    StrictEq,
+    StrictNeq,
+    BitAnd,
+    BitXor,
+    BitOr,
+}
+
+impl BinOp {
+    pub fn text(self) -> &'static str {
+        use BinOp::*;
+        match self {
+            Add => "+",
+            Sub => "-",
+            Mul => "*",
+            Div => "/",
+            Mod => "%",
+            Pow => "**",
+            Shl => "<<",
+            Sar => ">>",
+            Shr => ">>>",
+            Lt => "<",
+            Lte => "<=",
+            Gt => ">",
+            Gte => ">=",
+            Instanceof => "instanceof",
+            In => "in",
+            Eq => "==",
+            Neq => "!=",
+            StrictEq => "===",
+            StrictNeq => "!==",
+            BitAnd => "&",
+            BitXor => "^",
+            BitOr => "|",
+        }
+    }
+
+    pub fn prec(self) -> u8 {
+        use BinOp::*;
+        match self {
+            BitOr => 7,
+            BitXor => 8,
+            BitAnd => 9,
+            Eq | Neq | StrictEq | StrictNeq => 10,
+            Lt | Lte | Gt | Gte | Instanceof | In => 11,
+            Shl | Sar | Shr => 12,
+            Add | Sub => 13,
+            Mul | Div | Mod => 14,
+            Pow => 15,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LogOp {
+    And,
+    Or,
+    Nullish,
+}
+
+impl LogOp {
+    pub fn text(self) -> &'static str {
+        match self {
+            LogOp::And => "&&",
+            LogOp::Or => "||",
+            LogOp::Nullish => "??",
+        }
+    }
+    pub fn prec(self) -> u8 {
+        match self {
+            LogOp::Nullish => 4,
+            LogOp::Or => 5,
+            LogOp::And => 6,
+        }
+    }
+}
+
+/// Property key of an object literal, class member or destructuring
+/// pattern.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PropKey {
+    /// Named key (printed bare when it is an identifier name).
+    Name(JsString),
+    Computed(Box<Expr>),
+    Private(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MethodKind {
+    Method,
+    Get,
+    Set,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Prop {
+    KeyValue(PropKey, Expr),
+    /// `{ x }`
+    Shorthand(String),
+    Method(PropKey, MethodKind, Box<FuncDef>),
+    Spread(Expr),
+    /// `__proto__: value`
+    Proto(Expr),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FuncStyle {
+    Normal,
+    Arrow,
+    Method,
+    Getter,
+    Setter,
+    ClassConstructor,
+}
+
+/// A function: parameters plus body.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FuncDef {
+    pub name: Option<String>,
+    pub params: Vec<Param>,
+    pub body: Vec<Stmt>,
+    pub is_async: bool,
+    pub is_generator: bool,
+    pub style: FuncStyle,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Param {
+    pub pat: Pattern,
+    pub default: Option<Expr>,
+    pub rest: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClassMember {
+    pub is_static: bool,
+    pub key: PropKey,
+    pub kind: ClassMemberKind,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ClassMemberKind {
+    Method(MethodKind, Box<FuncDef>),
+    Field(Option<Expr>),
+    /// `static { ... }`
+    StaticBlock(Vec<Stmt>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClassDef {
+    pub name: Option<String>,
+    pub extends: Option<Box<Expr>>,
+    pub constructor: Option<Box<FuncDef>>,
+    pub members: Vec<ClassMember>,
+}
+
+/// Destructuring pattern / assignment target.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Pattern {
+    /// An identifier or member expression.
+    Target(Box<Expr>),
+    Array(Vec<Option<PatElem>>, Option<Box<Pattern>>),
+    Object(Vec<(PropKey, PatElem)>, Option<Box<Pattern>>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PatElem {
+    pub pat: Pattern,
+    pub default: Option<Expr>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Expr {
+    Undefined,
+    Null,
+    Bool(bool),
+    Num(f64),
+    BigInt(String),
+    Str(JsString),
+    This,
+    Super,
+    NewTarget,
+    ImportMeta,
+    Id(String),
+    Template(Vec<JsString>, Vec<Expr>),
+    Tagged(Box<Expr>, Vec<JsString>, Vec<Expr>),
+    Regex(JsString, String),
+    Array(Vec<Option<Expr>>),
+    Object(Vec<Prop>),
+    Spread(Box<Expr>),
+    Func(Box<FuncDef>),
+    Class(Box<ClassDef>),
+    Unary(UnOp, Box<Expr>),
+    Update {
+        inc: bool,
+        prefix: bool,
+        arg: Box<Expr>,
+    },
+    Bin(BinOp, Box<Expr>, Box<Expr>),
+    Logical(LogOp, Box<Expr>, Box<Expr>),
+    /// Assignment; the operator is "" for plain `=`, else the binary or
+    /// logical operator text (`+`, `??`, ...).
+    Assign(&'static str, Box<Pattern>, Box<Expr>),
+    Cond(Box<Expr>, Box<Expr>, Box<Expr>),
+    Call {
+        callee: Box<Expr>,
+        args: Vec<Expr>,
+        optional: bool,
+    },
+    New(Box<Expr>, Vec<Expr>),
+    SuperCall(Vec<Expr>),
+    /// `obj.name` (`optional`: `obj?.name`).
+    Member {
+        obj: Box<Expr>,
+        name: JsString,
+        optional: bool,
+    },
+    /// `obj[index]`
+    Index {
+        obj: Box<Expr>,
+        index: Box<Expr>,
+        optional: bool,
+    },
+    /// `obj.#name`
+    Private {
+        obj: Box<Expr>,
+        name: String,
+        optional: bool,
+    },
+    /// `#name in obj`
+    PrivateIn(String, Box<Expr>),
+    Seq(Vec<Expr>),
+    Yield(Option<Box<Expr>>, bool),
+    Await(Box<Expr>),
+    DynImport(Box<Expr>),
+    /// A complete optional chain (parenthesised when used as a base).
+    OptChain(Box<Expr>),
+    /// Text that could not be decompiled.
+    Raw(String),
+    /// Decompiler-internal value (stack marker); never printed in valid
+    /// output.
+    Internal(u32),
+}
+
+impl Expr {
+    pub fn id(s: impl Into<String>) -> Expr {
+        Expr::Id(s.into())
+    }
+    pub fn str(s: &str) -> Expr {
+        Expr::Str(JsString::from_str(s))
+    }
+
+    /// True when evaluating the expression cannot have side effects.
+    pub fn is_pure(&self) -> bool {
+        match self {
+            Expr::Undefined
+            | Expr::Null
+            | Expr::Bool(_)
+            | Expr::Num(_)
+            | Expr::BigInt(_)
+            | Expr::Str(_)
+            | Expr::This
+            | Expr::NewTarget
+            | Expr::ImportMeta
+            | Expr::Id(_)
+            | Expr::Regex(..)
+            | Expr::Func(_) => true,
+            Expr::Unary(op, a) => !matches!(op, UnOp::Delete) && a.is_pure(),
+            Expr::Bin(BinOp::StrictEq | BinOp::StrictNeq, a, b) => a.is_pure() && b.is_pure(),
+            Expr::Template(_, es) => es.iter().all(|e| e.is_pure()),
+            Expr::Array(items) => items.iter().all(|e| e.as_ref().map_or(true, |e| e.is_pure())),
+            _ => false,
+        }
+    }
+
+    pub fn is_literal(&self) -> bool {
+        matches!(self, Expr::Undefined | Expr::Null | Expr::Bool(_) | Expr::Num(_) | Expr::BigInt(_) | Expr::Str(_))
+    }
+
+    /// Evaluate the expression's truthiness if it is a constant.
+    pub fn const_truthy(&self) -> Option<bool> {
+        match self {
+            Expr::Undefined | Expr::Null => Some(false),
+            Expr::Bool(b) => Some(*b),
+            Expr::Num(n) => Some(*n != 0.0 && !n.is_nan()),
+            Expr::Str(s) => Some(!s.is_empty()),
+            Expr::BigInt(d) => Some(d != "0"),
+            _ => None,
+        }
+    }
+}
+
+/// Logical negation with the usual simplifications.  Relational operators
+/// are not inverted (NaN makes `!(a < b)` differ from `a >= b`).
+pub fn negate(e: Expr) -> Expr {
+    match e {
+        Expr::Unary(UnOp::Not, inner) if is_boolean(&inner) => *inner,
+        Expr::Bin(BinOp::StrictEq, a, b) => Expr::Bin(BinOp::StrictNeq, a, b),
+        Expr::Bin(BinOp::StrictNeq, a, b) => Expr::Bin(BinOp::StrictEq, a, b),
+        Expr::Bin(BinOp::Eq, a, b) => Expr::Bin(BinOp::Neq, a, b),
+        Expr::Bin(BinOp::Neq, a, b) => Expr::Bin(BinOp::Eq, a, b),
+        Expr::Bool(b) => Expr::Bool(!b),
+        Expr::Logical(LogOp::And, a, b) if is_boolean(&a) && is_boolean(&b) => {
+            Expr::Logical(LogOp::Or, Box::new(negate(*a)), Box::new(negate(*b)))
+        }
+        Expr::Logical(LogOp::Or, a, b) if is_boolean(&a) && is_boolean(&b) => {
+            Expr::Logical(LogOp::And, Box::new(negate(*a)), Box::new(negate(*b)))
+        }
+        e => Expr::Unary(UnOp::Not, Box::new(e)),
+    }
+}
+
+/// True for expressions whose value is always a boolean.
+pub fn is_boolean(e: &Expr) -> bool {
+    match e {
+        Expr::Bool(_) => true,
+        Expr::Unary(UnOp::Not, _) | Expr::Unary(UnOp::Delete, _) => true,
+        Expr::Bin(op, _, _) => matches!(
+            op,
+            BinOp::Lt
+                | BinOp::Lte
+                | BinOp::Gt
+                | BinOp::Gte
+                | BinOp::Eq
+                | BinOp::Neq
+                | BinOp::StrictEq
+                | BinOp::StrictNeq
+                | BinOp::Instanceof
+                | BinOp::In
+        ),
+        Expr::PrivateIn(..) => true,
+        Expr::Logical(LogOp::And | LogOp::Or, a, b) => is_boolean(a) && is_boolean(b),
+        _ => false,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeclKind {
+    Var,
+    Let,
+    Const,
+}
+
+impl DeclKind {
+    pub fn text(self) -> &'static str {
+        match self {
+            DeclKind::Var => "var",
+            DeclKind::Let => "let",
+            DeclKind::Const => "const",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SwitchCase {
+    pub test: Option<Expr>,
+    pub body: Vec<Stmt>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ForInit {
+    Decl(DeclKind, Vec<(Pattern, Option<Expr>)>),
+    Expr(Expr),
+}
+
+/// Left side of `for (... in/of ...)`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ForBinding {
+    pub decl: Option<DeclKind>,
+    pub pat: Pattern,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImportSpec {
+    /// Imported name (`None` = namespace import, "default" = default).
+    pub imported: Option<String>,
+    pub local: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Stmt {
+    Expr(Expr),
+    Decl(DeclKind, Vec<(Pattern, Option<Expr>)>),
+    Return(Option<Expr>),
+    Throw(Expr),
+    If(Expr, Vec<Stmt>, Option<Vec<Stmt>>),
+    While(Expr, Vec<Stmt>),
+    DoWhile(Vec<Stmt>, Expr),
+    For(Option<ForInit>, Option<Expr>, Option<Expr>, Vec<Stmt>),
+    ForIn(ForBinding, Expr, Vec<Stmt>),
+    ForOf(ForBinding, Expr, Vec<Stmt>, bool),
+    Break(Option<String>),
+    Continue(Option<String>),
+    Labeled(String, Box<Stmt>),
+    Block(Vec<Stmt>),
+    Switch(Expr, Vec<SwitchCase>),
+    Try(Vec<Stmt>, Option<(Option<Pattern>, Vec<Stmt>)>, Option<Vec<Stmt>>),
+    Func(Box<FuncDef>),
+    Class(Box<ClassDef>),
+    Import(String, Vec<ImportSpec>),
+    /// `export <stmt>`
+    Export(Box<Stmt>),
+    /// `export { a as b, ... } [from "m"]`
+    ExportNames(Vec<(String, String)>, Option<String>),
+    /// `export * [as ns] from "m"`
+    ExportAll(Option<String>, String),
+    ExportDefault(Expr),
+    Comment(String),
+}
+
+impl Stmt {
+    /// True when control never falls off the end of the statement.
+    pub fn terminates(&self) -> bool {
+        match self {
+            Stmt::Return(_) | Stmt::Throw(_) | Stmt::Break(_) | Stmt::Continue(_) => true,
+            Stmt::If(_, a, Some(b)) => block_terminates(a) && block_terminates(b),
+            Stmt::Block(b) => block_terminates(b),
+            _ => false,
+        }
+    }
+}
+
+pub fn block_terminates(b: &[Stmt]) -> bool {
+    b.last().is_some_and(|s| s.terminates())
+}
