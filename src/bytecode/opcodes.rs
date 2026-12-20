@@ -82,6 +82,13 @@ pub fn label_target(info: &OpInfo, bc: &[u8], pc: usize, be: bool) -> Option<i64
 
 /// Walk a byte code body with one opcode table and rate how plausible the
 /// decoding is (higher is better).
+/// The opcode byte of instruction `name` in `dialect` (`nop` if absent).
+pub fn opcode_of(dialect: Dialect, name: &str) -> u8 {
+    (0..=255u8)
+        .find(|&op| dialect.info(op).size != 0 && dialect.info(op).name == name && !dialect.is_temp(op))
+        .unwrap_or(0)
+}
+
 pub fn score_walk(dialect: Dialect, bc: &[u8], be: bool) -> i32 {
     let len = bc.len();
     if len == 0 {

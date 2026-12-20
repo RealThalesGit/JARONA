@@ -1,5 +1,6 @@
 //! QuickJS byte code: binary reader, opcode tables and value parser.
 
+pub mod heap;
 pub mod insn;
 pub mod jsstring;
 pub mod numfmt;

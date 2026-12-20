@@ -35,3 +35,4 @@ tests/modules/*.err
 
 # Rust
 /target/
+__pycache__/

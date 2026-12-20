@@ -1,0 +1,95 @@
+#!/bin/sh
+#
+# run-heap.sh - recovery of scripts from a live runtime (--heap).
+#
+# Each fixture is loaded by qjs, which then sleeps; tools/proc-dump.py
+# dumps the process and `jarona-decompile --heap` rebuilds the functions
+# still alive.  Every recovered function must have exactly the byte code of
+# the matching function in the fixture's .bin (tests/heap_compare.py), and
+# the decompiled output must be fully structured.
+#
+# Fixtures whose code is all top level leave no function alive: skipped.
+# With a 32-bit qjs (`make CONFIG_M32=y qjs32` in the QuickJS tree, found as
+# QJS_DIR/qjs32) the 32-bit layout is tested too.
+#
+# Requirements: QJS_DIR (a QuickJS 2024-01-13 build), python3, Linux.
+#
+set -u
+
+cd "$(dirname "$0")/.."
+FIX=tests/fixtures
+BIN=${JARONA_BIN:-target/release/jarona-decompile}
+if [ ! -x "$BIN" ]; then
+    echo "FATAL: $BIN not built. Run 'cargo build --release' first." >&2
+    exit 1
+fi
+if [ -z "${QJS_DIR:-}" ] || [ ! -x "$QJS_DIR/qjs" ]; then
+    echo "FATAL: set QJS_DIR to a QuickJS build directory" >&2
+    exit 1
+fi
+if ! command -v python3 >/dev/null 2>&1; then
+    echo "FATAL: python3 is required" >&2
+    exit 1
+fi
+
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+PASS=0
+FAIL=0
+SKIP=0
+
+engines="$QJS_DIR/qjs"
+[ -x "$QJS_DIR/qjs32" ] && engines="$engines $QJS_DIR/qjs32"
+
+for engine in $engines; do
+    echo "engine: $engine"
+    for js in "$FIX"/*.js; do
+        name=$(basename "$js" .js)
+        bin="$FIX/$name.bin"
+        [ -f "$bin" ] || continue
+        wrap="$TMP/$name.mjs"
+        if grep -qE '^(export|import) ' "$js"; then
+            load="import \"$PWD/$js\";"
+        else
+            load="std.loadScript(\"$PWD/$js\");"
+        fi
+        printf 'import * as std from "std";\nimport * as os from "os";\n%s\nos.sleep(30000);\n' "$load" > "$wrap"
+        dump="$TMP/$name.dump"
+        if ! python3 -I tools/proc-dump.py "$dump" --delay "${HEAP_DELAY:-1}" -- "$engine" "$wrap" \
+            >/dev/null 2>&1; then
+            echo "  FAIL: $name (dump)"
+            FAIL=$((FAIL + 1))
+            continue
+        fi
+        if ! "$BIN" --heap "$dump" -o "$TMP/$name.heap.dis" 2>"$TMP/$name.err"; then
+            echo "  skip: $name (no function left alive)"
+            SKIP=$((SKIP + 1))
+            continue
+        fi
+        if ! grep -q "fixtures/$name.js" "$TMP/$name.err"; then
+            echo "  skip: $name (no function left alive)"
+            SKIP=$((SKIP + 1))
+            continue
+        fi
+        "$BIN" "$bin" -o "$TMP/$name.dis"
+        res=$(python3 -I tests/heap_compare.py "$TMP/$name.heap.dis" "$TMP/$name.dis" "fixtures/$name.js" 2>"$TMP/$name.cmp")
+        ok=$?
+        "$BIN" --heap -d "$dump" -o "$TMP/$name.heap.js" 2>/dev/null
+        if [ $ok -eq 0 ] && ! grep -q "unstructured" "$TMP/$name.heap.js"; then
+            set -- $res
+            echo "  PASS: $name ($2/$1 functions)"
+            PASS=$((PASS + 1))
+        else
+            echo "  FAIL: $name ($res)"
+            sed 's/^/      /' "$TMP/$name.cmp" | head -8
+            FAIL=$((FAIL + 1))
+        fi
+        rm -f "$dump" "$dump.map"
+    done
+done
+
+echo
+echo "============================================"
+echo "Heap: $PASS passed, $FAIL failed, $SKIP skipped"
+echo "============================================"
+[ "$FAIL" -eq 0 ]

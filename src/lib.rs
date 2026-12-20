@@ -3,3 +3,4 @@
 pub mod bytecode;
 pub mod decompiler;
 pub mod disasm;
+pub mod runtime;

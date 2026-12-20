@@ -40,20 +40,25 @@ impl Flavor {
     }
 
     /// Atom flavour and opcode numberings of the same QuickJS release.
-    fn candidates(self) -> [Dialect; 2] {
+    pub(crate) fn candidates(self) -> [Dialect; 2] {
         match self {
             Flavor::Vanilla | Flavor::Frida => [Dialect::Vanilla, Dialect::Frida],
             Flavor::OldVanilla | Flavor::OldFrida => [Dialect::OldVanilla, Dialect::OldFrida],
         }
     }
 
-    fn table(self) -> &'static [&'static str] {
+    pub(crate) fn table(self) -> &'static [&'static str] {
         match self {
             Flavor::Vanilla => &ATOMS_VANILLA,
             Flavor::Frida => &ATOMS_FRIDA,
             Flavor::OldVanilla => &ATOMS_OLD_VANILLA,
             Flavor::OldFrida => &ATOMS_OLD_FRIDA,
         }
+    }
+
+    /// A QuickJS 2023-12-09 (or earlier) atom set.
+    pub fn is_old(self) -> bool {
+        matches!(self, Flavor::OldVanilla | Flavor::OldFrida)
     }
 
     /// `JS_ATOM_END` of the runtime: the first user atom index.
@@ -290,6 +295,8 @@ pub struct Program {
     pub big_endian: bool,
     pub obj_refs: usize,
     pub version: u8,
+    /// Bytes of the input taken by the blobs that were read.
+    pub size: usize,
 }
 
 impl Program {
@@ -849,7 +856,7 @@ fn set_frida(f: &mut Function) {
 }
 
 fn parse_with(buf: &[u8], flavor: Flavor, dialect: Option<Dialect>, strict: bool) -> PResult<Program> {
-    parse_with_first(buf, flavor, flavor.first_atom(), dialect, strict)
+    parse_with_first(buf, flavor, flavor.first_atom(), dialect, strict, false)
 }
 
 fn parse_with_first(
@@ -858,6 +865,7 @@ fn parse_with_first(
     first_atom: u32,
     dialect: Option<Dialect>,
     strict: bool,
+    scan: bool,
 ) -> PResult<Program> {
     let mut p = Parser {
         r: Reader::new(buf),
@@ -874,6 +882,7 @@ fn parse_with_first(
     let mut values = Vec::new();
     let mut version = 0;
     let mut first_err: Option<ParseError> = None;
+    let mut size = 0;
     while let Some(b) = p.r.peek_u8() {
         // Anything that does not start with a version byte is trailing data.
         if !is_version_byte(b) {
@@ -894,10 +903,15 @@ fn parse_with_first(
         // highest user atom index must be count - 1.  A mismatch means the
         // built-in atom table guess is wrong.
         if strict && p.blob_atom_count > 0 && (p.bc_atom_oob || p.max_user_ref != Some(p.blob_atom_count - 1)) {
+            if scan && !values.is_empty() {
+                // data after the blob that happens to parse (memory dumps)
+                break;
+            }
             return p.err("atom table does not match the built-in atom flavour");
         }
         version = ver;
         values.push(v);
+        size = p.r.pos();
     }
     if values.is_empty() {
         return Err(first_err.unwrap_or(ParseError { msg: "no byte code found".into(), offset: 0 }));
@@ -912,7 +926,7 @@ fn parse_with_first(
             set_frida(f);
         }
     }
-    Ok(Program { atoms: p.atoms, values, big_endian: p.r.big_endian, obj_refs: p.obj_refs, version })
+    Ok(Program { atoms: p.atoms, values, big_endian: p.r.big_endian, obj_refs: p.obj_refs, version, size })
 }
 
 /// Parse every blob of a byte code file.  The built-in atom flavour is
@@ -942,18 +956,8 @@ fn parse_program_inner(buf: &[u8], force: Option<Flavor>) -> PResult<Program> {
         Some(Flavor::Frida | Flavor::OldFrida) => &[Flavor::Frida, Flavor::OldFrida],
         None => &[Flavor::Vanilla, Flavor::Frida, Flavor::OldVanilla, Flavor::OldFrida],
     };
-    let mut consistent: Vec<Program> = Vec::new();
-    for &fl in flavors {
-        for d in fl.candidates() {
-            if let Ok(p) = parse_with(buf, fl, Some(d), true) {
-                consistent.push(p);
-            }
-        }
-    }
-    if !consistent.is_empty() {
-        // Several candidates: keep the one whose instructions decode best.
-        let best = (0..consistent.len()).max_by_key(|&k| (dialect_score(&consistent[k]), usize::MAX - k)).unwrap_or(0);
-        return Ok(consistent.swap_remove(best));
+    if let Some(p) = parse_consistent(buf, flavors, false) {
+        return Ok(p);
     }
     // Nothing is fully consistent (unusual runtime, damaged file): best
     // effort with per-function dialect detection.
@@ -970,6 +974,102 @@ fn parse_program_inner(buf: &[u8], force: Option<Flavor>) -> PResult<Program> {
         return Ok(p);
     }
     parse_with(buf, Flavor::Vanilla, None, false).or(first)
+}
+
+/// The best fully consistent reading of `buf` (see `parse_program_inner`).
+fn parse_consistent(buf: &[u8], flavors: &[Flavor], scan: bool) -> Option<Program> {
+    let mut consistent: Vec<Program> = Vec::new();
+    for &fl in flavors {
+        for d in fl.candidates() {
+            if let Ok(p) = parse_with_first(buf, fl, fl.first_atom(), Some(d), true, scan) {
+                consistent.push(p);
+            }
+        }
+    }
+    // Several candidates: keep the one whose instructions decode best.
+    let best = (0..consistent.len()).max_by_key(|&k| (dialect_score(&consistent[k]), usize::MAX - k))?;
+    Some(consistent.swap_remove(best))
+}
+
+/// Cheap structural test for a byte code blob at the start of `b`: version
+/// byte, atom table of well-formed strings, then a function or module tag.
+fn looks_like_blob(b: &[u8]) -> bool {
+    fn leb(b: &[u8], pos: &mut usize) -> Option<u64> {
+        let mut v = 0u64;
+        for k in 0..5 {
+            let x = *b.get(*pos)?;
+            *pos += 1;
+            v |= ((x & 0x7f) as u64) << (7 * k);
+            if x & 0x80 == 0 {
+                return Some(v);
+            }
+        }
+        None
+    }
+    if !b.first().is_some_and(|&v| is_version_byte(v)) {
+        return false;
+    }
+    let mut pos = 1;
+    let Some(n) = leb(b, &mut pos) else { return false };
+    // without atoms nothing can be checked: random data would pass
+    if n == 0 || n > MAX_ATOMS as u64 {
+        return false;
+    }
+    for _ in 0..n {
+        let Some(v) = leb(b, &mut pos) else { return false };
+        let len = (v >> 1) as usize;
+        if len > MAX_STRING_LEN {
+            return false;
+        }
+        pos += if v & 1 != 0 { len * 2 } else { len };
+        if pos > b.len() {
+            return false;
+        }
+    }
+    matches!(b.get(pos), Some(&(TAG_FUNCTION_BYTECODE | TAG_MODULE)))
+}
+
+/// A byte code program found inside a larger buffer (a memory dump).
+pub struct Found {
+    pub offset: usize,
+    pub program: Program,
+}
+
+/// Find every byte code program in `buf` (memory dumps, unpacked binaries).
+/// Only fully consistent readings count, so random data that happens to
+/// parse is rejected.
+pub fn scan_programs(buf: &[u8], force: Option<Flavor>) -> Vec<Found> {
+    let flavors: &[Flavor] = match force {
+        Some(Flavor::Vanilla | Flavor::OldVanilla) => &[Flavor::Vanilla, Flavor::OldVanilla],
+        Some(Flavor::Frida | Flavor::OldFrida) => &[Flavor::Frida, Flavor::OldFrida],
+        None => &[Flavor::Vanilla, Flavor::Frida, Flavor::OldVanilla, Flavor::OldFrida],
+    };
+    let run = || {
+        let mut out = Vec::new();
+        let mut off = 0;
+        while off < buf.len() {
+            if looks_like_blob(&buf[off..]) {
+                if let Some(p) = parse_consistent(&buf[off..], flavors, true) {
+                    if p.size > 0 {
+                        let next = off + p.size;
+                        out.push(Found { offset: off, program: p });
+                        off = next;
+                        continue;
+                    }
+                }
+            }
+            off += 1;
+        }
+        out
+    };
+    std::thread::scope(|sc| {
+        std::thread::Builder::new()
+            .stack_size(PARSER_STACK)
+            .spawn_scoped(sc, run)
+            .ok()
+            .and_then(|h| h.join().ok())
+            .unwrap_or_default()
+    })
 }
 
 /// How cleanly every function decodes under the dialect it was read with.

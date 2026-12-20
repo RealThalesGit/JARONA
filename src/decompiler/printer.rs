@@ -629,11 +629,35 @@ impl Printer {
                 self.func_body(&f.body);
             }
             FuncStyle::Method | FuncStyle::Getter | FuncStyle::Setter | FuncStyle::ClassConstructor => {
-                // Printed by the owner (object literal / class), which
-                // writes the key first.
+                // Methods inside an object literal or class are printed by
+                // their owner; here one stands alone (its class is gone, as
+                // in a function recovered from memory).  Keep it valid:
+                // `super` needs a class or an object literal around it.
+                let start = self.out.len();
                 self.params(&f.params);
                 self.out.push(' ');
                 self.func_body(&f.body);
+                let text = self.out.split_off(start);
+                let star = if f.is_generator { "*" } else { "" };
+                let asy = if f.is_async { "async " } else { "" };
+                if f.style == FuncStyle::ClassConstructor {
+                    let ext = if text.contains("super(") { " extends Object" } else { "" };
+                    let _ = write!(self.out, "class{ext} {{ constructor{text} }}");
+                } else if !(text.contains("super.") || text.contains("super[")) {
+                    let _ = write!(self.out, "{asy}function{star}{text}");
+                } else {
+                    match f.style {
+                        FuncStyle::Getter => {
+                            let _ = write!(self.out, "Object.getOwnPropertyDescriptor({{ get m{text} }}, \"m\").get");
+                        }
+                        FuncStyle::Setter => {
+                            let _ = write!(self.out, "Object.getOwnPropertyDescriptor({{ set m{text} }}, \"m\").set");
+                        }
+                        _ => {
+                            let _ = write!(self.out, "({{ {asy}{star}m{text} }}).m");
+                        }
+                    }
+                }
             }
         }
     }
@@ -937,6 +961,9 @@ impl Printer {
                     self.out.push('(');
                     self.expr(r, P_SEQ);
                     self.out.push(')');
+                } else if matches!(&**r, Expr::Logical(o, ..) if o == op) {
+                    // `a && (b && c)` has the value of `a && b && c`
+                    self.expr(r, p);
                 } else {
                     self.expr(r, p + 1);
                 }

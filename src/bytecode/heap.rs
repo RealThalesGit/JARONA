@@ -1,0 +1,879 @@
+//! Recovery of compiled functions from a process memory image (`--heap`).
+//!
+//! A runtime that loaded a script keeps no serialised copy of it: the
+//! blob is freed once `JS_ReadObject` has turned it into live
+//! `JSFunctionBytecode` objects.  Those objects still hold everything the
+//! serialised form holds (byte code, locals, closure variables, constant
+//! pool, debug information), only with pointers and runtime atom numbers.
+//! This module finds them in a memory image, resolves the atoms through the
+//! runtime's atom array, and rebuilds [`Program`]s for the decompiler.
+//!
+//! The layouts are those of QuickJS 2020-11-08 to 2024-01-13 and of Frida's
+//! fork of the same releases (they are identical), for 32-bit (NaN-boxed
+//! values) and 64-bit processes, little-endian.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use super::jsstring::JsString;
+use super::opcodes::{score_walk, Dialect, Fmt};
+use super::value::{
+    AtomTable, ClosureVar, DebugInfo, Flavor, FuncFlags, Function, Program, Value, VarDef, ATOM_TAG_INT,
+    MAX_BYTECODE_LEN, MAX_CPOOL, MAX_STRING_LEN,
+};
+
+/// One mapped range of the image.
+#[derive(Clone, Debug)]
+struct Seg {
+    addr: u64,
+    len: u64,
+    off: usize,
+    writable: bool,
+}
+
+/// A memory image: the bytes of a dump plus the address of each range.
+pub struct Image {
+    data: Vec<u8>,
+    segs: Vec<Seg>,
+    /// Pointer size of the process (4 or 8).
+    pub ptr: u64,
+}
+
+impl Image {
+    /// `data` is the dump; `map` lists its ranges, one per line:
+    /// `<file offset> <address> <size> <protection> [path]` (the format
+    /// written by `tools/frida-dump.js`).  Numbers may be hex (`0x…`) or
+    /// decimal.
+    pub fn from_dump(data: Vec<u8>, map: &str) -> Result<Image, String> {
+        let num = |s: &str| -> Option<u64> {
+            match s.strip_prefix("0x") {
+                Some(h) => u64::from_str_radix(h, 16).ok(),
+                None => s.parse().ok(),
+            }
+        };
+        let mut segs = Vec::new();
+        for (n, line) in map.lines().enumerate() {
+            let f: Vec<&str> = line.split_whitespace().collect();
+            if f.is_empty() || f[0].starts_with('#') {
+                continue;
+            }
+            let bad = || format!("map line {}: expected `offset address size protection`", n + 1);
+            if f.len() < 4 {
+                return Err(bad());
+            }
+            let (off, addr, len) = (num(f[0]).ok_or_else(bad)?, num(f[1]).ok_or_else(bad)?, num(f[2]).ok_or_else(bad)?);
+            if off.checked_add(len).map_or(true, |e| e > data.len() as u64) {
+                return Err(format!("map line {}: range past the end of the dump", n + 1));
+            }
+            // user-space addresses (pointer arithmetic below cannot overflow)
+            if addr.checked_add(len).map_or(true, |e| e > 1 << 56) {
+                return Err(format!("map line {}: address out of range", n + 1));
+            }
+            segs.push(Seg { addr, len, off: off as usize, writable: f[3].as_bytes().get(1) == Some(&b'w') });
+        }
+        if segs.is_empty() {
+            return Err("the map lists no ranges".into());
+        }
+        segs.sort_by_key(|s| s.addr);
+        let ptr = if segs.iter().any(|s| s.addr + s.len > 1 << 32) { 8 } else { 4 };
+        Ok(Image { data, segs, ptr })
+    }
+
+    fn slice(&self, addr: u64, n: u64) -> Option<&[u8]> {
+        let k = self.segs.partition_point(|s| s.addr <= addr).checked_sub(1)?;
+        let s = &self.segs[k];
+        let rel = addr - s.addr;
+        if rel.checked_add(n)? > s.len {
+            return None;
+        }
+        let start = s.off + rel as usize;
+        self.data.get(start..start + n as usize)
+    }
+
+    fn readable(&self, addr: u64, n: u64) -> bool {
+        self.slice(addr, n).is_some()
+    }
+    fn u8(&self, a: u64) -> Option<u8> {
+        self.slice(a, 1).map(|b| b[0])
+    }
+    fn u16(&self, a: u64) -> Option<u16> {
+        self.slice(a, 2).map(|b| u16::from_le_bytes([b[0], b[1]]))
+    }
+    fn u32(&self, a: u64) -> Option<u32> {
+        self.slice(a, 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+    }
+    fn u64(&self, a: u64) -> Option<u64> {
+        self.slice(a, 8).map(|b| u64::from_le_bytes(b.try_into().unwrap()))
+    }
+    /// A pointer field; Android's tagged heap pointers lose their top byte.
+    fn ptr(&self, a: u64) -> Option<u64> {
+        if self.ptr == 8 {
+            self.u64(a).map(|p| p & 0x00ff_ffff_ffff_ffff)
+        } else {
+            self.u32(a).map(u64::from)
+        }
+    }
+}
+
+/// Field offsets of the runtime structures for one pointer size.
+struct Layout {
+    p: u64,
+    js_mode: u64,
+    bc_buf: u64,
+    bc_len: u64,
+    func_name: u64,
+    vardefs: u64,
+    closure_var: u64,
+    arg_count: u64,
+    realm: u64,
+    cpool: u64,
+    cpool_count: u64,
+    closure_var_count: u64,
+    filename: u64,
+    line_num: u64,
+    size: u64,
+    value_size: u64,
+    /// `JSContext.rt`.
+    ctx_rt: u64,
+    /// `JSRuntime.atom_size` / `JSRuntime.atom_array`.
+    rt_atom_size: u64,
+    rt_atom_array: u64,
+}
+
+impl Layout {
+    fn new(p: u64) -> Layout {
+        let align = |x: u64| x.div_ceil(p) * p;
+        let hdr = 8 + 2 * p; // ref_count, gc type byte, padding, list_head
+        let bc_buf = align(hdr + 3); // js_mode, two bytes of flags
+        let vardefs = bc_buf + p + 8;
+        let arg_count = vardefs + 2 * p;
+        let realm = align(arg_count + 8);
+        let cpool = realm + p;
+        let filename = cpool + p + 8;
+        let mf_state_info = 9 * p; // JSMallocFunctions, JSMallocState, rt_info
+        Layout {
+            p,
+            js_mode: hdr,
+            bc_buf,
+            bc_len: bc_buf + p,
+            func_name: bc_buf + p + 4,
+            vardefs,
+            closure_var: vardefs + p,
+            arg_count,
+            realm,
+            cpool,
+            cpool_count: cpool + p,
+            closure_var_count: cpool + p + 4,
+            filename,
+            line_num: filename + 4,
+            size: align(filename + 16) + 2 * p,
+            value_size: if p == 8 { 16 } else { 8 },
+            ctx_rt: hdr,
+            rt_atom_size: mf_state_info + 8,
+            rt_atom_array: align(mf_state_info + 16) + p,
+        }
+    }
+}
+
+const GC_FUNCTION_BYTECODE: u8 = 1;
+const GC_JS_CONTEXT: u8 = 5;
+
+// JSValue tags (identical in every supported release).
+const TAG_FIRST: i32 = -11;
+const TAG_STRING: i32 = -7;
+const TAG_FUNCTION_BYTECODE: i32 = -2;
+const TAG_INT: i32 = 0;
+const TAG_BOOL: i32 = 1;
+const TAG_NULL: i32 = 2;
+const TAG_UNDEFINED: i32 = 3;
+const TAG_FLOAT64: i32 = 7;
+
+/// A runtime found in the image (one per Frida script).
+struct Runtime {
+    atom_array: u64,
+    atom_size: u32,
+    flavor: Flavor,
+}
+
+/// A function object as read from memory, before the tree is built.
+struct RawFunc {
+    func: Function,
+    rt: u64,
+    /// Constant pool slots that hold child functions (by address).
+    children: Vec<(usize, u64)>,
+    /// Constant pool values that could not be rebuilt.
+    lost: usize,
+}
+
+/// What was recovered from one runtime.
+pub struct Recovered {
+    /// Source file name (from the debug information), or empty.
+    pub file: String,
+    /// Address of the root function.
+    pub addr: u64,
+    /// True when the script's top-level function is still alive; otherwise
+    /// the program holds the surviving functions under a synthetic one.
+    pub complete: bool,
+    pub program: Program,
+    /// Constant pool values that could not be rebuilt (objects, big
+    /// numbers): they are replaced by `undefined`.
+    pub lost_values: usize,
+}
+
+pub struct Scan {
+    pub ptr: u64,
+    pub functions: usize,
+    pub runtimes: usize,
+    pub programs: Vec<Recovered>,
+}
+
+struct Reader<'a> {
+    img: &'a Image,
+    l: Layout,
+    runtimes: HashMap<u64, Option<Runtime>>,
+}
+
+impl Reader<'_> {
+    /// The runtime of a context, if its atom array is recognised.
+    fn runtime(&mut self, rt: u64) -> Option<&Runtime> {
+        if !self.runtimes.contains_key(&rt) {
+            let r = self.read_runtime(rt);
+            self.runtimes.insert(rt, r);
+        }
+        self.runtimes.get(&rt).and_then(|r| r.as_ref())
+    }
+
+    fn read_runtime(&self, rt: u64) -> Option<Runtime> {
+        let img = self.img;
+        let atom_size = img.u32(rt + self.l.rt_atom_size)?;
+        let atom_array = img.ptr(rt + self.l.rt_atom_array)?;
+        if atom_size == 0 || atom_size as usize > super::value::MAX_ATOMS * 4 {
+            return None;
+        }
+        let entry = |i: u32| -> Option<JsString> { self.atom_entry(atom_array, i) };
+        if !entry(1).is_some_and(|s| s.eq_str("null")) {
+            return None;
+        }
+        // The built-in atoms identify the release (and Frida's extra one).
+        let mut best: Option<(usize, Flavor)> = None;
+        for fl in [Flavor::Frida, Flavor::Vanilla, Flavor::OldFrida, Flavor::OldVanilla] {
+            let t = fl.table();
+            if atom_size < t.len() as u32 {
+                continue;
+            }
+            let ok = (1..t.len()).filter(|&i| entry(i as u32).is_some_and(|s| s.eq_str(t[i]))).count();
+            if ok * 100 >= (t.len() - 1) * 98 && best.map_or(true, |(b, _)| ok > b) {
+                best = Some((ok, fl));
+            }
+        }
+        best.map(|(_, flavor)| Runtime { atom_array, atom_size, flavor })
+    }
+
+    /// Atom `i` of an atom array: a `JSString`, unless the slot is free.
+    fn atom_entry(&self, array: u64, i: u32) -> Option<JsString> {
+        let p = self.img.ptr(array + u64::from(i) * self.l.p)?;
+        if p == 0 || p & 1 != 0 {
+            return None;
+        }
+        self.string(p)
+    }
+
+    fn string(&self, p: u64) -> Option<JsString> {
+        let w = self.img.u32(p + 4)?;
+        let len = u64::from(w & 0x7fff_ffff);
+        if len as usize > MAX_STRING_LEN {
+            return None;
+        }
+        if w >> 31 != 0 {
+            let b = self.img.slice(p + 16, len * 2)?;
+            Some(JsString::from_utf16(b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect()))
+        } else {
+            Some(JsString::from_latin1(self.img.slice(p + 16, len)?))
+        }
+    }
+
+    /// Cheap test, then a full structural check, of a function object at
+    /// `a`.  Returns its runtime.
+    fn probe(&mut self, a: u64) -> Option<u64> {
+        let img = self.img;
+        let l = &self.l;
+        if img.u8(a + 4)? & 0xf != GC_FUNCTION_BYTECODE {
+            return None;
+        }
+        let rc = img.u32(a)? as i32;
+        if !(1..=1 << 24).contains(&rc) || img.u8(a + l.js_mode)? > 7 {
+            return None;
+        }
+        let (next, prev) = (img.ptr(a + 8)?, img.ptr(a + 8 + l.p)?);
+        if next == 0 || prev == 0 || next % l.p != 0 || prev % l.p != 0 {
+            return None;
+        }
+        let bc_len = u64::from(img.u32(a + l.bc_len)?);
+        if bc_len == 0 || bc_len as usize > MAX_BYTECODE_LEN || !img.readable(img.ptr(a + l.bc_buf)?, bc_len) {
+            return None;
+        }
+        let locals = u64::from(img.u16(a + l.arg_count)?) + u64::from(img.u16(a + l.arg_count + 2)?);
+        if locals > 0 && !img.readable(img.ptr(a + l.vardefs)?, locals * 16) {
+            return None;
+        }
+        let cv = u64::from(img.u32(a + l.closure_var_count)?);
+        if cv > 0xffff || (cv > 0 && !img.readable(img.ptr(a + l.closure_var)?, cv * 8)) {
+            return None;
+        }
+        let cp = u64::from(img.u32(a + l.cpool_count)?);
+        if cp as usize > MAX_CPOOL || (cp > 0 && !img.readable(img.ptr(a + l.cpool)?, cp * l.value_size)) {
+            return None;
+        }
+        let ctx = img.ptr(a + l.realm)?;
+        if img.u8(ctx + 4)? & 0xf != GC_JS_CONTEXT {
+            return None;
+        }
+        let rt = img.ptr(ctx + l.ctx_rt)?;
+        self.runtime(rt)?;
+        Some(rt)
+    }
+
+    fn read_func(&mut self, a: u64, rt: u64) -> Option<RawFunc> {
+        let img = self.img;
+        let l = &self.l;
+        let js_mode = img.u8(a + l.js_mode)?;
+        let f1 = img.u8(a + l.js_mode + 1)?;
+        let f2 = img.u8(a + l.js_mode + 2)?;
+        let bit = |b: u8, n: u32| (b >> n) & 1 != 0;
+        let flags = FuncFlags {
+            has_prototype: bit(f1, 0),
+            has_simple_parameter_list: bit(f1, 1),
+            is_derived_class_constructor: bit(f1, 2),
+            need_home_object: bit(f1, 3),
+            func_kind: (f1 >> 4) & 3,
+            new_target_allowed: bit(f1, 6),
+            super_call_allowed: bit(f1, 7),
+            super_allowed: bit(f2, 0),
+            arguments_allowed: bit(f2, 1),
+            has_debug: bit(f2, 2),
+            backtrace_barrier: bit(f2, 3),
+            is_direct_or_indirect_eval: bit(f2, 5),
+        };
+        let bc_len = u64::from(img.u32(a + l.bc_len)?);
+        let bytecode = img.slice(img.ptr(a + l.bc_buf)?, bc_len)?.to_vec();
+        let arg_count = img.u16(a + l.arg_count)?;
+        let var_count = img.u16(a + l.arg_count + 2)?;
+        let mut vardefs = Vec::new();
+        let locals = u64::from(arg_count) + u64::from(var_count);
+        if locals > 0 {
+            let base = img.ptr(a + l.vardefs)?;
+            for k in 0..locals {
+                let v = base + k * 16;
+                let b = img.u8(v + 12)?;
+                vardefs.push(VarDef {
+                    name: img.u32(v)?,
+                    scope_level: img.u32(v + 4)? as i32,
+                    scope_next: img.u32(v + 8)? as i32,
+                    is_const: bit(b, 0),
+                    is_lexical: bit(b, 1),
+                    is_captured: bit(b, 2),
+                    // the raw flag byte: see `fix_var_kinds`
+                    var_kind: b,
+                });
+            }
+        }
+        let mut closure_vars = Vec::new();
+        let cv = u64::from(img.u32(a + l.closure_var_count)?);
+        if cv > 0 {
+            let base = img.ptr(a + l.closure_var)?;
+            for k in 0..cv {
+                let v = base + k * 8;
+                let b = img.u8(v)?;
+                closure_vars.push(ClosureVar {
+                    name: img.u32(v + 4)?,
+                    var_idx: i32::from(img.u16(v + 2)?),
+                    is_local: bit(b, 0),
+                    is_arg: bit(b, 1),
+                    is_const: bit(b, 2),
+                    is_lexical: bit(b, 3),
+                    var_kind: b >> 4,
+                });
+            }
+        }
+        let debug = flags.has_debug.then(|| DebugInfo {
+            filename: img.u32(a + l.filename).unwrap_or(0),
+            line_num: img.u32(a + l.line_num).unwrap_or(0) as i32,
+            pc2line: Vec::new(),
+        });
+        let mut cpool = Vec::new();
+        let mut children = Vec::new();
+        let mut lost = 0;
+        let cp = u64::from(img.u32(a + l.cpool_count)?);
+        if cp > 0 {
+            let base = img.ptr(a + l.cpool)?;
+            for k in 0..cp {
+                let (tag, payload) = self.value_at(base + k * l.value_size)?;
+                let v = match tag {
+                    TAG_INT => Value::Int32(payload as u32 as i32),
+                    TAG_BOOL => Value::Bool(payload as u32 != 0),
+                    TAG_NULL => Value::Null,
+                    TAG_UNDEFINED => Value::Undefined,
+                    TAG_FLOAT64 => Value::Float64(f64::from_bits(payload)),
+                    TAG_STRING => match self.string(payload) {
+                        Some(s) => Value::String(s),
+                        None => {
+                            lost += 1;
+                            Value::Undefined
+                        }
+                    },
+                    TAG_FUNCTION_BYTECODE => {
+                        children.push((k as usize, payload));
+                        Value::Undefined
+                    }
+                    _ => {
+                        lost += 1;
+                        Value::Undefined
+                    }
+                };
+                cpool.push(v);
+            }
+        }
+        Some(RawFunc {
+            func: Function {
+                flags,
+                js_mode,
+                name: img.u32(a + l.func_name)?,
+                arg_count,
+                var_count,
+                defined_arg_count: img.u16(a + l.arg_count + 4)?,
+                stack_size: img.u16(a + l.arg_count + 6)?,
+                vardefs,
+                closure_vars,
+                bytecode,
+                debug,
+                cpool,
+                index: 0,
+                dialect: Dialect::Vanilla,
+            },
+            rt,
+            children,
+            lost,
+        })
+    }
+
+    /// A `JSValue`: its tag and its payload (pointer, integer, or the bits
+    /// of a double).
+    fn value_at(&self, a: u64) -> Option<(i32, u64)> {
+        if self.l.p == 8 {
+            let tag = self.img.u64(a + 8)? as i64 as i32;
+            let u = self.img.u64(a)?;
+            let u = if tag < 0 { u & 0x00ff_ffff_ffff_ffff } else { u };
+            return Some((tag, u));
+        }
+        // NaN boxing: the tag is the high word; doubles are offset so that
+        // they never look like one of the other tags.
+        let v = self.img.u64(a)?;
+        let tag = (v >> 32) as i32;
+        if (tag.wrapping_sub(TAG_FIRST) as u32) >= (TAG_FLOAT64 - TAG_FIRST) as u32 {
+            let addend = (0x7ff8_0000 - i64::from(TAG_FIRST) + 1) as u64; // JS_FLOAT64_TAG_ADDEND
+            return Some((TAG_FLOAT64, v.wrapping_add(addend << 32)));
+        }
+        Some((tag, v & 0xffff_ffff))
+    }
+}
+
+/// `JSVarDef` gained `is_static_private` (before `var_kind`) during the
+/// 2024 cycle, and Frida's builds do not follow the releases exactly: the
+/// position of `var_kind` is read from the data.  With the newer layout bit
+/// 3 marks a static private name (`#x`); on any other name it can only be
+/// the low bit of `var_kind`.
+fn var_kind_shift(funcs: &[&Function], atoms: &AtomTable) -> u8 {
+    let old = funcs
+        .iter()
+        .flat_map(|f| f.vardefs.iter())
+        .any(|v| v.var_kind & 8 != 0 && !atoms.text(v.name).starts_with('#'));
+    if old {
+        3
+    } else {
+        4
+    }
+}
+
+fn fix_var_kinds(f: &mut Function, shift: u8) {
+    for v in &mut f.vardefs {
+        v.var_kind = (v.var_kind >> shift) & 0xf;
+    }
+    for c in &mut f.cpool {
+        if let Value::Function(c) = c {
+            fix_var_kinds(c, shift);
+        }
+    }
+}
+
+/// How many operands of `f` are out of bounds when its byte code is read
+/// with `d`.
+fn operand_errors(d: Dialect, f: &Function, atom_ok: &dyn Fn(u32) -> bool) -> usize {
+    let bc = &f.bytecode;
+    let rd16 = |p: usize| u32::from(u16::from_le_bytes([bc[p], bc[p + 1]]));
+    let rd32 = |p: usize| u32::from_le_bytes(bc[p..p + 4].try_into().unwrap());
+    let (vars, args) = (u32::from(f.var_count), u32::from(f.arg_count));
+    let (refs, consts) = (f.closure_vars.len() as u32, f.cpool.len() as u32);
+    let mut errors = 0;
+    let mut pc = 0;
+    while pc < bc.len() {
+        let info = d.info(bc[pc]);
+        if info.size == 0 || pc + info.size as usize > bc.len() {
+            return errors + 10;
+        }
+        let bad = match info.fmt {
+            Fmt::loc8 => u32::from(bc[pc + 1]) >= vars,
+            Fmt::loc => rd16(pc + 1) >= vars,
+            Fmt::arg => rd16(pc + 1) >= args,
+            Fmt::var_ref => rd16(pc + 1) >= refs,
+            Fmt::const8 => u32::from(bc[pc + 1]) >= consts,
+            Fmt::const_ => rd32(pc + 1) >= consts,
+            Fmt::atom | Fmt::atom_u8 | Fmt::atom_u16 | Fmt::atom_label_u8 | Fmt::atom_label_u16 => {
+                !atom_ok(rd32(pc + 1))
+            }
+            _ => false,
+        };
+        let bad_target =
+            super::opcodes::label_target(info, bc, pc, false).is_some_and(|t| t < 0 || t as usize >= bc.len());
+        errors += usize::from(bad) + usize::from(bad_target);
+        pc += info.size as usize;
+    }
+    errors
+}
+
+/// Every atom number a function refers to.
+fn atoms_of(f: &Function, d: Dialect, out: &mut HashSet<u32>) {
+    out.insert(f.name);
+    out.extend(f.vardefs.iter().map(|v| v.name));
+    out.extend(f.closure_vars.iter().map(|v| v.name));
+    if let Some(dbg) = &f.debug {
+        out.insert(dbg.filename);
+    }
+    let bc = &f.bytecode;
+    let mut pc = 0;
+    while pc < bc.len() {
+        let info = d.info(bc[pc]);
+        if info.size == 0 || pc + info.size as usize > bc.len() {
+            break;
+        }
+        if matches!(info.fmt, Fmt::atom | Fmt::atom_u8 | Fmt::atom_u16 | Fmt::atom_label_u8 | Fmt::atom_label_u16) {
+            out.insert(u32::from_le_bytes(bc[pc + 1..pc + 5].try_into().unwrap()));
+        }
+        pc += info.size as usize;
+    }
+}
+
+/// Build the tree under `a` (children are moved out of `raw`).
+fn build(a: u64, raw: &mut HashMap<u64, RawFunc>, lost: &mut usize, depth: usize) -> Option<Function> {
+    if depth > super::value::MAX_DEPTH {
+        return None;
+    }
+    let RawFunc { mut func, children, lost: l, .. } = raw.remove(&a)?;
+    *lost += l;
+    for (slot, c) in children {
+        if let Some(child) = build(c, raw, lost, depth + 1) {
+            func.cpool[slot] = Value::Function(Box::new(child));
+        }
+    }
+    Some(func)
+}
+
+fn number(f: &mut Function, next: &mut usize) {
+    for v in &mut f.cpool {
+        if let Value::Function(c) = v {
+            number(c, next);
+        }
+    }
+    *next += 1;
+    f.index = *next;
+}
+
+fn set_dialect(f: &mut Function, d: Dialect) {
+    f.dialect = d;
+    for v in &mut f.cpool {
+        if let Value::Function(c) = v {
+            set_dialect(c, d);
+        }
+    }
+}
+
+/// A top-level function in place of one that was freed: it binds each
+/// surviving function to a global (`fclosure k; put_var name`), named after
+/// the function and its address.
+fn synthetic_root(funcs: Vec<(u64, Function)>, atoms: &mut AtomTable, d: Dialect) -> Function {
+    let mut bc = Vec::new();
+    let op = |n: &str| super::opcodes::opcode_of(d, n);
+    for (k, (addr, f)) in funcs.iter().enumerate() {
+        let own = if f.name == 0 { String::new() } else { atoms.text(f.name) };
+        let ident = |s: &str| {
+            !s.is_empty()
+                && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+                && !s.starts_with(|c: char| c.is_ascii_digit())
+        };
+        let base = if ident(&own) { own } else { "fn".into() };
+        let atom = atoms.first_atom + atoms.user.len() as u32;
+        atoms.user.push(JsString::from_str(&format!("{base}_{addr:x}")));
+        bc.push(op("fclosure"));
+        bc.extend_from_slice(&(k as u32).to_le_bytes());
+        bc.push(op("put_var"));
+        bc.extend_from_slice(&atom.to_le_bytes());
+    }
+    bc.push(op("return_undef"));
+    Function {
+        flags: FuncFlags::default(),
+        js_mode: 0,
+        name: 0,
+        arg_count: 0,
+        var_count: 0,
+        defined_arg_count: 0,
+        stack_size: 1,
+        vardefs: Vec::new(),
+        closure_vars: Vec::new(),
+        bytecode: bc,
+        debug: None,
+        cpool: funcs.into_iter().map(|(_, f)| Value::Function(Box::new(f))).collect(),
+        index: 0,
+        dialect: d,
+    }
+}
+
+/// Find every function object in `img` and rebuild one program per script.
+pub fn recover(img: &Image) -> Scan {
+    let mut r = Reader { img, l: Layout::new(img.ptr), runtimes: HashMap::new() };
+    let mut raw: HashMap<u64, RawFunc> = HashMap::new();
+    for s in img.segs.iter().filter(|s| s.writable) {
+        let mut off = 0;
+        while off + r.l.size <= s.len {
+            let a = s.addr + off;
+            if let Some(rt) = r.probe(a) {
+                if let Some(f) = r.read_func(a, rt) {
+                    raw.insert(a, f);
+                }
+            }
+            off += 8;
+        }
+    }
+    let found: HashSet<u64> = raw.keys().copied().collect();
+    let functions = found.len();
+    let referenced: HashSet<u64> =
+        raw.values().flat_map(|f| f.children.iter().map(|c| c.1)).filter(|c| found.contains(c)).collect();
+
+    // per runtime: the opcode numbering that decodes best
+    let mut by_rt: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+    for (&a, f) in &raw {
+        by_rt.entry(f.rt).or_default().push(a);
+    }
+    let mut programs = Vec::new();
+    for (rt, mut addrs) in by_rt {
+        addrs.sort_unstable();
+        let Some(runtime) = r.runtime(rt) else { continue };
+        let flavor = runtime.flavor;
+        let (array, size) = (runtime.atom_array, runtime.atom_size);
+        // Live functions carry their own bounds: the numbering whose
+        // operands all fit (atoms that exist, locals, constants and jump
+        // targets in range) is the right one; ties go to the stock one.
+        let cands = flavor.candidates();
+        let first = flavor.first_atom();
+        let atom_ok = |x: u32| x & ATOM_TAG_INT != 0 || x < first || (x < size && r.atom_entry(array, x).is_some());
+        let errors = |d: Dialect| addrs.iter().map(|a| operand_errors(d, &raw[a].func, &atom_ok)).sum::<usize>();
+        let score = |d: Dialect| addrs.iter().map(|a| score_walk(d, &raw[a].func.bytecode, false) as i64).sum::<i64>();
+        let dialect = (0..cands.len())
+            .min_by_key(|&k| (errors(cands[k]), -score(cands[k]), k))
+            .map_or(Dialect::Vanilla, |k| cands[k]);
+
+        // the atoms of this runtime that its functions use
+        let mut used = HashSet::new();
+        for a in &addrs {
+            atoms_of(&raw[a].func, dialect, &mut used);
+        }
+        let max = used.iter().filter(|&&x| x & ATOM_TAG_INT == 0 && x >= first && x < size).max().copied();
+        let mut user = vec![JsString::from_str(""); max.map_or(0, |m| (m - first + 1) as usize)];
+        for &x in &used {
+            if x & ATOM_TAG_INT == 0 && x >= first && x < size {
+                user[(x - first) as usize] =
+                    r.atom_entry(array, x).unwrap_or_else(|| JsString::from_str(&format!("_atom_{x}")));
+            }
+        }
+        let base_atoms = AtomTable { user, first_atom: first, flavor };
+        let shift = var_kind_shift(&addrs.iter().map(|a| &raw[a].func).collect::<Vec<_>>(), &base_atoms);
+
+        // roots, grouped by source file
+        let mut files: BTreeMap<u32, Vec<u64>> = BTreeMap::new();
+        for &a in &addrs {
+            if !referenced.contains(&a) {
+                let fname = raw[&a].func.debug.as_ref().map_or(0, |d| d.filename);
+                files.entry(fname).or_default().push(a);
+            }
+        }
+        for (fname, roots) in files {
+            let mut lost = 0;
+            let mut built: Vec<(u64, Function)> =
+                roots.iter().filter_map(|&a| Some((a, build(a, &mut raw, &mut lost, 0)?))).collect();
+            if built.is_empty() {
+                continue;
+            }
+            let mut atoms = base_atoms.clone();
+            let addr = built[0].0;
+            let is_top = |f: &Function| atoms.text(f.name) == "<eval>" && f.arg_count == 0;
+            let complete = built.len() == 1 && is_top(&built[0].1);
+            let mut root = if complete {
+                built.pop().unwrap().1
+            } else {
+                // the top level (if alive) first
+                built.sort_by_key(|(a, f)| (!is_top(f), *a));
+                synthetic_root(built, &mut atoms, dialect)
+            };
+            set_dialect(&mut root, dialect);
+            fix_var_kinds(&mut root, shift);
+            let mut n = 0;
+            number(&mut root, &mut n);
+            programs.push(Recovered {
+                file: if fname == 0 { String::new() } else { base_atoms.text(fname) },
+                addr,
+                complete,
+                program: Program {
+                    atoms,
+                    values: vec![Value::Function(Box::new(root))],
+                    big_endian: false,
+                    obj_refs: 0,
+                    version: if flavor.is_old() { 1 } else { 2 },
+                    size: 0,
+                },
+                lost_values: lost,
+            });
+        }
+    }
+    Scan { ptr: img.ptr, functions, runtimes: r.runtimes.values().filter(|x| x.is_some()).count(), programs }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bytecode::opcodes::opcode_of;
+
+    /// A memory image holding one runtime and one function
+    /// `function mix(a, b) { return (a + b) * 1.5; }` from `mix.js`, laid
+    /// out the way QuickJS does for pointer size `p`.
+    fn image(p: u64) -> (Vec<u8>, String) {
+        let base: u64 = if p == 8 { 0x7f00_1234_0000 } else { 0x1000_0000 };
+        let mut mem = vec![0u8; 1 << 20];
+        let mut top = 64usize;
+        let mut alloc = |n: usize| {
+            let a = top;
+            top += n.div_ceil(16) * 16;
+            a
+        };
+        let put = |m: &mut Vec<u8>, at: usize, b: &[u8]| m[at..at + b.len()].copy_from_slice(b);
+        let put_ptr = |m: &mut Vec<u8>, at: usize, v: u64| {
+            if p == 8 {
+                m[at..at + 8].copy_from_slice(&v.to_le_bytes())
+            } else {
+                m[at..at + 4].copy_from_slice(&(v as u32).to_le_bytes())
+            }
+        };
+        let l = Layout::new(p);
+        let table = Flavor::Vanilla.table();
+        let user = ["mix", "a", "b", "mix.js"];
+        let n_atoms = table.len() + user.len();
+        let array = alloc(n_atoms * p as usize);
+        for i in 1..n_atoms {
+            let text = if i < table.len() { table[i] } else { user[i - table.len()] };
+            let s = alloc(16 + text.len() + 1);
+            put(&mut mem, s, &1u32.to_le_bytes());
+            put(&mut mem, s + 4, &(text.len() as u32).to_le_bytes());
+            put(&mut mem, s + 8, &(1u32 << 30).to_le_bytes());
+            put(&mut mem, s + 16, text.as_bytes());
+            put_ptr(&mut mem, array + i * p as usize, base + s as u64);
+        }
+        let atom = |name: &str| (table.len() + user.iter().position(|u| *u == name).unwrap()) as u32;
+
+        let rt = alloc(256);
+        put(&mut mem, rt + l.rt_atom_size as usize, &(n_atoms as u32).to_le_bytes());
+        put_ptr(&mut mem, rt + l.rt_atom_array as usize, base + array as u64);
+        let ctx = alloc(64);
+        mem[ctx + 4] = GC_JS_CONTEXT;
+        put_ptr(&mut mem, ctx + l.ctx_rt as usize, base + rt as u64);
+
+        let d = Dialect::Vanilla;
+        let bc = [
+            opcode_of(d, "get_arg0"),
+            opcode_of(d, "get_arg1"),
+            opcode_of(d, "add"),
+            opcode_of(d, "push_const8"),
+            0,
+            opcode_of(d, "mul"),
+            opcode_of(d, "return"),
+        ];
+        let bc_at = alloc(bc.len());
+        put(&mut mem, bc_at, &bc);
+        let vd = alloc(32);
+        put(&mut mem, vd, &atom("a").to_le_bytes());
+        put(&mut mem, vd + 16, &atom("b").to_le_bytes());
+        let cp = alloc(16);
+        let bits = 1.5f64.to_bits();
+        if p == 8 {
+            put(&mut mem, cp, &bits.to_le_bytes());
+            put(&mut mem, cp + 8, &7u64.to_le_bytes());
+        } else {
+            let addend = (0x7ff8_0000 - i64::from(TAG_FIRST) + 1) as u64;
+            put(&mut mem, cp, &bits.wrapping_sub(addend << 32).to_le_bytes());
+        }
+
+        let f = alloc(l.size as usize);
+        put(&mut mem, f, &1u32.to_le_bytes());
+        mem[f + 4] = GC_FUNCTION_BYTECODE;
+        put_ptr(&mut mem, f + 8, base + f as u64 + 8);
+        put_ptr(&mut mem, f + 8 + p as usize, base + f as u64 + 8);
+        mem[f + l.js_mode as usize + 1] = 0b11; // has_prototype, simple parameter list
+        mem[f + l.js_mode as usize + 2] = 0b110; // arguments_allowed, has_debug
+        put_ptr(&mut mem, f + l.bc_buf as usize, base + bc_at as u64);
+        put(&mut mem, f + l.bc_len as usize, &(bc.len() as u32).to_le_bytes());
+        put(&mut mem, f + l.func_name as usize, &atom("mix").to_le_bytes());
+        put_ptr(&mut mem, f + l.vardefs as usize, base + vd as u64);
+        put(&mut mem, f + l.arg_count as usize, &2u16.to_le_bytes());
+        put(&mut mem, f + l.arg_count as usize + 4, &2u16.to_le_bytes());
+        put(&mut mem, f + l.arg_count as usize + 6, &2u16.to_le_bytes());
+        put_ptr(&mut mem, f + l.realm as usize, base + ctx as u64);
+        put_ptr(&mut mem, f + l.cpool as usize, base + cp as u64);
+        put(&mut mem, f + l.cpool_count as usize, &1u32.to_le_bytes());
+        put(&mut mem, f + l.filename as usize, &atom("mix.js").to_le_bytes());
+
+        let map = format!("0x0 0x{base:x} {} rw- [anon]\n", mem.len());
+        (mem, map)
+    }
+
+    #[test]
+    fn recovers_a_function_in_both_pointer_sizes() {
+        for p in [4, 8] {
+            let (mem, map) = image(p);
+            let img = Image::from_dump(mem, &map).unwrap();
+            assert_eq!(img.ptr, p);
+            let scan = recover(&img);
+            assert_eq!(scan.functions, 1, "{p}-byte pointers");
+            assert_eq!(scan.programs.len(), 1);
+            let r = &scan.programs[0];
+            assert_eq!(r.file, "mix.js");
+            assert!(!r.complete);
+            assert_eq!(r.program.atoms.flavor, Flavor::Vanilla);
+            let js = crate::decompiler::decompile_program(&r.program);
+            assert!(js.contains("mix_") && js.contains("= function(a, b) {"), "{js}");
+            assert!(js.contains("return (a + b) * 1.5;"), "{js}");
+        }
+    }
+
+    #[test]
+    fn noise_and_bad_maps_are_harmless() {
+        let mut s = 7u64;
+        let data: Vec<u8> = (0..1 << 18)
+            .map(|_| {
+                s = s.wrapping_mul(6364136223846793005).wrapping_add(1);
+                (s >> 56) as u8
+            })
+            .collect();
+        for map in ["0x0 0x10000 262144 rw-", "0 0x7f0000000000 262144 rw- x", "0x0 0x10 1 rw-\n0x1 0x8 2 r--"] {
+            let img = Image::from_dump(data.clone(), map).unwrap();
+            assert!(recover(&img).programs.is_empty());
+        }
+        for bad in ["", "0x0 0x10", "0x0 0x10 999999999 rw-", "0x0 0xffffffffffffff00 16 rw-", "zz 0x10 4 rw-"] {
+            assert!(Image::from_dump(data.clone(), bad).is_err(), "{bad}");
+        }
+    }
+}

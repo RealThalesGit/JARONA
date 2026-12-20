@@ -1,0 +1,54 @@
+//! `--scan`: programs embedded in a memory dump are found at their exact
+//! offsets, and structure-like noise is not mistaken for one.
+
+use std::path::PathBuf;
+
+use jarona::bytecode::value::scan_programs;
+
+fn read(rel: &str) -> Vec<u8> {
+    std::fs::read(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(rel)).unwrap()
+}
+
+/// Deterministic noise (no dependency on `rand`).
+fn noise(len: usize, seed: u64) -> Vec<u8> {
+    let mut s = seed;
+    (0..len)
+        .map(|_| {
+            s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (s >> 56) as u8
+        })
+        .collect()
+}
+
+#[test]
+fn finds_embedded_programs() {
+    let a = read("tests/fixtures/41_obfuscated.bin");
+    let b = read("tests/compat/quickjs-2023.bin");
+    let c = read("tests/fixtures/42_minified.bin");
+    let mut dump = noise(70_001, 1);
+    let mut want = Vec::new();
+    for (blob, gap) in [(&a, 4096), (&b, 13), (&c, 0)] {
+        want.push((dump.len(), blob.len()));
+        dump.extend_from_slice(blob);
+        dump.extend(noise(gap, dump.len() as u64));
+    }
+    dump.extend(noise(9_999, 7));
+
+    let found = scan_programs(&dump, None);
+    let got: Vec<(usize, usize)> = found.iter().map(|f| (f.offset, f.program.size)).collect();
+    assert_eq!(got, want);
+    // the 2023 build is still told apart inside a dump
+    assert!(found[1].program.functions().iter().all(|f| f.dialect.is_old()));
+    assert!(!found[0].program.functions()[0].dialect.is_old());
+}
+
+#[test]
+fn ignores_noise_and_empty_atom_tables() {
+    let mut dump = noise(200_000, 3);
+    // version byte, zero atoms, function tag: structurally plausible but
+    // never produced by a compiler
+    for k in (0..dump.len() - 4).step_by(997) {
+        dump[k..k + 3].copy_from_slice(&[0x02, 0x00, 0x0e]);
+    }
+    assert!(scan_programs(&dump, None).is_empty());
+}

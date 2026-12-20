@@ -549,6 +549,11 @@ fn prefix_updates(body: &mut [Stmt]) {
 /// Remove empty statements and placeholders.
 fn cleanup(body: &mut Vec<Stmt>) {
     body.retain(|s| !matches!(s, Stmt::Expr(Expr::Undefined) | Stmt::Expr(Expr::Internal(_))));
+    for s in body.iter_mut() {
+        if matches!(s, Stmt::Return(Some(Expr::Undefined))) {
+            *s = Stmt::Return(None);
+        }
+    }
 }
 
 /// `if (a) { if (b) { X } }` -> `if (a && b) { X }`

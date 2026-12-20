@@ -185,6 +185,7 @@ impl<'a> Eng<'a> {
     pub fn new(prog: &'a Program, f: &'a Function, parent: Option<&'a Env>, role: Role) -> Self {
         let mut code = Code::decode(&f.bytecode, f.dialect, prog.big_endian);
         rewrite_delete_optional(&mut code);
+        rewrite_value_tests(&mut code);
         let n = code.insns.len();
         let mut jump_srcs = vec![Vec::new(); n + 1];
         for (i, ins) in code.insns.iter().enumerate() {
@@ -685,6 +686,44 @@ impl<'a> Eng<'a> {
 /// `J: drop; push_true`, the normal path `delete; goto J+2`.  Make the
 /// short-circuit paths push `true` and jump past J so the usual
 /// optional-chain recognition applies.
+/// `dup; if_true J; drop` where J is a conditional jump that only tests
+/// the value (QuickJS's value form of `a || b` used as a condition): the
+/// outcome of J is known on the jump, so jump straight past it (or to its
+/// target) and drop neither copy.
+fn rewrite_value_tests(code: &mut Code) {
+    let n = code.insns.len();
+    for _ in 0..4 {
+        let mut changed = false;
+        for k in 0..n.saturating_sub(2) {
+            if code.insns[k].op != Op::Dup || code.insns[k + 2].op != Op::Drop {
+                continue;
+            }
+            let jop = code.insns[k + 1].op;
+            if !matches!(jop, Op::IfTrue | Op::IfFalse) {
+                continue;
+            }
+            let Some(t) = code.insns[k + 1].target else { continue };
+            let ti = code.index_of(t);
+            if ti <= k + 2 || ti + 1 >= n || code.insns[ti].pc != t {
+                continue;
+            }
+            let cop = code.insns[ti].op;
+            let Some(x) = code.insns[ti].target.filter(|_| matches!(cop, Op::IfTrue | Op::IfFalse)) else { continue };
+            // the value is truthy on the jump of if_true, falsy on if_false
+            let truthy = jop == Op::IfTrue;
+            let taken = (cop == Op::IfTrue) == truthy;
+            let dest = if taken { x } else { code.pc_of(ti + 1) };
+            code.insns[k].op = Op::Nop;
+            code.insns[k + 1].target = Some(dest);
+            code.insns[k + 2].op = Op::Nop;
+            changed = true;
+        }
+        if !changed {
+            break;
+        }
+    }
+}
+
 fn rewrite_delete_optional(code: &mut Code) {
     let n = code.insns.len();
     for k in 1..n {

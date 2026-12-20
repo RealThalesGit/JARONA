@@ -95,6 +95,10 @@ impl<'a> Eng<'a> {
         if role == Role::Nested && self.is_arrow(func) {
             def.style = FuncStyle::Arrow;
             def.name = None;
+        } else if fl.need_home_object && def.style == FuncStyle::Normal {
+            // uses `super`: a method, even when no class or object literal
+            // around it is left (functions recovered from memory)
+            def.style = FuncStyle::Method;
         }
         let e = Expr::Func(Box::new(def));
         self.closure_cache.insert(func as *const Function as usize, e.clone());

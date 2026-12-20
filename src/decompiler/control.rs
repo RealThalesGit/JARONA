@@ -368,6 +368,7 @@ impl<'a> Eng<'a> {
             let mut ok = true;
             // forward jumps that stay inside the operand (`a && (b ? c : d)`)
             let mut inner_max = 0u32;
+            let mut grouped = None;
             while k < end {
                 let x = &self.code.insns[k];
                 if k > j && self.jump_srcs[k].iter().any(|&s| s < j || s > k) {
@@ -391,11 +392,25 @@ impl<'a> Eng<'a> {
                         if probe {
                             break;
                         }
+                        // ... or starts a nested group (`a || (b && c)`)
+                        if inner_max == 0 && k > j {
+                            if let Some(g) = self.cond_group(&ft, j, k, end, st, target) {
+                                grouped = Some(g);
+                                break;
+                            }
+                        }
                     }
                     // ... or one that stays inside it
                     inner_max = inner_max.max(t);
                 }
                 k += 1;
+            }
+            if let Some((f2, t3, j2)) = grouped {
+                ft = f2;
+                target = t3;
+                raw = None;
+                j = j2;
+                continue;
             }
             if !ok || k >= end || k == j || self.pc(k) < inner_max {
                 break;
@@ -412,6 +427,14 @@ impl<'a> Eng<'a> {
             let same = self.same_target(t2, target);
             let skip = self.same_target(target, next_pc) && target == next_pc;
             if !same && !skip {
+                // a nested group: `a || (b && c)` jumps over the whole group
+                if let Some((f2, t3, j2)) = self.cond_group(&ft, j, k, end, st, target) {
+                    ft = f2;
+                    target = t3;
+                    raw = None;
+                    j = j2;
+                    continue;
+                }
                 break;
             }
             let (mut s2, pre) = match self.try_pure(j, k, st) {
@@ -422,7 +445,10 @@ impl<'a> Eng<'a> {
                 },
                 None => break,
             };
-            if s2.len() != st.len() + 1 {
+            // the operand must leave the stack below it alone: a chain that
+            // replaces the value it tests (`v && w` kept as a value) is a
+            // logical value, not a condition
+            if s2.len() != st.len() + 1 || !same_ids(&s2[..st.len()], st) {
                 break;
             }
             let c2 = s2.pop().unwrap();
@@ -447,6 +473,57 @@ impl<'a> Eng<'a> {
             j = k + 1;
         }
         (ft, target, j, raw)
+    }
+
+    /// See `cond_chain`: [j, k) computes a condition tested by the jump at
+    /// `k`, which starts a chain of its own.  The chain so far falls through
+    /// (to `j`) when `ft` holds and otherwise jumps to `target`.  When the
+    /// group falls through exactly at `target`, the whole is
+    /// `ft' = !ft || group`; when the group jumps to `target` too, it is
+    /// `ft && group`.  Returns (condition, jump target, next index).
+    #[allow(clippy::too_many_arguments)]
+    fn cond_group(
+        &mut self,
+        ft: &Expr,
+        j: usize,
+        k: usize,
+        end: usize,
+        st: &Stack,
+        target: u32,
+    ) -> Option<(Expr, u32, usize)> {
+        if self.rdepth >= MAX_REGION_DEPTH {
+            return None;
+        }
+        let snap = self.save();
+        let mut s2 = match self.try_pure(j, k, st) {
+            Some(s2) => s2,
+            None => {
+                self.restore(snap);
+                return None;
+            }
+        };
+        if s2.len() != st.len() + 1 || !same_ids(&s2[..st.len()], st) {
+            self.restore(snap);
+            return None;
+        }
+        let c2 = s2.pop()?;
+        self.consumed.insert(c2.id);
+        self.rdepth += 1;
+        let (g, gt, gj, _) = self.cond_chain(k, end, c2, st);
+        self.rdepth -= 1;
+        if gj <= k || gj > end {
+            self.restore(snap);
+            return None;
+        }
+        let gend = self.pc(gj);
+        if target == gend {
+            return Some((Expr::Logical(LogOp::Or, Box::new(negate_cond(ft.clone())), Box::new(g)), gt, gj));
+        }
+        if self.same_target(gt, target) {
+            return Some((Expr::Logical(LogOp::And, Box::new(ft.clone()), Box::new(g)), gt, gj));
+        }
+        self.restore(snap);
+        None
     }
 
     fn cond_jump(&mut self, i: usize, end: usize, st: &mut Stack, out: &mut Vec<Stmt>) -> Flow {
@@ -503,8 +580,8 @@ impl<'a> Eng<'a> {
         // point past `tix`: the code in between is the else branch
         let mut then_exit = None;
         if tix > j && else_range.is_none() {
-            if let Some(e) = self.then_join(i, j, tix, end) {
-                then_exit = Some(self.pc(e));
+            if let Some((e, e_pc)) = self.then_join(i, j, tix, end) {
+                then_exit = Some(e_pc);
                 else_range = Some((tix, e));
             }
         }
@@ -515,6 +592,10 @@ impl<'a> Eng<'a> {
         };
 
         let mut then_out = Vec::new();
+        // the then branch of if/else leaves through its trailing goto
+        let then_exit = then_exit.or_else(|| {
+            else_range.and_then(|_| self.code.insns.get(tix - 1)).filter(|x| x.op == Op::Goto).and_then(|x| x.target)
+        });
         let then_st = match then_exit {
             Some(x) => self.region_exit(j, then_end, st.clone(), x, &mut then_out),
             None => self.region(j, then_end, st.clone(), &mut then_out),
@@ -547,15 +628,18 @@ impl<'a> Eng<'a> {
 
     /// See `cond_jump`: the join point of a then branch [j, tix) that does
     /// not fall through, entered at `i`.
-    fn then_join(&self, i: usize, j: usize, tix: usize, end: usize) -> Option<usize> {
+    fn then_join(&self, i: usize, j: usize, tix: usize, end: usize) -> Option<(usize, u32)> {
         let last = &self.code.insns[tix - 1];
-        if !matches!(last.op, Op::Throw | Op::Return | Op::ReturnUndef | Op::ReturnAsync) {
+        let jpc = self.pc(j);
+        let tpc = self.pc(tix);
+        // ends with throw/return, or with the back jump of a loop inside it
+        let back = last.op == Op::Goto && last.target.is_some_and(|t| t >= jpc && t < tpc);
+        if !back && !matches!(last.op, Op::Throw | Op::Return | Op::ReturnUndef | Op::ReturnAsync) {
             return None;
         }
-        let tpc = self.pc(tix);
         let mut join = None;
         for x in &self.code.insns[j..tix] {
-            if x.op != Op::Goto {
+            if !matches!(x.op, Op::Goto | Op::IfTrue | Op::IfFalse) {
                 continue;
             }
             let Some(t) = x.target else { continue };
@@ -569,8 +653,12 @@ impl<'a> Eng<'a> {
             }
         }
         let e_pc = join?;
-        let e = self.idx(e_pc);
-        if e > end || self.code.insns.get(e).is_some_and(|x| x.pc != e_pc) || self.jump_stmt_peek(e_pc) {
+        if self.jump_stmt_peek(e_pc) {
+            return None;
+        }
+        // the join may be the exit of the enclosing region
+        let e = if self.idx(e_pc) > end && self.is_region_exit(e_pc, end) { end } else { self.idx(e_pc) };
+        if e > end || (e < end && self.code.insns.get(e).is_some_and(|x| x.pc != e_pc)) {
             return None;
         }
         // the else code is entered only from the test or from inside itself
@@ -579,7 +667,7 @@ impl<'a> Eng<'a> {
                 return None;
             }
         }
-        Some(e)
+        Some((e, e_pc))
     }
 
     /// Would a jump to `t` be a break/continue? (no side effects)
@@ -819,7 +907,13 @@ impl<'a> Eng<'a> {
         if let Some(t) = tail {
             after = t;
         }
-        let exit_pc = self.pc(after);
+        // a loop that ends its region leaves it through the region's exit
+        // (jump threading sends the loop exit straight there)
+        let exit_pc = if after == end {
+            self.exits.iter().rev().find(|x| x.0 == end).map_or_else(|| self.pc(after), |x| x.1)
+        } else {
+            self.pc(after)
+        };
         self.active_loops.push(h);
         let r = if back.op == Op::Goto {
             self.while_loop(h, b, exit_pc, tail.is_some(), st, out)
@@ -1769,6 +1863,24 @@ fn seq_of(stmts: Vec<Stmt>, last: Expr) -> Expr {
         v.pop().unwrap()
     } else {
         Expr::Seq(v)
+    }
+}
+
+fn same_ids(a: &[SVal], b: &[SVal]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.id == y.id)
+}
+
+/// Negation of an expression used only for its truthiness: `!!x` is `x`.
+fn negate_cond(e: Expr) -> Expr {
+    match e {
+        Expr::Unary(UnOp::Not, inner) => *inner,
+        Expr::Logical(LogOp::And, a, b) => {
+            Expr::Logical(LogOp::Or, Box::new(negate_cond(*a)), Box::new(negate_cond(*b)))
+        }
+        Expr::Logical(LogOp::Or, a, b) => {
+            Expr::Logical(LogOp::And, Box::new(negate_cond(*a)), Box::new(negate_cond(*b)))
+        }
+        e => negate(e),
     }
 }
 
