@@ -275,6 +275,45 @@ pub fn walk_blocks_mut(body: &mut Vec<Stmt>, f: &mut dyn FnMut(&mut Vec<Stmt>)) 
     f(body);
 }
 
+/// In loop bodies, `if (c) { X; continue; } Y` (Y up to the end of the
+/// body) becomes `if (c) { X } else { Y }`: jump threading turns the end of
+/// an `if` branch inside a loop into a jump to the loop header.
+fn continue_to_else(body: &mut [Stmt]) {
+    for s in body.iter_mut() {
+        let mut s = s;
+        while let Stmt::Labeled(_, inner) = s {
+            s = &mut **inner;
+        }
+        match s {
+            Stmt::While(_, b)
+            | Stmt::DoWhile(b, _)
+            | Stmt::For(_, _, _, b)
+            | Stmt::ForIn(_, _, b)
+            | Stmt::ForOf(_, _, b, _) => tail_else(b),
+            _ => {}
+        }
+    }
+}
+
+fn tail_else(body: &mut Vec<Stmt>) {
+    let mut k = body.len();
+    while k > 0 {
+        k -= 1;
+        if k + 1 >= body.len() {
+            continue;
+        }
+        let Stmt::If(_, then, None) = &body[k] else { continue };
+        if then.len() < 2 || !matches!(then.last(), Some(Stmt::Continue(None))) {
+            continue;
+        }
+        let rest = body.split_off(k + 1);
+        if let Some(Stmt::If(_, then, els)) = body.last_mut() {
+            then.pop();
+            *els = Some(rest);
+        }
+    }
+}
+
 // --------------------------------------------------------------- params --
 
 fn is_undef_test(c: &Expr, name: &str) -> bool {
@@ -552,6 +591,7 @@ pub fn function_body(eng: &mut Eng, params: &mut [Param], body: &mut Vec<Stmt>) 
         body.pop();
     }
     walk_blocks_mut(body, &mut |b| {
+        continue_to_else(b);
         cleanup(b);
         form_for_loops(b);
         while_to_for(b, &mergeable);

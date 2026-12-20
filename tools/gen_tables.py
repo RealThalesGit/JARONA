@@ -50,6 +50,18 @@ def parse_opcode_header(path):
     return fmts, ops
 
 
+def parse_opcode_file_order(path):
+    """Every opcode of a header in file order, temporary (`def`) opcodes
+    included: the numbering used by Frida's fork."""
+    ops = []
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            m = re.match(r"^\s*(DEF|def)\(\s*(\w+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\w+)\s*\)", line)
+            if m:
+                ops.append((m.group(2), int(m.group(3)), int(m.group(4)), int(m.group(5)), m.group(6)))
+    return ops
+
+
 def parse_frida_table(path):
     ops = {}
     with open(path, encoding="utf-8") as f:
@@ -62,10 +74,22 @@ def parse_frida_table(path):
     return ops
 
 
-def parse_atoms(path):
+def parse_atoms(path, without=()):
+    """Atom strings of an atom header; atoms inside `#ifdef X` blocks are
+    left out for every X in `without`."""
     atoms = []
+    skipping = None
     with open(path, encoding="utf-8") as f:
         for line in f:
+            m = re.match(r"^#ifdef\s+(\w+)", line)
+            if m and m.group(1) in without:
+                skipping = m.group(1)
+                continue
+            if skipping and line.startswith("#endif"):
+                skipping = None
+                continue
+            if skipping:
+                continue
             m = re.match(r'^DEF\(\s*\w+\s*,\s*"((?:[^"\\]|\\.)*)"\s*\)', line)
             if m:
                 atoms.append(m.group(1))
@@ -80,6 +104,21 @@ def generate():
     fmts, vanilla = parse_opcode_header(os.path.join(HERE, "quickjs-opcode.h"))
     frida = parse_frida_table(os.path.join(HERE, "frida-opcodes.txt"))
     atoms = parse_atoms(os.path.join(HERE, "quickjs-atom.h"))
+    # QuickJS up to 2023-12-09 (different opcode set and fewer atoms)
+    _, old_vanilla = parse_opcode_header(os.path.join(HERE, "quickjs-2023-opcode.h"))
+    old_frida = parse_opcode_file_order(os.path.join(HERE, "quickjs-2023-opcode.h"))
+    old_atoms = parse_atoms(os.path.join(HERE, "quickjs-2023-atom.h"))
+    # Frida's builds of that era leave CONFIG_ATOMICS out.
+    old_frida_base = parse_atoms(os.path.join(HERE, "quickjs-2023-atom.h"), without=("CONFIG_ATOMICS",))
+    assert len(old_frida_base) == len(old_atoms) - 3
+    # Frida's numbering is the header's file order: check it against the
+    # recorded table.
+    file_order = parse_opcode_file_order(os.path.join(HERE, "quickjs-opcode.h"))
+    assert [(o[0], o[1]) for o in file_order] == [(frida[i][0], frida[i][1]) for i in range(len(frida))], \
+        "frida-opcodes.txt is not the file order of quickjs-opcode.h"
+    vanilla_names = {o[0] for o in vanilla}
+    # opcodes of the old set that the current set lacks
+    extra = [o for o in old_vanilla if o[0] not in vanilla_names]
 
     out = []
     w = out.append
@@ -121,6 +160,9 @@ def generate():
     w("pub enum Op {")
     for i, (name, *_rest) in enumerate(vanilla):
         w(f"    {camel(name)} = {i},")
+    w("    // opcodes of older QuickJS versions only")
+    for i, (name, *_rest) in enumerate(extra):
+        w(f"    {camel(name)} = {len(vanilla) + i},")
     w("}")
     w("")
     w(f"pub const VANILLA_OP_COUNT: usize = {len(vanilla)};")
@@ -138,9 +180,35 @@ def generate():
     w("    }")
     w("")
     w("    pub fn info(self) -> &'static OpInfo {")
-    w("        &VANILLA[self as usize]")
+    w("        let i = self as usize;")
+    w("        if i < VANILLA_OP_COUNT {")
+    w("            &VANILLA[i]")
+    w("        } else {")
+    w("            &EXTRA_OPS[i - VANILLA_OP_COUNT]")
+    w("        }")
+    w("    }")
+    w("")
+    w("    /// Opcode with the given QuickJS name (any supported version).")
+    w("    pub fn by_name(name: &str) -> Option<Op> {")
+    w("        Some(match name {")
+    for name, *_rest in vanilla + extra:
+        w(f"            {rust_str(name)} => Op::{camel(name)},")
+    w("            _ => return None,")
+    w("        })")
     w("    }")
     w("}")
+    w("")
+    w("/// Opcodes that only exist in older QuickJS versions.")
+    # (written the way rustfmt formats it)
+    extra_items = [f"op({rust_str(n)}, {sz}, {po}, {pu}, Fmt::{rust_fmt(fm)})" for n, sz, po, pu, fm in extra]
+    one_line = f"pub static EXTRA_OPS: [OpInfo; {len(extra)}] = [{', '.join(extra_items)}];"
+    if len(one_line) <= 120:
+        w(one_line)
+    else:
+        w(f"pub static EXTRA_OPS: [OpInfo; {len(extra)}] = [")
+        for it in extra_items:
+            w(f"    {it},")
+        w("];")
     w("")
     w("/// Stock QuickJS opcode table, indexed by opcode byte.")
     w("pub static VANILLA: [OpInfo; 256] = [")
@@ -165,6 +233,20 @@ def generate():
             w(f"    /* 0x{i:03X} */ INVALID,")
     w("];")
     w("")
+    def table(rust_name, doc, ops):
+        n = max(256, len(ops))
+        w(f"/// {doc}")
+        w(f"pub static {rust_name}: [OpInfo; {n}] = [")
+        for i in range(n):
+            if i < len(ops):
+                name, size, pop, push, fmt = ops[i]
+                w(f"    /* 0x{i:02X} */ op({rust_str(name)}, {size}, {pop}, {push}, Fmt::{rust_fmt(fmt)}),")
+            else:
+                w(f"    /* 0x{i:02X} */ INVALID,")
+        w("];")
+        w("")
+    table("OLD_VANILLA", "Opcode table of stock QuickJS up to 2023-12-09.", old_vanilla)
+    table("OLD_FRIDA", "Opcode table of Frida's fork of QuickJS up to 2023-12-09.", old_frida)
     w("/// Built-in atoms of stock QuickJS; index 0 is JS_ATOM_NULL.")
     w(f"pub static ATOMS_VANILLA: [&str; {len(atoms) + 1}] = [")
     w('    "",')
@@ -181,6 +263,22 @@ def generate():
         w(f"    {rust_str(a)},")
     w("];")
     w("")
+    # Frida inserts its atom after the same atom in every version.
+    anchor = atoms[FRIDA_EXTRA_ATOM_INDEX - 2]
+    old_frida_atoms = list(old_frida_base)
+    old_frida_atoms.insert(old_frida_base.index(anchor) + 1, FRIDA_EXTRA_ATOM)
+    for rust_name, doc, lst in (
+        ("ATOMS_OLD_VANILLA", "Built-in atoms of stock QuickJS up to 2023-12-09.", old_atoms),
+        ("ATOMS_OLD_FRIDA", "Built-in atoms of Frida's fork up to 2023-12-09 (no CONFIG_ATOMICS).",
+         old_frida_atoms),
+    ):
+        w(f"/// {doc}")
+        w(f"pub static {rust_name}: [&str; {len(lst) + 1}] = [")
+        w('    "",')
+        for a in lst:
+            w(f"    {rust_str(a)},")
+        w("];")
+        w("")
     return "\n".join(out)
 
 

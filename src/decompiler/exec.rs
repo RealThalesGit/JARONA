@@ -494,6 +494,11 @@ impl<'a> Eng<'a> {
             GetVarUndef | GetVar => self.rd(Var::Global(ins.atom), st),
             PutVar | PutVarInit | PutVarStrict => {
                 let v = self.pop(st);
+                if ins.op == PutVarStrict {
+                    // the `check_var` flag below the value
+                    let flag = self.pop(st);
+                    self.consumed.insert(flag.id);
+                }
                 self.store_var(Var::Global(ins.atom), ins.op == PutVarInit, v, false, st, out);
             }
             GetRefValue => {
@@ -755,6 +760,23 @@ impl<'a> Eng<'a> {
                 }
                 st.push(v);
             }
+            IteratorCloseReturn => {
+                // QuickJS <= 2023: iter next catch ... ret -> ret iter next catch
+                let v = self.pop(st);
+                let mut catch = None;
+                while let Some(x) = st.pop() {
+                    if matches!(self.mk_of(&x.e), Some(Mk::CatchOffset)) {
+                        catch = Some(x);
+                        break;
+                    }
+                }
+                let next = st.pop();
+                let iter = st.pop();
+                st.push(v);
+                st.extend(iter);
+                st.extend(next);
+                st.extend(catch);
+            }
             ToObject => {
                 let v = self.pop(st);
                 self.pattern_start(v, false, st);
@@ -858,7 +880,7 @@ impl<'a> Eng<'a> {
             op if binop(op).is_some() => {
                 let b = self.popx(st);
                 let a = self.popx(st);
-                self.push(st, Expr::Bin(binop(op).unwrap(), Box::new(a), Box::new(b)))
+                self.push(st, fold_bin(binop(op).unwrap(), a, b))
             }
             // Control flow is handled by the region driver.
             IfFalse | IfTrue | Goto | Catch | Gosub | Ret | ForInStart | ForInNext | WithGetVar | WithPutVar

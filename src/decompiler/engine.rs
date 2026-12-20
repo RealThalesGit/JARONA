@@ -159,6 +159,8 @@ pub struct Eng<'a> {
     pub declared_globals: HashSet<String>,
     /// Constant pool functions already decompiled (memo for methods).
     pub warnings: Vec<String>,
+    /// Instruction being decompiled (for warnings).
+    pub cur: usize,
     pub uses_tmp: Vec<String>,
     /// Natural exits of the regions being decompiled: (end index, pc).
     pub exits: Vec<(usize, u32)>,
@@ -217,6 +219,7 @@ impl<'a> Eng<'a> {
             globals: Vec::new(),
             declared_globals: HashSet::new(),
             warnings: Vec::new(),
+            cur: 0,
             uses_tmp: Vec::new(),
             exits: Vec::new(),
             funcs: Vec::new(),
@@ -441,7 +444,9 @@ impl<'a> Eng<'a> {
 
     pub fn warn(&mut self, msg: &str) {
         if self.warnings.len() < 50 {
-            self.warnings.push(msg.to_string());
+            let name = self.own_name().unwrap_or_else(|| "<anonymous>".into());
+            let pc = self.code.insns.get(self.cur).map_or(0, |x| x.pc);
+            self.warnings.push(format!("{msg} (in {name} at 0x{pc:04x})"));
         }
     }
 

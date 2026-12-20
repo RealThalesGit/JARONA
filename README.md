@@ -15,7 +15,11 @@ Version 7 is a rewrite of the original C implementation, which is kept in
   whole executable), and the C source written by `qjsc -c` / `qjsc -e`
   (detected automatically).
 - **Auto-detection**: endianness, bytecode version, the built-in atom table,
-  and the opcode numbering (stock QuickJS or Frida's fork).
+  and the opcode numbering. Supported producers: stock QuickJS 2024-01-13 and
+  later, stock QuickJS 2020-11-08 to 2023-12-09 (other opcode set, fewer
+  atoms), and Frida's fork of both eras (extra `prepareStackTrace` atom, with
+  or without Frida's temporary opcodes; the older Frida builds also leave out
+  the three `Atomics` atoms).
 - **Output modes**: text disassembly (default), JSON (`-j`), JavaScript (`-d`),
   hex dump (`-x`), statistics (`-s`) and the atom table (`-a`).
 - **Decompiler**: rebuilds the source structure:
@@ -76,8 +80,8 @@ jarona-decompile [OPTIONS] <INPUT>
   -s, --stats          Print statistics to stderr
   -a, --atoms          Print the atom table to stderr
   -x, --hex            Print a hex dump of the byte code payload
-      --vanilla        Force the vanilla QuickJS built-in atom table
-      --frida          Force Frida's QuickJS built-in atom table
+      --vanilla        Force the stock QuickJS built-in atom table (any release)
+      --frida          Force Frida's built-in atom table (any release)
   -o, --output <FILE>  Write output to a file (default: stdout)
 ```
 
@@ -147,8 +151,10 @@ tools/gen_tables.py --check   # verify it is up to date
 
 1. **Parsing.** The header gives the version and endianness. The atom table,
    then the tagged values (functions, modules, constants) are read with
-   strict bounds and depth limits. The dialect and the atom table are
-   detected per file.
+   strict bounds and depth limits. The atom table and the opcode numbering
+   are detected per file: every user atom is referenced at least once, so
+   only the right combination makes the atom references (in the metadata and
+   in the instructions) line up exactly with the file's atom table.
 2. **Decoding.** Instructions are decoded and normalised: short forms such as
    `push_1`, `get_loc0` and `if_false8` become their general form, and Frida's
    opcode numbering is mapped to stock numbering.
@@ -160,10 +166,14 @@ tools/gen_tables.py --check   # verify it is up to date
    their back edges. Conditionals are merged into `&&`/`||` chains and
    ternaries. Switch clauses, try/catch/finally and compiler idioms
    (destructuring, `yield*`, class field initialisers, iterator closing) are
-   matched directly.
+   matched directly, as are the shapes that obfuscators and QuickJS's jump
+   threading leave behind (flattened `while`/`switch` dispatchers, catch
+   handlers placed after a loop's back jump, jumps straight to a `return`).
 5. **Clean-up.** Parameter defaults, rest parameters and patterns are
    recovered from the function prologue. `while` loops with an update become
    `for`. Locals that are used but never declared get a declaration.
+   Integer arithmetic on literals is folded (`9710 * -1 + 1 * 9117 + 521 * 9`
+   becomes `4096`).
 6. **Printing.** The output is valid JavaScript with minimal parentheses.
 
 ## Testing
@@ -185,8 +195,9 @@ QJS_DIR=/path/to/quickjs sh tests/make-fixtures.sh
 ```
 
 The behavioural tests run the original source and the decompiled output with
-QuickJS and require identical output. All 39 fixtures and both module
-projects pass.
+QuickJS and require identical output. All 40 fixtures and both module
+projects pass. `tests/compat/` holds byte code from QuickJS 2023-12-09, which
+`make-fixtures.sh` does not rebuild.
 
 ## Limitations
 
@@ -195,6 +206,9 @@ projects pass.
   - `if` chains may be rewritten.
   - Block scopes are flattened. Colliding names are renamed instead.
   - Class fields are listed before methods.
+- Constant expressions such as `60 * 60 * 1000` are printed folded.
+- Warnings in the output name the function and bytecode offset they come
+  from.
 - Local names come from the bytecode. Code compiled without debug
   information, or by a minifier, keeps its short or synthetic names.
 - `with` statements and direct `eval` scope tricks are reconstructed only

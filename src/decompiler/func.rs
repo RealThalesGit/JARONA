@@ -38,7 +38,7 @@ pub fn decompile_function(prog: &Program, f: &Function, parent: Option<&Env>, ro
 impl<'a> Eng<'a> {
     /// Name to print for a function expression: only when the function
     /// can refer to itself by it.
-    fn own_name(&self) -> Option<String> {
+    pub(crate) fn own_name(&self) -> Option<String> {
         let has_self_binding =
             self.f.vardefs.iter().any(|vd| vd.var_kind == 4) || self.f.closure_vars.iter().any(|cv| cv.var_kind == 4);
         if has_self_binding {
@@ -87,7 +87,9 @@ impl<'a> Eng<'a> {
         };
         let out = decompile_function(self.prog, func, Some(&self.env), role, self.nest + 1);
         for w in out.warnings {
-            self.warn(&w);
+            if self.warnings.len() < 50 {
+                self.warnings.push(w);
+            }
         }
         let mut def = out.def;
         if role == Role::Nested && self.is_arrow(func) {

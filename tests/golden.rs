@@ -24,6 +24,13 @@ fn inputs() -> Vec<(String, PathBuf)> {
             v.push((p.file_stem().unwrap().to_string_lossy().into_owned(), p));
         }
     }
+    // byte code of other QuickJS releases (not rebuilt by make-fixtures.sh)
+    for e in std::fs::read_dir(root().join("tests/compat")).unwrap().flatten() {
+        let p = e.path();
+        if p.extension().is_some_and(|x| x == "bin") {
+            v.push((format!("compat_{}", p.file_stem().unwrap().to_string_lossy()), p));
+        }
+    }
     for e in std::fs::read_dir(root().join("tests/modules")).unwrap().flatten() {
         let p = e.path().join("main.bin");
         if p.exists() {
@@ -66,6 +73,14 @@ fn golden_outputs() {
         check(&name, &dir.join(format!("{name}.dec.js")), &dec, &mut failures);
     }
     assert!(failures.is_empty(), "golden mismatches:\n  {}", failures.join("\n  "));
+}
+
+#[test]
+fn quickjs_2023_is_detected() {
+    let buf = std::fs::read(root().join("tests/compat/quickjs-2023.bin")).unwrap();
+    let prog = parse_program(&buf, None).unwrap();
+    assert_eq!(prog.atoms.flavor.name(), "vanilla-2023");
+    assert!(prog.functions().iter().all(|f| f.dialect.name() == "vanilla-2023"));
 }
 
 #[test]

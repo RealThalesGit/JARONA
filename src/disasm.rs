@@ -608,13 +608,13 @@ pub fn stats(prog: &Program) -> String {
     let funcs = prog.functions();
     let cpool: usize = funcs.iter().map(|f| f.cpool.len()).sum();
     let bytes: usize = funcs.iter().map(|f| f.bytecode.len()).sum();
-    let frida = funcs.iter().any(|f| f.dialect == crate::bytecode::Dialect::Frida);
+    let dialect = funcs.iter().map(|f| f.dialect).find(|d| d.is_frida()).or(funcs.first().map(|f| f.dialect));
     let a = &prog.atoms;
     let mut out = String::from("; ===== Statistics =====\n");
     let _ = writeln!(out, ";   atoms:        {}", a.user.len());
     let _ = writeln!(out, ";   first_atom:   {}", a.first_atom);
     let _ = writeln!(out, ";   atom flavour: {}", a.flavor.name());
-    let _ = writeln!(out, ";   opcodes:      {}", if frida { "frida" } else { "vanilla" });
+    let _ = writeln!(out, ";   opcodes:      {}", dialect.map_or("vanilla", |d| d.name()));
     let _ = writeln!(out, ";   obj_refs:     {}", prog.obj_refs);
     let _ = writeln!(out, ";   big_endian:   {}", if prog.big_endian { "yes" } else { "no" });
     let _ = writeln!(out, ";   modules:      {}", prog.values.len());

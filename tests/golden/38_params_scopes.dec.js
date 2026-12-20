@@ -1,6 +1,6 @@
 function f(a, b, _arg2) {
   let a$1 = a;
-  let b$1 = b === undefined ? (b = a$1 * 2, b) : b;
+  let b$1 = b === undefined ? b = a$1 * 2 : b;
   let { c = b$1 + 1 } = _arg2 === undefined ? {} : _arg2;
   return [a, b, c].join();
 }

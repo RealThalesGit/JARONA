@@ -1,7 +1,11 @@
 //! Opcode tables and dialect (stock QuickJS / Frida fork) detection.
 
 use super::reader::{rd_u16, rd_u32};
-pub use super::tables::{Fmt, Op, OpInfo, ATOMS_FRIDA, ATOMS_VANILLA, FRIDA, VANILLA};
+pub use super::tables::{
+    Fmt, Op, OpInfo, ATOMS_FRIDA, ATOMS_OLD_FRIDA, ATOMS_OLD_VANILLA, ATOMS_VANILLA, FRIDA, OLD_FRIDA, OLD_VANILLA,
+    VANILLA,
+};
+use std::sync::OnceLock;
 
 /// First and last opcode number of the 19 temporary opcodes that Frida's
 /// fork keeps in its opcode space.
@@ -12,10 +16,14 @@ pub const TEMP_OPCODE_COUNT: u16 = 19;
 /// The opcode numbering used by a byte code body.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dialect {
-    /// Stock QuickJS.
+    /// Stock QuickJS 2024-01-13 and later.
     Vanilla,
-    /// Frida's QuickJS fork.
+    /// Frida's QuickJS fork, 2024 opcode set.
     Frida,
+    /// Stock QuickJS up to 2023-12-09.
+    OldVanilla,
+    /// Frida's QuickJS fork, opcode set of 2023-12-09 and earlier.
+    OldFrida,
 }
 
 impl Dialect {
@@ -23,7 +31,21 @@ impl Dialect {
         match self {
             Dialect::Vanilla => "vanilla",
             Dialect::Frida => "frida",
+            Dialect::OldVanilla => "vanilla-2023",
+            Dialect::OldFrida => "frida-2023",
         }
+    }
+
+    pub const ALL: [Dialect; 4] = [Dialect::Vanilla, Dialect::Frida, Dialect::OldVanilla, Dialect::OldFrida];
+
+    /// Frida's numbering (temporary opcodes kept in the opcode space).
+    pub fn is_frida(self) -> bool {
+        matches!(self, Dialect::Frida | Dialect::OldFrida)
+    }
+
+    /// Opcode set of QuickJS 2023-12-09 and earlier.
+    pub fn is_old(self) -> bool {
+        matches!(self, Dialect::OldVanilla | Dialect::OldFrida)
     }
 
     /// Description of an opcode byte.  Unused slots have `size == 0`.
@@ -31,7 +53,15 @@ impl Dialect {
         match self {
             Dialect::Vanilla => &VANILLA[op as usize],
             Dialect::Frida => &FRIDA[op as usize],
+            Dialect::OldVanilla => &OLD_VANILLA[op as usize],
+            Dialect::OldFrida => &OLD_FRIDA[op as usize],
         }
+    }
+
+    /// Whether an opcode byte is one of the temporary (phase 1) opcodes
+    /// that only Frida's numbering keeps.
+    pub fn is_temp(self, op: u8) -> bool {
+        self.is_frida() && self.info(op).size > 0 && Op::by_name(self.info(op).name).is_none()
     }
 }
 
@@ -52,7 +82,7 @@ pub fn label_target(info: &OpInfo, bc: &[u8], pc: usize, be: bool) -> Option<i64
 
 /// Walk a byte code body with one opcode table and rate how plausible the
 /// decoding is (higher is better).
-fn score_walk(dialect: Dialect, bc: &[u8], be: bool) -> i32 {
+pub fn score_walk(dialect: Dialect, bc: &[u8], be: bool) -> i32 {
     let len = bc.len();
     if len == 0 {
         return 0;
@@ -69,7 +99,7 @@ fn score_walk(dialect: Dialect, bc: &[u8], be: bool) -> i32 {
             pos += 1;
             continue;
         }
-        if dialect == Dialect::Frida && (TEMP_OPCODE_FIRST..=TEMP_OPCODE_LAST).contains(&(op as u16)) {
+        if dialect.is_temp(op) {
             n_temp += 1;
         }
         if pos + info.size as usize > len {
@@ -126,14 +156,16 @@ pub fn detect_dialect(bc: &[u8], be: bool) -> Dialect {
 /// Map an opcode byte of a dialect onto the stock QuickJS opcode, folding
 /// Frida's temporary opcodes onto their stock equivalents where one exists.
 pub fn normalize_op(dialect: Dialect, op: u8) -> Option<Op> {
-    match dialect {
-        Dialect::Vanilla => Op::from_vanilla(op),
-        Dialect::Frida => {
-            let o = op as u16;
-            if o < TEMP_OPCODE_FIRST {
-                Op::from_vanilla(op)
-            } else if o <= TEMP_OPCODE_LAST {
-                match FRIDA[op as usize].name {
+    static MAPS: OnceLock<[[Option<Op>; 256]; 4]> = OnceLock::new();
+    let maps = MAPS.get_or_init(|| {
+        let mut maps = [[None; 256]; 4];
+        for (map, d) in maps.iter_mut().zip(Dialect::ALL) {
+            for (b, slot) in map.iter_mut().enumerate() {
+                let info = d.info(b as u8);
+                if info.size == 0 {
+                    continue;
+                }
+                *slot = match info.name {
                     "scope_get_var_undef" => Some(Op::GetVarUndef),
                     "scope_get_var" | "scope_get_var_checkthis" => Some(Op::GetVar),
                     "scope_put_var" => Some(Op::PutVar),
@@ -141,13 +173,14 @@ pub fn normalize_op(dialect: Dialect, op: u8) -> Option<Op> {
                     "scope_put_var_init" => Some(Op::PutVarInit),
                     "get_field_opt_chain" => Some(Op::GetField),
                     "get_array_el_opt_chain" => Some(Op::GetArrayEl),
-                    _ => None,
-                }
-            } else {
-                Op::from_vanilla((o - TEMP_OPCODE_COUNT) as u8)
+                    name => Op::by_name(name),
+                };
             }
         }
-    }
+        maps
+    });
+    let k = Dialect::ALL.iter().position(|&d| d == dialect).unwrap_or(0);
+    maps[k][op as usize]
 }
 
 #[cfg(test)]
@@ -162,6 +195,23 @@ mod tests {
         for (i, info) in VANILLA.iter().enumerate().take(super::super::tables::VANILLA_OP_COUNT) {
             assert_eq!(Op::from_vanilla(i as u8).unwrap() as usize, i);
             assert!(info.size > 0, "{}", info.name);
+        }
+    }
+
+    #[test]
+    fn old_dialects_decode() {
+        // QuickJS 2023: `iterator_close_return` exists, `get_loc_checkthis` does not
+        let icr = (0..=255u8).find(|&b| OLD_VANILLA[b as usize].name == "iterator_close_return").unwrap();
+        assert_eq!(normalize_op(Dialect::OldVanilla, icr), Some(Op::IteratorCloseReturn));
+        assert!(!OLD_VANILLA.iter().any(|i| i.name == "get_loc_checkthis"));
+        for d in Dialect::ALL {
+            for b in 0..=255u8 {
+                if let Some(op) = normalize_op(d, b) {
+                    if !d.is_temp(b) {
+                        assert_eq!(op.info().name, d.info(b).name);
+                    }
+                }
+            }
         }
     }
 

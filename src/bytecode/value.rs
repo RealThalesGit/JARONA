@@ -1,7 +1,7 @@
 //! Parser for the QuickJS object serialisation format (`JS_WriteObject`).
 
 use super::jsstring::JsString;
-use super::opcodes::{detect_dialect, Dialect, Fmt, ATOMS_FRIDA, ATOMS_VANILLA};
+use super::opcodes::{detect_dialect, Dialect, Fmt, ATOMS_FRIDA, ATOMS_OLD_FRIDA, ATOMS_OLD_VANILLA, ATOMS_VANILLA};
 use super::reader::{rd_u32, wr_u32, PResult, ParseError, Reader};
 
 pub const MAX_ATOMS: usize = 1 << 20;
@@ -19,8 +19,14 @@ pub const ATOM_TAG_INT: u32 = 1 << 31;
 /// Which built-in atom table the producing runtime used.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Flavor {
+    /// Stock QuickJS 2024-01-13 and later.
     Vanilla,
+    /// Frida's fork (one extra atom), 2024 atom set.
     Frida,
+    /// Stock QuickJS up to 2023-12-09.
+    OldVanilla,
+    /// Frida's fork, atom set of 2023-12-09 and earlier.
+    OldFrida,
 }
 
 impl Flavor {
@@ -28,22 +34,35 @@ impl Flavor {
         match self {
             Flavor::Vanilla => "vanilla",
             Flavor::Frida => "frida",
+            Flavor::OldVanilla => "vanilla-2023",
+            Flavor::OldFrida => "frida-2023",
+        }
+    }
+
+    /// Atom flavour and opcode numberings of the same QuickJS release.
+    fn candidates(self) -> [Dialect; 2] {
+        match self {
+            Flavor::Vanilla | Flavor::Frida => [Dialect::Vanilla, Dialect::Frida],
+            Flavor::OldVanilla | Flavor::OldFrida => [Dialect::OldVanilla, Dialect::OldFrida],
+        }
+    }
+
+    fn table(self) -> &'static [&'static str] {
+        match self {
+            Flavor::Vanilla => &ATOMS_VANILLA,
+            Flavor::Frida => &ATOMS_FRIDA,
+            Flavor::OldVanilla => &ATOMS_OLD_VANILLA,
+            Flavor::OldFrida => &ATOMS_OLD_FRIDA,
         }
     }
 
     /// `JS_ATOM_END` of the runtime: the first user atom index.
     pub fn first_atom(self) -> u32 {
-        match self {
-            Flavor::Vanilla => ATOMS_VANILLA.len() as u32,
-            Flavor::Frida => ATOMS_FRIDA.len() as u32,
-        }
+        self.table().len() as u32
     }
 
     fn builtin(self, idx: u32) -> Option<&'static str> {
-        let t: &[&str] = match self {
-            Flavor::Vanilla => &ATOMS_VANILLA,
-            Flavor::Frida => &ATOMS_FRIDA,
-        };
+        let t = self.table();
         if idx == 0 {
             return None;
         }
@@ -329,9 +348,13 @@ struct Parser<'a> {
     blob_atom_count: u32,
     blob_atom_base: u32,
     max_user_ref: Option<u32>,
+    /// A byte code atom operand points past the blob's atom table.
+    bc_atom_oob: bool,
     obj_refs: usize,
     func_count: usize,
     depth: usize,
+    /// Opcode numbering forced for every function (None: detect).
+    dialect: Option<Dialect>,
 }
 
 impl<'a> Parser<'a> {
@@ -353,6 +376,7 @@ impl<'a> Parser<'a> {
         self.blob_atom_base = self.atoms.user.len() as u32;
         self.blob_atom_count = count as u32;
         self.max_user_ref = None;
+        self.bc_atom_oob = false;
         for _ in 0..count {
             let s = self.string()?;
             self.atoms.user.push(s);
@@ -416,12 +440,11 @@ impl<'a> Parser<'a> {
     }
 
     /// Byte code atom operands hold blob-local indices: shift them into the
-    /// arena (only needed from the second blob on).
-    fn patch_bytecode_atoms(&self, bc: &mut [u8], dialect: Dialect) {
+    /// arena (only needed from the second blob on).  They also count for
+    /// the atom-table consistency check: some user atoms are referenced only
+    /// from instructions.
+    fn patch_bytecode_atoms(&mut self, bc: &mut [u8], dialect: Dialect) {
         let base = self.blob_atom_base;
-        if base == 0 {
-            return;
-        }
         let first = self.atoms.first_atom;
         let be = self.r.big_endian;
         let mut pc = 0;
@@ -433,7 +456,15 @@ impl<'a> Parser<'a> {
             if matches!(info.fmt, Fmt::atom | Fmt::atom_u8 | Fmt::atom_u16 | Fmt::atom_label_u8 | Fmt::atom_label_u16) {
                 let v = rd_u32(&bc[pc + 1..], be);
                 if v & ATOM_TAG_INT == 0 && v >= first {
-                    wr_u32(&mut bc[pc + 1..], v + base, be);
+                    let rel = v - first;
+                    if rel >= self.blob_atom_count {
+                        self.bc_atom_oob = true;
+                    } else {
+                        self.max_user_ref = Some(self.max_user_ref.map_or(rel, |m| m.max(rel)));
+                    }
+                    if base != 0 {
+                        wr_u32(&mut bc[pc + 1..], v + base, be);
+                    }
                 }
             }
             pc += info.size as usize;
@@ -500,7 +531,7 @@ impl<'a> Parser<'a> {
             });
         }
         let mut bytecode = self.r.bytes(byte_code_len)?.to_vec();
-        let dialect = detect_dialect(&bytecode, self.r.big_endian);
+        let dialect = self.dialect.unwrap_or_else(|| detect_dialect(&bytecode, self.r.big_endian));
         self.patch_bytecode_atoms(&mut bytecode, dialect);
 
         let debug = if flags.has_debug {
@@ -532,8 +563,8 @@ impl<'a> Parser<'a> {
         for _ in 0..cpool_count {
             let v = self.value()?;
             if let Value::Function(child) = &v {
-                if child.dialect == Dialect::Frida {
-                    func.dialect = Dialect::Frida;
+                if child.dialect.is_frida() && !func.dialect.is_frida() {
+                    func.dialect = child.dialect;
                 }
             }
             func.cpool.push(v);
@@ -797,7 +828,7 @@ fn bigdecimal_digits(raw: &[u8]) -> String {
 }
 
 fn propagate_frida(f: &mut Function) -> bool {
-    let mut any = f.dialect == Dialect::Frida;
+    let mut any = f.dialect.is_frida();
     for v in &mut f.cpool {
         if let Value::Function(c) = v {
             any |= propagate_frida(c);
@@ -807,7 +838,9 @@ fn propagate_frida(f: &mut Function) -> bool {
 }
 
 fn set_frida(f: &mut Function) {
-    f.dialect = Dialect::Frida;
+    if !f.dialect.is_frida() {
+        f.dialect = if f.dialect.is_old() { Dialect::OldFrida } else { Dialect::Frida };
+    }
     for v in &mut f.cpool {
         if let Value::Function(c) = v {
             set_frida(c);
@@ -815,13 +848,25 @@ fn set_frida(f: &mut Function) {
     }
 }
 
-fn parse_with_flavor(buf: &[u8], flavor: Flavor, strict: bool) -> PResult<Program> {
+fn parse_with(buf: &[u8], flavor: Flavor, dialect: Option<Dialect>, strict: bool) -> PResult<Program> {
+    parse_with_first(buf, flavor, flavor.first_atom(), dialect, strict)
+}
+
+fn parse_with_first(
+    buf: &[u8],
+    flavor: Flavor,
+    first_atom: u32,
+    dialect: Option<Dialect>,
+    strict: bool,
+) -> PResult<Program> {
     let mut p = Parser {
         r: Reader::new(buf),
-        atoms: AtomTable { user: Vec::new(), first_atom: flavor.first_atom(), flavor },
+        atoms: AtomTable { user: Vec::new(), first_atom, flavor },
         blob_atom_count: 0,
         blob_atom_base: 0,
         max_user_ref: None,
+        bc_atom_oob: false,
+        dialect,
         obj_refs: 0,
         func_count: 0,
         depth: 0,
@@ -848,7 +893,7 @@ fn parse_with_flavor(buf: &[u8], flavor: Flavor, strict: bool) -> PResult<Progra
         // Every atom of a blob's table is referenced at least once, so the
         // highest user atom index must be count - 1.  A mismatch means the
         // built-in atom table guess is wrong.
-        if strict && p.blob_atom_count > 0 && p.max_user_ref != Some(p.blob_atom_count - 1) {
+        if strict && p.blob_atom_count > 0 && (p.bc_atom_oob || p.max_user_ref != Some(p.blob_atom_count - 1)) {
             return p.err("atom table does not match the built-in atom flavour");
         }
         version = ver;
@@ -863,7 +908,7 @@ fn parse_with_flavor(buf: &[u8], flavor: Flavor, strict: bool) -> PResult<Progra
             Value::Module(m) => &mut m.func,
             _ => continue,
         };
-        if propagate_frida(f) {
+        if dialect.is_none() && propagate_frida(f) {
             set_frida(f);
         }
     }
@@ -888,18 +933,48 @@ pub fn parse_program(buf: &[u8], force: Option<Flavor>) -> PResult<Program> {
 const PARSER_STACK: usize = 256 * 1024 * 1024;
 
 fn parse_program_inner(buf: &[u8], force: Option<Flavor>) -> PResult<Program> {
-    if let Some(f) = force {
-        return parse_with_flavor(buf, f, false);
+    // A file comes from one runtime: one built-in atom table and one opcode
+    // numbering.  Every user atom is referenced at least once, so only the
+    // right combination makes the atom references line up exactly (see
+    // `parse_with`); stock QuickJS is tried first.
+    let flavors: &[Flavor] = match force {
+        Some(Flavor::Vanilla | Flavor::OldVanilla) => &[Flavor::Vanilla, Flavor::OldVanilla],
+        Some(Flavor::Frida | Flavor::OldFrida) => &[Flavor::Frida, Flavor::OldFrida],
+        None => &[Flavor::Vanilla, Flavor::Frida, Flavor::OldVanilla, Flavor::OldFrida],
+    };
+    let mut consistent: Vec<Program> = Vec::new();
+    for &fl in flavors {
+        for d in fl.candidates() {
+            if let Ok(p) = parse_with(buf, fl, Some(d), true) {
+                consistent.push(p);
+            }
+        }
     }
-    let first = parse_with_flavor(buf, Flavor::Vanilla, true);
-    if first.is_ok() {
-        return first;
+    if !consistent.is_empty() {
+        // Several candidates: keep the one whose instructions decode best.
+        let best = (0..consistent.len()).max_by_key(|&k| (dialect_score(&consistent[k]), usize::MAX - k)).unwrap_or(0);
+        return Ok(consistent.swap_remove(best));
     }
-    if let Ok(p) = parse_with_flavor(buf, Flavor::Frida, true) {
+    // Nothing is fully consistent (unusual runtime, damaged file): best
+    // effort with per-function dialect detection.
+    let fl = match force {
+        Some(Flavor::OldVanilla) => Flavor::Vanilla,
+        Some(Flavor::OldFrida) => Flavor::Frida,
+        other => other.unwrap_or(Flavor::Vanilla),
+    };
+    let first = parse_with(buf, fl, None, true);
+    if first.is_ok() || force.is_some() {
+        return first.or_else(|_| parse_with(buf, fl, None, false));
+    }
+    if let Ok(p) = parse_with(buf, Flavor::Frida, None, true) {
         return Ok(p);
     }
-    // Neither flavour is consistent: still give a best-effort result.
-    parse_with_flavor(buf, Flavor::Vanilla, false).or(first)
+    parse_with(buf, Flavor::Vanilla, None, false).or(first)
+}
+
+/// How cleanly every function decodes under the dialect it was read with.
+fn dialect_score(p: &Program) -> i64 {
+    p.functions().iter().map(|f| super::opcodes::score_walk(f.dialect, &f.bytecode, p.big_endian) as i64).sum()
 }
 
 #[cfg(test)]

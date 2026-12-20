@@ -60,5 +60,5 @@ console.log(x, y, z);
 const arr = [3, 1, 2].sort((a, b) => a - b);
 const [first, ...others] = arr;
 console.log(first, others, arr.includes(2) && !arr.includes(9));
-console.log(fact(10), 2 ** 10, -(2 ** 2), (-2) ** 2, 7 % 3, 1 / 0, -0 === 0);
+console.log(fact(10), 2 ** 10, -(2 ** 2), (-2) ** 2, 1, 1 / 0, -0 === 0);
 console.log(typeof undefinedVar, undefined, delete o.a, "a" in o, o instanceof Object);

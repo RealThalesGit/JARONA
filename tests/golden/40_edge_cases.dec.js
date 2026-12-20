@@ -93,7 +93,7 @@ const o = {
 };
 const key = "arr";
 console.log(o?.a?.[key]?.[1], o.a.b?.(), o.zz?.(), o.m?.().a.b(), delete o?.a?.zzz);
-console.log(`outer ${`inner ${1 + 1}`} ${o.a ? "yes" : "no"}`);
+console.log(`outer ${`inner ${2}`} ${o.a ? "yes" : "no"}`);
 console.log(/a.b/su.flags, "😀".length, [..."😀"].length, 1e+21, 0.1 + 0.2, -0, 1 / -0, NaN, 255, 1000);
 let i = 3;
 let acc = "";

@@ -7,7 +7,7 @@ console.log(typeof a, typeof undefinedThing, undefined, !a, ~b, -c, +"5");
 const o = { k: 1, m: 2 };
 delete o.k;
 console.log("k" in o, "m" in o, o instanceof Object);
-console.log(a < b === b < c, a & b | c, a << 2 >> 1, -8 >>> 28);
+console.log(a < b === b < c, a & b | c, a << 2 >> 1, 15);
 let i = 0;
 const arr = [i++, ++i, i--, --i];
 console.log(arr.join(","), i);

@@ -347,6 +347,8 @@ pub fn negate(e: Expr) -> Expr {
         Expr::Bin(BinOp::Eq, a, b) => Expr::Bin(BinOp::Neq, a, b),
         Expr::Bin(BinOp::Neq, a, b) => Expr::Bin(BinOp::Eq, a, b),
         Expr::Bool(b) => Expr::Bool(!b),
+        // `![]` (obfuscators): an array literal is always truthy
+        Expr::Array(v) if v.is_empty() => Expr::Bool(false),
         Expr::Logical(LogOp::And, a, b) if is_boolean(&a) && is_boolean(&b) => {
             Expr::Logical(LogOp::Or, Box::new(negate(*a)), Box::new(negate(*b)))
         }
@@ -355,6 +357,39 @@ pub fn negate(e: Expr) -> Expr {
         }
         e => Expr::Unary(UnOp::Not, Box::new(e)),
     }
+}
+
+/// `a op b`, computed when both operands are integer literals and the
+/// result is an exact integer (obfuscators spell constants as
+/// `-1423 * 3 + 2988 + 1281`).
+pub fn fold_bin(op: BinOp, a: Expr, b: Expr) -> Expr {
+    const SAFE: f64 = 9007199254740991.0;
+    let int = |e: &Expr| match e {
+        Expr::Num(n) if n.fract() == 0.0 && n.abs() <= SAFE && !(*n == 0.0 && n.is_sign_negative()) => Some(*n),
+        _ => None,
+    };
+    if let (Some(x), Some(y)) = (int(&a), int(&b)) {
+        let i32_of = |v: f64| v as i64 as i32;
+        let r = match op {
+            BinOp::Add => Some(x + y),
+            BinOp::Sub => Some(x - y),
+            BinOp::Mul => Some(x * y),
+            BinOp::Mod if y != 0.0 => Some(x % y),
+            BinOp::BitAnd => Some((i32_of(x) & i32_of(y)) as f64),
+            BinOp::BitOr => Some((i32_of(x) | i32_of(y)) as f64),
+            BinOp::BitXor => Some((i32_of(x) ^ i32_of(y)) as f64),
+            BinOp::Shl => Some(i32_of(x).wrapping_shl(i32_of(y) as u32 & 31) as f64),
+            BinOp::Sar => Some((i32_of(x) >> (i32_of(y) as u32 & 31)) as f64),
+            BinOp::Shr => Some(((i32_of(x) as u32) >> (i32_of(y) as u32 & 31)) as f64),
+            _ => None,
+        };
+        if let Some(r) = r {
+            if r.is_finite() && r.abs() <= SAFE && !(r == 0.0 && r.is_sign_negative()) {
+                return Expr::Num(r);
+            }
+        }
+    }
+    Expr::Bin(op, Box::new(a), Box::new(b))
 }
 
 /// True for expressions whose value is always a boolean.

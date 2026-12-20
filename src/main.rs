@@ -18,7 +18,8 @@ use jarona::{decompiler, disasm};
         - raw QuickJS byte code, QBCF-embedded byte code and the C source\n    \
           written by `qjsc -c` / `qjsc -e`\n  \
         - big-endian vs little-endian, byte code version\n  \
-        - vanilla vs Frida built-in atom table and opcode numbering\n\n\
+        - built-in atom table and opcode numbering: stock QuickJS or Frida's\n    \
+          fork, 2024 releases or 2020-11..2023-12 releases\n\n\
         Examples:\n  \
         jarona-decompile test.bin                 # disassemble raw byte code\n  \
         jarona-decompile -c program               # extract QBCF from a binary\n  \
@@ -45,10 +46,10 @@ struct Cli {
     /// Print a hex dump of the byte code payload
     #[arg(short = 'x', long)]
     hex: bool,
-    /// Force the vanilla QuickJS built-in atom table
+    /// Force the stock QuickJS built-in atom table (any release)
     #[arg(long, conflicts_with = "frida")]
     vanilla: bool,
-    /// Force Frida's QuickJS built-in atom table
+    /// Force Frida's built-in atom table (any release)
     #[arg(long)]
     frida: bool,
     /// Write output to a file (default: stdout)
