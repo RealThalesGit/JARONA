@@ -16,6 +16,8 @@ pub mod names;
 pub mod passes;
 pub mod printer;
 mod rename;
+mod stripped;
+pub use stripped::restore_stripped_slots;
 
 use ast::*;
 use engine::Role;
@@ -42,52 +44,6 @@ pub fn decompile_program_checked(prog: &Program) -> Option<String> {
     })
 }
 
-/// Stripped QuickJS functions retain slot counts and capture indices. Restore
-/// anonymous slots for naming only, leaving the disassembler's metadata intact.
-pub fn restore_stripped_slots(prog: &mut Program) {
-    use crate::bytecode::value::VarDef;
-    fn restore(f: &mut Function, budget: &mut usize) {
-        let count = usize::from(f.arg_count) + usize::from(f.var_count);
-        if f.vardefs.is_empty() && count <= *budget && count <= 4096 {
-            *budget -= count;
-            f.vardefs.resize(
-                count,
-                VarDef {
-                    name: 0,
-                    scope_level: 0,
-                    scope_next: -1,
-                    var_kind: 0,
-                    is_const: false,
-                    is_lexical: false,
-                    is_captured: false,
-                },
-            );
-        }
-        for value in &mut f.cpool {
-            if let Value::Function(child) = value {
-                restore(child, budget);
-                for cv in &child.closure_vars {
-                    if cv.is_local && cv.var_idx >= 0 {
-                        let base = if cv.is_arg { 0 } else { usize::from(f.arg_count) };
-                        if let Some(v) = f.vardefs.get_mut(base + cv.var_idx as usize) {
-                            v.is_captured = true;
-                        }
-                    }
-                }
-            }
-        }
-    }
-    // a file bounds what it can ask for; code read from memory has no size
-    let mut budget = if prog.size == 0 { 1 << 18 } else { prog.size.min(1 << 18) };
-    for v in &mut prog.values {
-        match v {
-            Value::Module(m) => restore(&mut m.func, &mut budget),
-            Value::Function(f) => restore(f, &mut budget),
-            _ => {}
-        }
-    }
-}
-
 fn decompile_program_inner(prog: &Program) -> String {
     let mut out = String::new();
     let n_values = prog.values.len();
@@ -100,7 +56,9 @@ fn decompile_program_inner(prog: &Program) -> String {
                 out.push_str(&decompile_script(prog, f));
             }
             Value::Module(m) => {
-                out.push_str(&format!("/* ===== Module: {} ===== */\n", prog.atoms.text(m.name)));
+                if m.name != 0 {
+                    out.push_str(&format!("/* ===== Module: {} ===== */\n", prog.atoms.text(m.name)));
+                }
                 out.push_str(&decompile_module(prog, m));
             }
             other => {

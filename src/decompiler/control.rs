@@ -1534,35 +1534,51 @@ impl<'a> Eng<'a> {
                 update = None;
             }
         }
-        let cont_pc = match update {
-            Some(u) => self.pc(u),
-            None => self.pc(h),
-        };
-        self.ctxs.push(Brk {
-            break_pc: Some(exit_pc),
-            cont_pc: Some(cont_pc),
-            label: None,
-            used_label: false,
-            is_loop: true,
-            head_pc: None,
-        });
-        let mut body = Vec::new();
-        if tail {
-            // the body runs on past the back jump; falling off its end
-            // leaves the loop
-            let body_end = self.idx(exit_pc);
-            if self.region_exit(body_start, body_end, st.clone(), exit_pc, &mut body).is_some() {
-                body.push(Stmt::Break(None));
+        let (body, us, ctx) = loop {
+            let snap = self.save();
+            let tmps = (self.uses_tmp.len(), self.tmp_count);
+            let cont_pc = self.pc(update.unwrap_or(h));
+            self.ctxs.push(Brk {
+                break_pc: Some(exit_pc),
+                cont_pc: Some(cont_pc),
+                label: None,
+                used_label: false,
+                is_loop: true,
+                head_pc: None,
+            });
+            let mut body = Vec::new();
+            if tail {
+                // the body runs on past the back jump; falling off its end
+                // leaves the loop
+                let body_end = self.idx(exit_pc);
+                if self.region_exit(body_start, body_end, st.clone(), exit_pc, &mut body).is_some() {
+                    body.push(Stmt::Break(None));
+                }
+            } else {
+                // an open loop's last instruction belongs to the nested loop
+                let body_end = update.unwrap_or(if open { b + 1 } else { b });
+                let _ = self.region_exit(body_start, body_end, st.clone(), cont_pc, &mut body);
             }
-        } else {
-            // an open loop's last instruction belongs to the nested loop
-            let body_end = update.unwrap_or(if open { b + 1 } else { b });
-            let _ = self.region_exit(body_start, body_end, st.clone(), cont_pc, &mut body);
-        }
-        let mut upd = None;
-        if let Some(u) = update {
             let mut us = Vec::new();
-            let _ = self.region(u, b, st.clone(), &mut us);
+            if let Some(u) = update {
+                let _ = self.region(u, b, st.clone(), &mut us);
+            }
+            let ctx = self.ctxs.pop().unwrap();
+            // what uses the body's own variables is no update but the end of
+            // the body, so nothing `continue`s there
+            let own = super::passes::bound_to_block(&body, &us);
+            if own > 0 && super::passes::has_own_continue(&body) {
+                self.restore(snap);
+                self.uses_tmp.truncate(tmps.0);
+                self.tmp_count = tmps.1;
+                update = None;
+                continue;
+            }
+            body.extend(us.drain(..own));
+            break (body, us, ctx);
+        };
+        let mut upd = None;
+        if update.is_some() {
             if us.iter().any(|s| !matches!(s, Stmt::Expr(_))) {
                 self.warn("statements dropped from a for-loop update");
             }
@@ -1577,7 +1593,6 @@ impl<'a> Eng<'a> {
                 upd = Some(if exprs.len() == 1 { exprs.into_iter().next().unwrap() } else { Expr::Seq(exprs) });
             }
         }
-        let ctx = self.ctxs.pop().unwrap();
         let stmt = match upd {
             Some(u) => Stmt::For(None, cond, Some(u), body),
             None => Stmt::While(cond.unwrap_or(Expr::Bool(true)), body),

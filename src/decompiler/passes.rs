@@ -301,6 +301,29 @@ pub fn used_ids(body: &[Stmt]) -> HashSet<String> {
     set
 }
 
+/// Names that `body` declares for itself alone.
+fn block_names(body: &[Stmt]) -> HashSet<String> {
+    let mut names = HashSet::new();
+    for s in body {
+        match s {
+            Stmt::Decl(kind, ds) if *kind != DeclKind::Var => {
+                names.extend(ds.iter().flat_map(|(p, _)| super::exec::pattern_names(p)));
+            }
+            Stmt::Class(c) => names.extend(c.name.clone()),
+            _ => {}
+        }
+    }
+    names
+}
+
+/// How many of the statements `next`, up to the last that uses a name
+/// declared in the block `body`, must stay in that block.
+pub fn bound_to_block(body: &[Stmt], next: &[Stmt]) -> usize {
+    let names = block_names(body);
+    let uses = |s: &Stmt| !used_ids(std::slice::from_ref(s)).is_disjoint(&names);
+    next.iter().rposition(uses).map_or(0, |k| k + 1)
+}
+
 /// Mutable walk over nested statement lists.
 pub fn walk_blocks_mut(body: &mut Vec<Stmt>, f: &mut dyn FnMut(&mut Vec<Stmt>)) {
     for s in body.iter_mut() {
@@ -544,6 +567,15 @@ fn is_written(params: &[Param], body: &[Stmt], skip: usize, name: &str) -> bool 
 
 fn prologue_params(eng: &Eng, params: &mut [Param], body: &mut Vec<Stmt>) {
     let names: Vec<String> = params.iter().map(|p| single_target(&p.pat).unwrap_or("").to_string()).collect();
+    // With a default anywhere, QuickJS copies every parameter before the body
+    // starts: the first copy of each is the parameter itself.
+    let all_copied = body.iter().any(|s| match s {
+        Stmt::Decl(_, ds) => {
+            ds.iter().any(|(_, v)| v.as_ref().is_some_and(|v| names.iter().any(|n| default_of(v, n).is_some())))
+        }
+        _ => false,
+    });
+    let mut copied = vec![false; params.len()];
     let k = 0;
     while k < body.len() {
         if let Some((name, value)) = default_statement(&body[k]) {
@@ -615,12 +647,13 @@ fn prologue_params(eng: &Eng, params: &mut [Param], body: &mut Vec<Stmt>) {
         if arg.starts_with(&format!("_arg{}_", eng.f.index)) && mentions(params, body, k, &arg) {
             let Some(copy) = copy else { break };
             if eng.f.flags.has_simple_parameter_list
-                || is_written(params, body, k, &copy)
-                || is_written(params, body, k, &arg)
+                || ((!all_copied || copied[i])
+                    && (is_written(params, body, k, &copy) || is_written(params, body, k, &arg)))
             {
                 break;
             }
             // two names for one value
+            copied[i] = true;
             body.remove(k);
             super::rename::rename(body, &copy, &arg);
             for p in params.iter_mut() {
@@ -800,6 +833,7 @@ fn while_to_for(body: &mut Vec<Stmt>, mergeable: &HashSet<String>) {
     let mut k = 0;
     while k < body.len() {
         let convert = match &body[k] {
+            Stmt::While(_, b) if bound_to_block(b, &b[b.len().saturating_sub(1)..]) > 0 => false,
             Stmt::While(c, b) if b.len() >= 2 && !has_own_continue(b) => match b.last() {
                 Some(Stmt::Expr(e)) => updated_var(e).is_some_and(|n| {
                     let mut seen = false;

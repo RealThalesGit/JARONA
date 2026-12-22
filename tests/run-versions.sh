@@ -10,6 +10,7 @@
 #
 # Usage:
 #   tests/run-versions.sh /path/to/quickjs-2025-09-13 /path/to/quickjs-2026-06-04
+#   STRIP=1 tests/run-versions.sh ...    without debug information (no local names)
 #
 set -u
 
@@ -34,7 +35,15 @@ EXTRACT=$TMP/extract_bytecode
 ${CC:-cc} -O2 -o "$EXTRACT" tests/extract_bytecode.c || exit 1
 
 # source positions in stack traces depend on the layout only
-strip_pos() { printf '%s\n' "$1" | sed -E '/^[[:space:]]+at /s/:[0-9]+(:[0-9]+)?\)$/)/'; }
+# (and without debug information there are none, nor variable names)
+strip_pos() {
+    printf '%s\n' "$1" | sed -E '/^[[:space:]]+at /s/:[0-9]+(:[0-9]+)?\)$/)/' |
+        if [ -n "${STRIP:-}" ]; then
+            sed -E '/^[[:space:]]+at /d; s/(ReferenceError: ).* is not initialized/\1not initialized/'
+        else
+            cat
+        fi
+}
 
 compile_error() {
     if grep -q 'SyntaxError:' "$w/qjsc.err"; then
@@ -56,7 +65,13 @@ for dir in "$@"; do
     PASS=0
     FAIL=0
     SKIP=0
-    echo "== $(basename "$dir")"
+    # QuickJS 2025 replaced the directive by an option of qjsc
+    sflag=""
+    directive=""
+    if [ -n "${STRIP:-}" ]; then
+        if "$QJSC" -h 2>&1 | grep -qE '^-s '; then sflag=-s; else directive='"use strip";'; fi
+    fi
+    echo "== $(basename "$dir")${STRIP:+, stripped}"
     # Keep generated modules and bytecode isolated between compilers.
     work=$(mktemp -d "$TMP/build.XXXXXX") || exit 1
     for js in "$FIX"/*.js tests/compat/quickjs-legacy.js; do
@@ -69,10 +84,10 @@ for dir in "$@"; do
         fi
         w=$work/$name
         mkdir -p "$w"
-        cp "$js" "$w/$name.js"
+        { printf %s "$directive" && cat "$js"; } >"$w/$name.js"
         # qjsc -c writes the byte code as a C array; the module flag keeps
         # imports and exports
-        if ! (cd "$w" && "$QJSC" -c $( [ $is_module = 1 ] && echo -m ) -o "$name.c" "$name.js") >"$w/qjsc.err" 2>&1; then
+        if ! (cd "$w" && "$QJSC" $sflag -c $( [ $is_module = 1 ] && echo -m ) -o "$name.c" "$name.js") >"$w/qjsc.err" 2>&1; then
             compile_error
             continue
         fi
@@ -105,7 +120,7 @@ for dir in "$@"; do
         w=$work/mod-$name
         mkdir -p "$w/orig" "$w/src"
         cp "$mdir"/*.js "$w/orig/"
-        if ! (cd "$w/orig" && "$QJSC" -m -c -o main.c main.js) >"$w/qjsc.err" 2>&1; then
+        if ! (cd "$w/orig" && "$QJSC" $sflag -m -c -o main.c main.js) >"$w/qjsc.err" 2>&1; then
             compile_error
             continue
         fi

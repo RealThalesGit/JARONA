@@ -314,7 +314,7 @@ impl<'a> Eng<'a> {
         let atoms = &self.prog.atoms;
         let f = self.f;
         let mut names: Vec<String> = Vec::with_capacity(f.vardefs.len());
-        let anonymous = f.vardefs.iter().all(|v| v.name == 0);
+        let anonymous = !f.flags.has_debug || f.vardefs.iter().all(|v| v.name == 0);
         for (i, vd) in f.vardefs.iter().enumerate() {
             let raw = if vd.name == 0 { String::new() } else { atoms.text(vd.name) };
             let n = match raw.as_str() {

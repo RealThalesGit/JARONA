@@ -20,6 +20,8 @@ QJS_DIR=/path/to/quickjs sh tests/run-heap.sh        # --heap on live processes
 QJS_DIR=/path/to/quickjs-2026 HEAP_COMPILE=1 sh tests/run-heap.sh
 # compile, decompile and run every fixture with each QuickJS release given
 sh tests/run-versions.sh /path/to/quickjs-2024 /path/to/quickjs-2025 ...
+# the same without debug information: no names, `let` and `this` recovered
+STRIP=1 sh tests/run-versions.sh /path/to/quickjs-2023 ...
 sh tests/run-tests.sh                                # every output mode, no crash
 
 # Rebuild the fixtures after editing a tests/fixtures/*.js file
@@ -33,7 +35,7 @@ The random programs do not cover the whole language: classes, generators,
 
 The behavioural tests run the original source and the decompiled output with
 QuickJS and compare output and exit status, ignoring stack frame positions.
-All 49 fixtures, the legacy compatibility script and both module
+All fixtures, the legacy compatibility script and both module
 projects pass, with QuickJS 2024-01-13, 2025-04-26, 2025-09-13 and
 2026-06-04 (`run-versions.sh`). `tests/compat/` holds byte code from QuickJS
 2019-12-21, several 2020 releases, 2023-12-09, 2025-04-26, 2025-09-13,
