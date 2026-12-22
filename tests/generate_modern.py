@@ -358,7 +358,7 @@ class G:
             self.const.pop()
             return 'for await (const %s of [later(1), %s]) {\nout.push(str(%s));\n%s\n}' % (
                 i, self.expr(), i, '\n'.join(s))
-        if k == 4:
+        if k == 4 and self.modern:
             n = self.new('S')
             return ('class %s { static #c = %s; static { this.k = %s.#c; } static get c() { return %s.#c; } '
                     'static has(x) { return #c in x; } }\nout.push(str([%s.k, %s.c, %s.has(%s), %s.has({})]));'
@@ -376,7 +376,8 @@ class G:
                 self.cond(), 'out.push(1);', self.cond(), 'out.push(2);', 'out.push(3);')
         return ';'
 
-    def program(self):
+    def program(self, modern=True):
+        self.modern = modern  # static blocks, `#x in y` (not in QuickJS 2023)
         kind = self.ch('plain', 'plain', 'async')
         self.kind = kind
         body = '\n'.join(self.block(0, self.r.randrange(4, 9)))

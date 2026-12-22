@@ -14,11 +14,15 @@ from collections import Counter
 from pathlib import Path
 
 
+def program(g):
+    return g.program() if modern else g.program(modern=False)
+
+
 def check(seed):
     with tempfile.TemporaryDirectory(dir=output) as tmp:
         cwd = Path(tmp)
         source = cwd / "input.js"
-        source.write_text(directive + generator(seed).program())
+        source.write_text(directive + program(generator(seed)))
         stage = "original"
         try:
             def run(*cmd):
@@ -71,6 +75,9 @@ if __name__ == "__main__":
     generator = runpy.run_path(str(args.generator))["G"]
     qjs, qjsc = (args.quickjs.resolve() / tool for tool in ("qjs", "qjsc"))
     binary = args.binary.resolve()
+    probe = subprocess.run([qjs, "-e", "class A { static {} }"], capture_output=True)
+    # (generate_program.py writes nothing that recent)
+    modern = probe.returncode == 0 or args.generator.name == "generate_program.py"
     directive, strip_option = "", []
     if args.strip:
         # QuickJS 2025 replaced the directive by an option of qjsc
