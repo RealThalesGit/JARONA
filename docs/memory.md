@@ -94,8 +94,13 @@ Copy the host into Termux's home directory, then run:
 chmod +x ./jarona-host-arm32
 ./jarona-host-arm32 --check
 ./jarona-decompile --runtime -d --allow-network --runtime-host ./jarona-host-arm32 \
-  --gadget ./gadget.so ./script.js
+  ./script.so -o script.js
 ```
+
+The host produces nothing by itself: JARONA starts it to load the Gadget.
+JARONA downloads the Gadget for the architecture of the host; add
+`--gadget ./gadget.so` to use your own. The same works on Linux x86_64 with
+a host built by `gcc -m32`, for the x86 Gadget.
 
 The check should print `jarona-host: 32-bit OK`. It tests the executable
 and Android's 32-bit linker only. Loading the Gadget also requires its

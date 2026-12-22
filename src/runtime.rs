@@ -60,9 +60,9 @@ pub fn release_for(flavor: Flavor) -> Option<&'static str> {
     }
 }
 
-/// The name of the gadget of `release` for this system (without `.xz`).
-fn gadget_asset(release: &str) -> Result<String, String> {
-    let arch = std::env::consts::ARCH;
+/// The name of the gadget of `release` for this system (without `.xz`) and
+/// for programs of architecture `arch`.
+fn gadget_asset(release: &str, arch: &str) -> Result<String, String> {
     let (os, arch, ext) = if cfg!(windows) {
         let a = match arch {
             "x86_64" => "x86_64",
@@ -120,11 +120,11 @@ fn tool_ok(name: &str, args: &[&str]) -> bool {
 
 /// The gadget library of `release` for this machine, downloaded once (with
 /// curl or wget; Windows 10 and later have curl) and unpacked here.
-fn fetch_gadget(release: &str) -> Result<PathBuf, String> {
+fn fetch_gadget(release: &str, arch: &str) -> Result<PathBuf, String> {
     if !release.chars().all(|c| c.is_ascii_digit() || c == '.') || release.is_empty() {
         return Err(format!("--gadget {release}: not a Frida release number or an existing file"));
     }
-    let name = gadget_asset(release)?;
+    let name = gadget_asset(release, arch)?;
     let dir = cache_dir();
     let lib = dir.join(&name);
     if lib.is_file() {
@@ -337,6 +337,24 @@ fn host_and_read(_: &Path, _: &Path, _: &Options) -> Result<(Result<Image, Strin
     Err("--runtime is not supported on this system".into())
 }
 
+/// The architecture the gadget must have: that of `--runtime-host`, which
+/// may be a 32-bit program on a 64-bit system, or else this program's.
+fn host_arch(opts: &Options) -> Result<&'static str, String> {
+    #[cfg(unix)]
+    if let Some(host) = &opts.host {
+        let target = elf_target(host)?;
+        return match target.1 {
+            3 => Ok("x86"),
+            40 => Ok("arm"),
+            62 => Ok("x86_64"),
+            183 => Ok("aarch64"),
+            _ => Err(format!("{}: no Frida gadget for {}", host.display(), target_name(target))),
+        };
+    }
+    let _ = opts;
+    Ok(std::env::consts::ARCH)
+}
+
 /// Run `script` (Frida byte code or source) and read back the process.
 /// `flavor` is the script's atom set, when it is byte code.
 pub fn run(script: &Path, flavor: Option<Flavor>, opts: &Options) -> Result<Run, String> {
@@ -350,13 +368,13 @@ pub fn run(script: &Path, flavor: Option<Flavor>, opts: &Options) -> Result<Run,
                         review the source and pass the .js file to --runtime"
                 .into());
         }
-        Some(release) => (fetch_gadget(release)?, release.clone()),
+        Some(release) => (fetch_gadget(release, host_arch(opts)?)?, release.clone()),
         None => {
             let release = match flavor {
                 None => GADGET_2024,
                 Some(f) => release_for(f).ok_or("no Frida release runs this QuickJS release: use --gadget")?,
             };
-            (fetch_gadget(release)?, release.to_string())
+            (fetch_gadget(release, host_arch(opts)?)?, release.to_string())
         }
     };
     let (result, console) = host_and_read(&lib, script, opts)?;
@@ -377,8 +395,8 @@ mod tests {
         assert_eq!(release_for(Flavor::Frida), Some(GADGET_2024));
         assert_eq!(release_for(Flavor::Frida2026), None);
         assert_eq!(release_for(Flavor::Vanilla2025_09), None);
-        assert!(fetch_gadget("../../x").is_err());
-        let name = gadget_asset("17.32.1").unwrap();
+        assert!(fetch_gadget("../../x", "x86_64").is_err());
+        let name = gadget_asset("17.32.1", std::env::consts::ARCH).unwrap();
         assert!(name.starts_with("frida-gadget-17.32.1-"), "{name}");
         assert!(name.ends_with(if cfg!(windows) { ".dll" } else { ".so" }), "{name}");
     }
@@ -404,5 +422,24 @@ mod tests {
         let (class, _) = elf_target(&std::env::current_exe().unwrap()).unwrap();
         assert_eq!(class * 32, usize::BITS as u8);
         assert!(elf_target(Path::new("Cargo.toml")).is_err());
+    }
+
+    /// A 32-bit host needs a 32-bit gadget, whatever this program is.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn gadget_follows_the_host() {
+        let dir = TempDir::new(&std::env::temp_dir()).unwrap();
+        let host = dir.0.join("host");
+        for (class, machine, arch, asset) in
+            [(1, 40, "arm", "armhf"), (1, 3, "x86", "x86"), (2, 183, "aarch64", "arm64")]
+        {
+            let mut elf = [0u8; 64];
+            elf[..6].copy_from_slice(&[0x7f, b'E', b'L', b'F', class, 1]);
+            elf[18] = machine;
+            std::fs::write(&host, elf).unwrap();
+            let opts = Options { wait: Duration::ZERO, allow_network: false, gadget: None, host: Some(host.clone()) };
+            assert_eq!(host_arch(&opts), Ok(arch));
+            assert_eq!(gadget_asset("16.1.11", arch), Ok(format!("frida-gadget-16.1.11-linux-{asset}.so")));
+        }
     }
 }

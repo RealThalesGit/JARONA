@@ -12,8 +12,14 @@ int main(int argc, char **argv) {
         printf("jarona-host: %zu-bit OK\n", sizeof(void *) * CHAR_BIT);
         return 0;
     }
-    if (argc != 2 || argv[1][0] < '0' || argv[1][0] > '9')
+    if (argc != 2 || argv[1][0] < '0' || argv[1][0] > '9') {
+        fprintf(stderr,
+                "jarona-host produces no output by itself: JARONA starts it to load a Frida gadget.\n"
+                "  jarona-decompile --runtime -d --runtime-host %s SCRIPT\n"
+                "  %s --check    test that it runs here\n",
+                argv[0], argv[0]);
         return 2;
+    }
     char *end;
     errno = 0;
     unsigned long seconds = strtoul(argv[1], &end, 10);
