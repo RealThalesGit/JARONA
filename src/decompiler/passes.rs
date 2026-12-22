@@ -439,26 +439,88 @@ fn is_early_default(eng: &Eng, params: &[Param], i: usize, value: &Expr) -> bool
     }
     // Later ones may be statements; reading those as defaults changes nothing
     // unless they use what a default cannot see: body locals, yield, await.
+    let bound: Vec<String> = params.iter().flat_map(|p| super::exec::pattern_names(&p.pat)).collect();
     let locals = eng.env.vardef_names.get(params.len()..).unwrap_or(&[]);
     let mut ok = true;
     visit_expr(value, &mut |e| match e {
-        Expr::Id(n) => ok &= !locals.contains(n),
+        Expr::Id(n) => ok &= !locals.contains(n) || bound.contains(n),
         Expr::Yield(..) | Expr::Await(..) => ok = false,
         _ => {}
     });
     ok
 }
 
+/// The copies of parameters that QuickJS keeps for default expressions.
+///
+/// Since 2020-11 a function with defaults first copies each parameter to a
+/// lexical variable of the same name.  Only the defaults (and closures in
+/// them) refer to the copies; the body uses the parameters.  Returns pairs
+/// of copy and parameter names.
+fn param_copies(eng: &Eng) -> Vec<(String, String)> {
+    let (defs, names) = (&eng.f.vardefs, &eng.env.vardef_names);
+    let args = eng.arg_count().min(defs.len());
+    if eng.f.flags.has_simple_parameter_list {
+        return Vec::new();
+    }
+    let mut copies = Vec::new();
+    for (vd, copy) in defs.iter().zip(names).skip(args) {
+        if vd.name == 0 || !vd.is_lexical || vd.scope_level != 1 {
+            continue;
+        }
+        if let Some(i) = defs[..args].iter().position(|a| a.name == vd.name) {
+            if names[i] != *copy {
+                copies.push((copy.clone(), names[i].clone()));
+            }
+        }
+    }
+    copies
+}
+
 /// Recover default values, rest parameters and destructuring patterns
 /// from the prologue of `body`.
 fn recover_params(eng: &Eng, params: &mut [Param], body: &mut Vec<Stmt>) {
+    let copies = param_copies(eng);
+    if !copies.is_empty() {
+        // Undo the copies by giving them the names of the parameters: what
+        // initialises them then reads as defaults.  Unless all of them go
+        // away, two variables would share a name, so keep the copies.
+        let (mut new_params, mut new_body) = (params.to_vec(), body.clone());
+        for (copy, arg) in &copies {
+            super::rename::rename(&mut new_body, copy, arg);
+        }
+        prologue_params(eng, &mut new_params, &mut new_body);
+        let left = new_body.iter().any(|s| match s {
+            Stmt::Decl(_, ds) => ds
+                .iter()
+                .flat_map(|(p, _)| super::exec::pattern_names(p))
+                .any(|n| copies.iter().any(|(_, arg)| *arg == n)),
+            _ => false,
+        });
+        if !left {
+            params.clone_from_slice(&new_params);
+            *body = new_body;
+            return;
+        }
+    }
+    prologue_params(eng, params, body);
+}
+
+fn prologue_params(eng: &Eng, params: &mut [Param], body: &mut Vec<Stmt>) {
     let names: Vec<String> = params.iter().map(|p| single_target(&p.pat).unwrap_or("").to_string()).collect();
     let k = 0;
     while k < body.len() {
         if let Some((name, value)) = default_statement(&body[k]) {
             match names.iter().position(|x| x == name) {
                 Some(i) if is_early_default(eng, params, i, value) => {
-                    params[i].default = Some(value.clone());
+                    let mut value = value.clone();
+                    if let Expr::Class(c) = &mut value {
+                        // named after the parameter; these compilers reject
+                        // a class that declares that name itself
+                        if c.name.as_deref() == Some(name) {
+                            c.name = None;
+                        }
+                    }
+                    params[i].default = Some(value);
                     body.remove(k);
                     continue;
                 }
@@ -488,34 +550,11 @@ fn recover_params(eng: &Eng, params: &mut [Param], body: &mut Vec<Stmt>) {
             }
         };
         let i = names.iter().position(|x| *x == arg).unwrap();
-        if params[i].default.is_some() && default.is_some() {
+        // the function's `length` ends at the first default
+        if default.is_some() && (params[i].default.is_some() || i < eng.f.defined_arg_count as usize) {
             break;
         }
         match single_target(&target) {
-            // With defaults and rest, QuickJS may copy parameters into
-            // lexical slots before assigning the rest array back to its
-            // argument. Only discard copies with no other consumers.
-            Some(n)
-                if params.last().is_some_and(|p| p.rest)
-                    && eng.f.vardefs.get(i).is_some_and(|arg_def| {
-                        arg_def.name != 0
-                            && eng.f.vardefs.iter().zip(&eng.env.vardef_names).any(|(vd, name)| {
-                                name == n && vd.name == arg_def.name && vd.is_lexical && vd.scope_level == 1
-                            })
-                    })
-                    && matches!(body[k], Stmt::Decl(DeclKind::Let, _)) =>
-            {
-                let copy_back = params[i].rest
-                    && matches!(body.get(k + 1), Some(Stmt::Expr(Expr::Assign("", p, v)))
-                        if single_target(p) == Some(arg.as_str()) && matches!(&**v, Expr::Id(id) if id == n));
-                let next = k + 1 + usize::from(copy_back);
-                if used_ids(&body[next..]).contains(n) {
-                    break;
-                }
-                params[i].default = default;
-                body.drain(k..next);
-                continue;
-            }
             Some(n) if n == arg => {
                 if default.is_some() {
                     params[i].default = default;

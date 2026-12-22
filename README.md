@@ -405,7 +405,7 @@ QJS_DIR=/path/to/quickjs sh tests/make-fixtures.sh
 
 The behavioural tests run the original source and the decompiled output with
 QuickJS and compare output and exit status, ignoring stack frame positions.
-All 47 fixtures, the legacy compatibility script and both module
+All 48 fixtures, the legacy compatibility script and both module
 projects pass, with QuickJS 2024-01-13, 2025-04-26, 2025-09-13 and
 2026-06-04 (`run-versions.sh`). `tests/compat/` holds byte code from QuickJS
 2019-12-21, several 2020 releases, 2023-12-09, 2025-04-26, 2025-09-13,

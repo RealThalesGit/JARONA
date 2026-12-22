@@ -2,7 +2,7 @@
 
 use super::ast::*;
 use super::engine::*;
-use crate::bytecode::opcodes::Op;
+use crate::bytecode::opcodes::{Era, Op};
 use crate::bytecode::value::{Function, Program, Value};
 
 /// Result of decompiling one function.
@@ -132,7 +132,19 @@ impl<'a> Eng<'a> {
     pub(crate) fn own_name(&self) -> Option<String> {
         let has_self_binding =
             self.f.vardefs.iter().any(|vd| vd.var_kind == 4) || self.f.closure_vars.iter().any(|cv| cv.var_kind == 4);
-        if has_self_binding {
+        // up to 2020-09-06 that variable is only known by what it holds
+        let early_self_binding = || {
+            self.f.dialect.era() <= Era::Q2020_09
+                && self.code.insns.windows(2).any(|w| {
+                    w[0].op == Op::SpecialObject
+                        && w[0].arg == 2
+                        && matches!(w[1].op, Op::PutLoc | Op::SetLoc)
+                        && self.f.name != 0
+                        && self.f.vardefs.get(self.arg_count() + w[1].arg as usize).map(|vd| vd.name)
+                            == Some(self.f.name)
+                })
+        };
+        if has_self_binding || early_self_binding() {
             self.env.func_name.clone()
         } else {
             None

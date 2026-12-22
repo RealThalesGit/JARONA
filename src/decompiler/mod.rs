@@ -15,6 +15,7 @@ pub mod func;
 pub mod names;
 pub mod passes;
 pub mod printer;
+mod rename;
 
 use ast::*;
 use engine::Role;

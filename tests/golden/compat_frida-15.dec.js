@@ -41,12 +41,7 @@ class Box {
     return new Box(v);
   }
 }
-const later = (a, b, c) => {
-  let a$1 = a === undefined ? a = 1 : a;
-  let b$1 = b;
-  let c$1 = c === undefined ? c = a$1 + 1 : c;
-  return [a, b, c].join("/");
-};
+const later = (a = 1, b, c = a + 1) => [a, b, c].join("/");
 const o = { a: { b: null } };
 console.log(firstBig([1, 5, 9], 4), firstBig([1], 4), firstEven(gen()), Box.of(7).value, o.a?.b?.c ?? "none");
 try {
