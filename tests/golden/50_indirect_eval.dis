@@ -1,0 +1,119 @@
+
+  ; ===== Function #1: function direct =====
+  ;   args=0  vars=5  defined_args=0  stack_size=2
+  ;   closure_vars=0  cpool=0  bytecode_len=45  locals=5
+  ;   js_mode=0x00  func_kind=0  has_prototype=1  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=50_indirect_eval.js  line=3  pc2line_len=2
+  ; ----- Locals / Args (5) -----
+  ;   [ 0] where                scope=0 next=-1 kind=0 
+  ;   [ 1] <var>                scope=0 next=0 kind=0 
+  ;   [ 2] this                 scope=0 next=0 kind=0 
+  ;   [ 3] new.target           scope=0 next=0 kind=0 
+  ;   [ 4] arguments            scope=0 next=0 kind=0 
+  ; ----- Bytecode (45 bytes) -----
+  [0x0000] special_object           3    ; stack -0 +1
+  [0x0002] put_loc3                    ; stack -1 +0
+  [0x0003] push_this                   ; stack -0 +1
+  [0x0004] put_loc2                    ; stack -1 +0
+  [0x0005] special_object           1    ; stack -0 +1
+  [0x0007] put_loc8                 4    ; stack -1 +0
+  [0x0009] special_object           5    ; stack -0 +1
+  [0x000B] put_loc1                    ; stack -1 +0
+  [0x000C] push_atom_value          local    ; stack -0 +1
+  [0x0011] put_loc0                    ; stack -1 +0
+  [0x0012] get_loc1                    ; stack -0 +1
+  [0x0013] with_get_var             eval -> 0x0022    ; stack -1 +0
+  [0x001D] get_var                  eval    ; stack -0 +1
+  [0x0022] push_atom_value          where    ; stack -0 +1
+  [0x0027] eval                     1 0    ; stack -1 +1
+  [0x002C] return                      ; stack -1 +0
+  ; ===== End Function #1 =====
+
+
+  ; ===== Function #2: function indirect =====
+  ;   args=1  vars=1  defined_args=1  stack_size=2
+  ;   closure_vars=0  cpool=0  bytecode_len=15  locals=2
+  ;   js_mode=0x00  func_kind=0  has_prototype=1  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=50_indirect_eval.js  line=7  pc2line_len=2
+  ; ----- Locals / Args (2) -----
+  ;   [ 0] code                 scope=0 next=0 kind=0 
+  ;   [ 1] where                scope=0 next=-1 kind=0 
+  ; ----- Bytecode (15 bytes) -----
+  [0x0000] push_atom_value          local    ; stack -0 +1
+  [0x0005] put_loc0                    ; stack -1 +0
+  [0x0006] get_var                  eval    ; stack -0 +1
+  [0x000B] get_arg0                    ; stack -0 +1
+  [0x000C] tail_call                nargs=1    ; stack -1 +0
+  ; ===== End Function #2 =====
+
+
+  ; ===== Function #3: function alias =====
+  ;   args=1  vars=2  defined_args=1  stack_size=2
+  ;   closure_vars=0  cpool=0  bytecode_len=22  locals=3
+  ;   js_mode=0x00  func_kind=0  has_prototype=1  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=50_indirect_eval.js  line=11  pc2line_len=3
+  ; ----- Locals / Args (3) -----
+  ;   [ 0] code                 scope=0 next=0 kind=0 
+  ;   [ 1] where                scope=0 next=-1 kind=0 
+  ;   [ 2] run                  scope=1 next=-1 kind=0 const lexical 
+  ; ----- Bytecode (22 bytes) -----
+  [0x0000] set_loc_uninitialized    1    ; stack -0 +0
+  [0x0003] push_atom_value          local    ; stack -0 +1
+  [0x0008] put_loc0                    ; stack -1 +0
+  [0x0009] get_var                  eval    ; stack -0 +1
+  [0x000E] put_loc1                    ; stack -1 +0
+  [0x000F] get_loc_check            1    ; stack -0 +1
+  [0x0012] get_arg0                    ; stack -0 +1
+  [0x0013] tail_call                nargs=1    ; stack -1 +0
+  ; ===== End Function #3 =====
+
+
+  ; ===== Function #4: function <eval> =====
+  ;   args=0  vars=1  defined_args=0  stack_size=6
+  ;   closure_vars=0  cpool=3  bytecode_len=124  locals=1
+  ;   js_mode=0x00  func_kind=0  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=50_indirect_eval.js  line=1  pc2line_len=6
+  ; ----- Locals / Args (1) -----
+  ;   [ 0] <ret>                scope=0 next=-1 kind=0 
+  ; ----- Constant Pool (3 entries) -----
+  ;   c[0] _function_1
+  ;   c[1] _function_2
+  ;   c[2] _function_3
+  ; ----- Bytecode (124 bytes) -----
+  [0x0000] check_define_var         where 0    ; stack -0 +0
+  [0x0006] check_define_var         direct 64    ; stack -0 +0
+  [0x000C] check_define_var         indirect 64    ; stack -0 +0
+  [0x0012] check_define_var         alias 64    ; stack -0 +0
+  [0x0018] define_var               where 0    ; stack -0 +0
+  [0x001E] fclosure8                c[0]    ; stack -0 +1
+  [0x0020] define_func              direct 0    ; stack -1 +0
+  [0x0026] fclosure8                c[1]    ; stack -0 +1
+  [0x0028] define_func              indirect 0    ; stack -1 +0
+  [0x002E] fclosure8                c[2]    ; stack -0 +1
+  [0x0030] define_func              alias 0    ; stack -1 +0
+  [0x0036] push_atom_value          global    ; stack -0 +1
+  [0x003B] put_var                  where    ; stack -1 +0
+  [0x0040] get_var                  eval    ; stack -0 +1
+  [0x0045] push_atom_value          var made = 'by eval';    ; stack -0 +1
+  [0x004A] call1                       ; stack -1 +1
+  [0x004B] put_loc0                    ; stack -1 +0
+  [0x004C] get_var                  console    ; stack -0 +1
+  [0x0051] get_field2               log    ; stack -1 +2
+  [0x0056] get_var                  direct    ; stack -0 +1
+  [0x005B] call0                       ; stack -1 +1
+  [0x005C] get_var                  indirect    ; stack -0 +1
+  [0x0061] push_atom_value          where    ; stack -0 +1
+  [0x0066] call1                       ; stack -1 +1
+  [0x0067] get_var                  alias    ; stack -0 +1
+  [0x006C] push_atom_value          where    ; stack -0 +1
+  [0x0071] call1                       ; stack -1 +1
+  [0x0072] get_var                  made    ; stack -0 +1
+  [0x0077] call_method              nargs=4    ; stack -2 +1
+  [0x007A] set_loc0                    ; stack -1 +1
+  [0x007B] return                      ; stack -1 +0
+  ; ===== End Function #4 =====
+

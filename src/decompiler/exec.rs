@@ -152,6 +152,9 @@ impl<'a> Eng<'a> {
     fn plain_call(&mut self, callee: Expr, args: Vec<Expr>) -> Expr {
         let callee = match callee {
             e @ (Expr::Member { .. } | Expr::Index { .. } | Expr::Private { .. }) => Expr::Seq(vec![Expr::Num(0.0), e]),
+            // a direct `eval` has an instruction of its own: this one runs
+            // its argument in the global scope
+            Expr::Id(n) if n == "eval" => Expr::Seq(vec![Expr::Num(0.0), Expr::Id(n)]),
             e => e,
         };
         self.make_call(callee, args)
