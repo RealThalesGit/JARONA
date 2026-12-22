@@ -116,6 +116,8 @@ chmod +x ./jarona-host-arm32
 ```
 
 The host produces nothing by itself: JARONA starts it to load the Gadget.
+Use the host of the same JARONA version: older ones relied on `LD_PRELOAD`,
+which Termux removes when a 64-bit program starts a 32-bit one.
 JARONA downloads the Gadget for the architecture of the host; add
 `--gadget ./gadget.so` to use your own. The same works on Linux x86_64 with
 a host built by `gcc -m32`, for the x86 Gadget.

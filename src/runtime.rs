@@ -238,6 +238,14 @@ fn read_process(pid: u32) -> Result<Image, String> {
     Image::from_dump(data, &map)
 }
 
+/// Is `host` tools/jarona-host.c, in a version that loads the gadget?
+#[cfg(unix)]
+fn loads_gadget(host: &Path) -> bool {
+    let small = std::fs::metadata(host).is_ok_and(|m| m.len() < 1 << 24);
+    let mark = b"JARONA_GADGET";
+    small && std::fs::read(host).is_ok_and(|d| d.windows(mark.len()).any(|w| w == mark))
+}
+
 /// Why process `pid` may hold no script: is the gadget there, did it start?
 #[cfg(unix)]
 fn describe(pid: u32, lib: &Path, size: usize) -> String {
@@ -255,7 +263,8 @@ fn describe(pid: u32, lib: &Path, size: usize) -> String {
     let why = if size == 0 {
         "the memory of the process could not be read"
     } else if !loaded {
-        "the gadget was not loaded into the host"
+        "the gadget was not loaded into the host (Termux drops LD_PRELOAD for 32-bit programs: build \
+         tools/jarona-host.c again, which loads the gadget itself)"
     } else if threads.len() < 2 {
         "the gadget was loaded but did not start"
     } else {
@@ -362,13 +371,15 @@ fn host_and_read(gadget: &Path, script: &Path, opts: &Options) -> Result<(Result
 
     // the gadget goes into the last program only: `unshare` cannot make a
     // namespace once the gadget has started its threads
+    // (tools/jarona-host.c loads it by itself)
+    let var = if loads_gadget(&host) { "JARONA_GADGET" } else { "LD_PRELOAD" };
     let mut cmd = if sandbox {
         let mut cmd = Command::new("unshare");
-        cmd.args(["-rn", "env"]).arg(format!("LD_PRELOAD={}", lib.display())).arg(&host);
+        cmd.args(["-rn", "env"]).arg(format!("{var}={}", lib.display())).arg(&host);
         cmd
     } else {
         let mut cmd = Command::new(&host);
-        cmd.env("LD_PRELOAD", &lib);
+        cmd.env_remove("LD_PRELOAD").env(var, &lib);
         cmd
     };
     // GLib converts console output to the charset it finds here

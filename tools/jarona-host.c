@@ -1,5 +1,7 @@
-/* Minimal dynamic Android host for --runtime-host. The Android linker
- * loads the Gadget before main. Build for the same ABI as the Gadget. */
+/* Minimal host for --runtime-host: a process that loads the Gadget named by
+ * JARONA_GADGET and waits. LD_PRELOAD is not enough: Termux removes it when
+ * a 64-bit program starts a 32-bit one. Build for the ABI of the Gadget. */
+#include <dlfcn.h>
 #include <errno.h>
 #include <limits.h>
 #include <stdio.h>
@@ -25,6 +27,12 @@ int main(int argc, char **argv) {
     unsigned long seconds = strtoul(argv[1], &end, 10);
     if (errno || *end || seconds > UINT_MAX)
         return 2;
+    /* JARONA looks for this name in the file: older hosts lack it */
+    const char *gadget = getenv("JARONA_GADGET");
+    if (gadget && !dlopen(gadget, RTLD_NOW | RTLD_GLOBAL)) {
+        fprintf(stderr, "jarona-host: cannot load the gadget: %s\n", dlerror());
+        return 3;
+    }
     while (seconds)
         seconds = sleep((unsigned int)seconds);
     return 0;
