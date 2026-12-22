@@ -1,7 +1,5 @@
 //! Identifier validation and sanitisation.
 
-use crate::bytecode::JsString;
-
 /// Reserved words that cannot be used as binding names.
 const RESERVED: &[&str] = &[
     "break",
@@ -71,10 +69,6 @@ pub fn is_identifier_name(s: &str) -> bool {
         Some(c) if is_id_start(c) => it.all(is_id_part),
         _ => false,
     }
-}
-
-pub fn js_is_identifier_name(s: &JsString) -> bool {
-    s.is_well_formed() && is_identifier_name(&s.to_string_lossy())
 }
 
 /// Is `s` usable as a binding identifier?

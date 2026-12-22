@@ -30,7 +30,6 @@ function nested() {
 function noBinding() {
   try {
     JSON.parse("{");
-    return;
   } catch {
     return "bad json";
   }

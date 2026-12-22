@@ -50,7 +50,6 @@ console.log([...new Range(1, 4)], Range.made, Range.ready, new Range(0, 0).callP
   }
 })();
 const args = [1, 2, 3];
-+/* internal 3 */ undefined + 1;
 console.log(Math.max(...args, 0), new Array(...args).length, [...args, ...args].length);
 const o2 = { ...{ a: 1 }, b: 2, ...null };
 console.log(JSON.stringify(o2));

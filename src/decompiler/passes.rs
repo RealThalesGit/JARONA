@@ -4,6 +4,7 @@ use std::collections::HashSet;
 
 use super::ast::*;
 use super::engine::*;
+use crate::bytecode::opcodes::Era;
 
 /// Visit every expression of a statement list (including nested
 /// functions).
@@ -115,6 +116,68 @@ pub fn visit_expr(e: &Expr, f: &mut dyn FnMut(&Expr)) {
         }
         Expr::PrivateIn(_, x) => visit_expr(x, f),
         Expr::Yield(Some(x), _) => visit_expr(x, f),
+        _ => {}
+    }
+}
+
+/// Mutable walk over the subexpressions of `e` (not into functions and
+/// classes).  `f` returns true when it replaced the node: its children
+/// are then left alone.
+pub fn visit_expr_mut(e: &mut Expr, f: &mut dyn FnMut(&mut Expr) -> bool) {
+    let each = |x: &mut Expr, f: &mut dyn FnMut(&mut Expr) -> bool| {
+        if !f(x) {
+            visit_expr_mut(x, f);
+        }
+    };
+    match e {
+        Expr::Template(_, xs) | Expr::Seq(xs) | Expr::SuperCall(xs) => xs.iter_mut().for_each(|x| each(x, f)),
+        Expr::Tagged(t, _, xs) => {
+            each(t, f);
+            xs.iter_mut().for_each(|x| each(x, f));
+        }
+        Expr::Array(xs) => xs.iter_mut().flatten().for_each(|x| each(x, f)),
+        Expr::Object(props) => {
+            for p in props {
+                match p {
+                    Prop::KeyValue(PropKey::Computed(k), v) => {
+                        each(k, f);
+                        each(v, f);
+                    }
+                    Prop::KeyValue(_, v) | Prop::Spread(v) | Prop::Proto(v) => each(v, f),
+                    _ => {}
+                }
+            }
+        }
+        Expr::Spread(x) | Expr::Unary(_, x) | Expr::Await(x) | Expr::DynImport(x) | Expr::OptChain(x) => each(x, f),
+        Expr::Update { arg, .. } => each(arg, f),
+        Expr::Bin(_, a, b) | Expr::Logical(_, a, b) => {
+            each(a, f);
+            each(b, f);
+        }
+        Expr::Assign(_, p, v) => {
+            if let Pattern::Target(t) = &mut **p {
+                if !matches!(**t, Expr::Id(_)) {
+                    each(t, f);
+                }
+            }
+            each(v, f);
+        }
+        Expr::Cond(a, b, c) => {
+            each(a, f);
+            each(b, f);
+            each(c, f);
+        }
+        Expr::Call { callee, args, .. } | Expr::New(callee, args) => {
+            each(callee, f);
+            args.iter_mut().for_each(|x| each(x, f));
+        }
+        Expr::Member { obj, .. } | Expr::Private { obj, .. } => each(obj, f),
+        Expr::Index { obj, index, .. } => {
+            each(obj, f);
+            each(index, f);
+        }
+        Expr::PrivateIn(_, x) => each(x, f),
+        Expr::Yield(Some(x), _) => each(x, f),
         _ => {}
     }
 }
@@ -253,7 +316,9 @@ pub fn walk_blocks_mut(body: &mut Vec<Stmt>, f: &mut dyn FnMut(&mut Vec<Stmt>)) 
             Stmt::Labeled(_, s) => {
                 let mut v = vec![std::mem::replace(&mut **s, Stmt::Block(Vec::new()))];
                 walk_blocks_mut(&mut v, f);
-                **s = v.pop().unwrap();
+                // Flattening a labeled block can yield multiple statements.
+                // Keep all of them under the label, even for an empty block.
+                **s = if v.len() == 1 { v.pop().unwrap() } else { Stmt::Block(v) };
             }
             Stmt::Switch(_, cases) => {
                 for c in cases {
@@ -350,35 +415,61 @@ fn single_target(p: &Pattern) -> Option<&str> {
     }
 }
 
+/// `if (a === undefined) { a = D; }` -> (a, D)
+fn default_statement(s: &Stmt) -> Option<(&str, &Expr)> {
+    let Stmt::If(c, then, None) = s else { return None };
+    let [Stmt::Expr(Expr::Assign("", p, v))] = then.as_slice() else { return None };
+    let name = single_target(p)?;
+    is_undef_test(c, name).then_some((name, v))
+}
+
+/// QuickJS up to 2020-09-06 compiled the default of a plain parameter like
+/// an `if` statement.  `defined_arg_count` (the function's `length`) tells
+/// it from one in the source: it stops at the first default.
+fn is_early_default(eng: &Eng, params: &[Param], i: usize, value: &Expr) -> bool {
+    if eng.f.dialect.era() > Era::Q2020_09
+        || i < eng.f.defined_arg_count as usize
+        || params[i].rest
+        || params[i..].iter().any(|p| p.default.is_some())
+    {
+        return false;
+    }
+    if i == eng.f.defined_arg_count as usize {
+        return true;
+    }
+    // Later ones may be statements; reading those as defaults changes nothing
+    // unless they use what a default cannot see: body locals, yield, await.
+    let locals = eng.env.vardef_names.get(params.len()..).unwrap_or(&[]);
+    let mut ok = true;
+    visit_expr(value, &mut |e| match e {
+        Expr::Id(n) => ok &= !locals.contains(n),
+        Expr::Yield(..) | Expr::Await(..) => ok = false,
+        _ => {}
+    });
+    ok
+}
+
 /// Recover default values, rest parameters and destructuring patterns
 /// from the prologue of `body`.
-fn recover_params(params: &mut [Param], body: &mut Vec<Stmt>) {
+fn recover_params(eng: &Eng, params: &mut [Param], body: &mut Vec<Stmt>) {
     let names: Vec<String> = params.iter().map(|p| single_target(&p.pat).unwrap_or("").to_string()).collect();
     let k = 0;
     while k < body.len() {
+        if let Some((name, value)) = default_statement(&body[k]) {
+            match names.iter().position(|x| x == name) {
+                Some(i) if is_early_default(eng, params, i, value) => {
+                    params[i].default = Some(value.clone());
+                    body.remove(k);
+                    continue;
+                }
+                _ => break,
+            }
+        }
         let (target, value) = match &body[k] {
             Stmt::Decl(_, ds) if ds.len() == 1 && ds[0].1.is_some() => (ds[0].0.clone(), ds[0].1.clone().unwrap()),
             Stmt::Expr(Expr::Assign("", p, v)) => ((**p).clone(), (**v).clone()),
             _ => break,
         };
-        // rest parameter
-        if let Expr::Raw(r) = &value {
-            if r.starts_with("/*rest ") {
-                if let Some(n) = single_target(&target) {
-                    if let Some(i) = names.iter().position(|x| x == n) {
-                        params[i].rest = true;
-                    } else if let Some(last) = params.last_mut() {
-                        last.pat = target.clone();
-                        last.rest = true;
-                    } else {
-                        break;
-                    }
-                    body.remove(k);
-                    continue;
-                }
-                break;
-            }
-        }
         // source is an argument, possibly with a default
         let (arg, default) = match &value {
             Expr::Id(n) if names.contains(n) => (n.clone(), None),
@@ -401,6 +492,30 @@ fn recover_params(params: &mut [Param], body: &mut Vec<Stmt>) {
             break;
         }
         match single_target(&target) {
+            // With defaults and rest, QuickJS may copy parameters into
+            // lexical slots before assigning the rest array back to its
+            // argument. Only discard copies with no other consumers.
+            Some(n)
+                if params.last().is_some_and(|p| p.rest)
+                    && eng.f.vardefs.get(i).is_some_and(|arg_def| {
+                        arg_def.name != 0
+                            && eng.f.vardefs.iter().zip(&eng.env.vardef_names).any(|(vd, name)| {
+                                name == n && vd.name == arg_def.name && vd.is_lexical && vd.scope_level == 1
+                            })
+                    })
+                    && matches!(body[k], Stmt::Decl(DeclKind::Let, _)) =>
+            {
+                let copy_back = params[i].rest
+                    && matches!(body.get(k + 1), Some(Stmt::Expr(Expr::Assign("", p, v)))
+                        if single_target(p) == Some(arg.as_str()) && matches!(&**v, Expr::Id(id) if id == n));
+                let next = k + 1 + usize::from(copy_back);
+                if used_ids(&body[next..]).contains(n) {
+                    break;
+                }
+                params[i].default = default;
+                body.drain(k..next);
+                continue;
+            }
             Some(n) if n == arg => {
                 if default.is_some() {
                     params[i].default = default;
@@ -455,8 +570,92 @@ fn form_for_loops(body: &mut Vec<Stmt>) {
     }
 }
 
+/// Replace the `continue`s of `body` that target the loop owning it with
+/// `by`.  Returns whether one was inside a `finally` block.
+pub fn own_continue_replace(body: &mut [Stmt], by: &Stmt, in_finally: bool) -> bool {
+    let mut fin = false;
+    for s in body.iter_mut() {
+        match s {
+            Stmt::Continue(None) => {
+                *s = by.clone();
+                fin |= in_finally;
+            }
+            Stmt::If(_, a, b) => {
+                fin |= own_continue_replace(a, by, in_finally);
+                if let Some(b) = b {
+                    fin |= own_continue_replace(b, by, in_finally);
+                }
+            }
+            Stmt::Block(b) => fin |= own_continue_replace(b, by, in_finally),
+            Stmt::Labeled(_, x) => {
+                if !matches!(
+                    **x,
+                    Stmt::While(..) | Stmt::DoWhile(..) | Stmt::For(..) | Stmt::ForIn(..) | Stmt::ForOf(..)
+                ) {
+                    fin |= own_continue_replace(std::slice::from_mut(&mut **x), by, in_finally);
+                }
+            }
+            Stmt::Switch(_, cases) => {
+                for c in cases {
+                    fin |= own_continue_replace(&mut c.body, by, in_finally);
+                }
+            }
+            Stmt::Try(b, c, f) => {
+                fin |= own_continue_replace(b, by, in_finally);
+                if let Some((_, cb)) = c {
+                    fin |= own_continue_replace(cb, by, in_finally);
+                }
+                if let Some(f) = f {
+                    fin |= own_continue_replace(f, by, true);
+                }
+            }
+            _ => {}
+        }
+    }
+    fin
+}
+
+/// Does `body` hold a `continue` to a do-while loop's header (see
+/// `HEAD_CONTINUE`): unlabeled, or labeled `own`?  With `fix`, turn them
+/// into plain `continue`s.
+pub fn head_continues(body: &mut [Stmt], fix: bool, own: Option<&str>) -> bool {
+    let mut found = false;
+    for s in body.iter_mut() {
+        found |= match s {
+            Stmt::Continue(Some(l))
+                if l.strip_prefix(HEAD_CONTINUE).is_some_and(|r| r.is_empty() || Some(r) == own) =>
+            {
+                if fix {
+                    let rest = l[HEAD_CONTINUE.len()..].to_string();
+                    *s = Stmt::Continue((!rest.is_empty()).then_some(rest));
+                }
+                true
+            }
+            Stmt::If(_, a, b) => {
+                let x = head_continues(a, fix, own);
+                x | b.as_mut().is_some_and(|b| head_continues(b, fix, own))
+            }
+            Stmt::While(_, b)
+            | Stmt::DoWhile(b, _)
+            | Stmt::For(_, _, _, b)
+            | Stmt::ForIn(_, _, b)
+            | Stmt::ForOf(_, _, b, _)
+            | Stmt::Block(b) => head_continues(b, fix, own),
+            Stmt::Labeled(_, x) => head_continues(std::slice::from_mut(&mut **x), fix, own),
+            Stmt::Switch(_, cases) => cases.iter_mut().fold(false, |f, c| f | head_continues(&mut c.body, fix, own)),
+            Stmt::Try(b, c, f) => {
+                let x = head_continues(b, fix, own);
+                let y = c.as_mut().is_some_and(|(_, cb)| head_continues(cb, fix, own));
+                x | y | f.as_mut().is_some_and(|f| head_continues(f, fix, own))
+            }
+            _ => false,
+        };
+    }
+    found
+}
+
 /// Does `body` contain a `continue` that targets the loop owning it?
-fn has_own_continue(body: &[Stmt]) -> bool {
+pub fn has_own_continue(body: &[Stmt]) -> bool {
     body.iter().any(|s| match s {
         Stmt::Continue(None) => true,
         Stmt::If(_, a, b) => has_own_continue(a) || b.as_ref().is_some_and(|b| has_own_continue(b)),
@@ -554,6 +753,89 @@ fn cleanup(body: &mut Vec<Stmt>) {
             *s = Stmt::Return(None);
         }
     }
+    // `{ x; y; }` inside a block -> `x; y;` (nothing block-scoped in it)
+    let scoped = |b: &[Stmt]| {
+        b.iter().any(|s| matches!(s, Stmt::Decl(DeclKind::Let | DeclKind::Const, _) | Stmt::Func(_) | Stmt::Class(_)))
+    };
+    let mut k = 0;
+    while k < body.len() {
+        if matches!(&body[k], Stmt::Block(b) if !scoped(b)) {
+            let Stmt::Block(b) = body.remove(k) else { unreachable!() };
+            let n = b.len();
+            body.splice(k..k, b);
+            k += n;
+        } else {
+            k += 1;
+        }
+    }
+    // `var a; var b;` -> `var a, b;`
+    let bare = |s: &Stmt| matches!(s, Stmt::Decl(_, ds) if ds.iter().all(|(_, init)| init.is_none()));
+    let mut k = 1;
+    while k < body.len() {
+        let merge = match (&body[k - 1], &body[k]) {
+            (Stmt::Decl(a, _), Stmt::Decl(b, _)) => a == b && bare(&body[k - 1]) && bare(&body[k]),
+            _ => false,
+        };
+        if merge {
+            if let Stmt::Decl(_, ds) = body.remove(k) {
+                if let Stmt::Decl(_, prev) = &mut body[k - 1] {
+                    prev.extend(ds);
+                }
+            }
+        } else {
+            k += 1;
+        }
+    }
+}
+
+/// Conditions only test truthiness: `if (!!a)` -> `if (a)`.  Also drops
+/// a `continue;` that ends a loop body.
+fn bool_contexts(body: &mut [Stmt]) {
+    for s in body.iter_mut() {
+        let loop_body = match s {
+            Stmt::While(_, b)
+            | Stmt::DoWhile(b, _)
+            | Stmt::For(_, _, _, b)
+            | Stmt::ForIn(_, _, b)
+            | Stmt::ForOf(_, _, b, _) => Some(b),
+            _ => None,
+        };
+        if let Some(b) = loop_body {
+            if matches!(b.last(), Some(Stmt::Continue(None))) {
+                b.pop();
+            }
+        }
+        match s {
+            Stmt::If(c, ..) | Stmt::While(c, _) | Stmt::DoWhile(_, c) | Stmt::For(_, Some(c), _, _) => truthy(c),
+            _ => {}
+        }
+    }
+}
+
+/// Simplify `e`, whose value is only tested for truthiness.
+fn truthy(e: &mut Expr) {
+    loop {
+        match e {
+            Expr::Unary(UnOp::Not, x) if matches!(**x, Expr::Unary(UnOp::Not, _)) => {
+                let Expr::Unary(_, y) = std::mem::replace(&mut **x, Expr::Undefined) else { unreachable!() };
+                *e = *y;
+            }
+            _ => break,
+        }
+    }
+    match e {
+        Expr::Unary(UnOp::Not, x) => truthy(x),
+        Expr::Logical(LogOp::And | LogOp::Or, a, b) => {
+            truthy(a);
+            truthy(b);
+        }
+        Expr::Cond(t, a, b) => {
+            truthy(t);
+            truthy(a);
+            truthy(b);
+        }
+        _ => {}
+    }
 }
 
 /// `if (a) { if (b) { X } }` -> `if (a && b) { X }`
@@ -573,7 +855,7 @@ fn merge_nested_ifs(body: &mut [Stmt]) {
 }
 
 pub fn function_body(eng: &mut Eng, params: &mut [Param], body: &mut Vec<Stmt>) {
-    recover_params(params, body);
+    recover_params(eng, params, body);
     // locals whose `let` may become a for-loop binding
     let mut mergeable = HashSet::new();
     let mut captured = HashSet::new();
@@ -592,9 +874,7 @@ pub fn function_body(eng: &mut Eng, params: &mut [Param], body: &mut Vec<Stmt>) 
     if matches!(eng.role, Role::ClassCtor { .. }) && matches!(body.last(), Some(Stmt::Return(Some(Expr::This)))) {
         body.pop();
     }
-    if matches!(body.last(), Some(Stmt::Return(None))) {
-        body.pop();
-    }
+    strip_tail_return(body);
     walk_blocks_mut(body, &mut |b| {
         continue_to_else(b);
         cleanup(b);
@@ -602,6 +882,7 @@ pub fn function_body(eng: &mut Eng, params: &mut [Param], body: &mut Vec<Stmt>) 
         while_to_for(b, &mergeable);
         prefix_updates(b);
         merge_nested_ifs(b);
+        bool_contexts(b);
     });
     // locals that are used but never declared
     let used = used_ids(body);
@@ -631,11 +912,78 @@ pub fn function_body(eng: &mut Eng, params: &mut [Param], body: &mut Vec<Stmt>) 
         decls.push((Pattern::Target(Box::new(Expr::Id(n))), None));
     }
     for t in eng.uses_tmp.clone() {
+        // a temporary that is only written keeps nothing but the effect
+        if unread_tmp(body, &t) {
+            continue;
+        }
         decls.push((Pattern::Target(Box::new(Expr::Id(t))), None));
     }
     if !decls.is_empty() {
         body.insert(0, Stmt::Decl(DeclKind::Let, decls));
     }
+}
+
+/// Drop `return;` where the function ends anyway: at the end of the body
+/// and of the blocks that end it (`try`, `catch`, both `if` branches).
+/// Never inside `finally`, where `return` discards a pending exception.
+fn strip_tail_return(body: &mut Vec<Stmt>) {
+    if matches!(body.last(), Some(Stmt::Return(None))) {
+        body.pop();
+    }
+    match body.last_mut() {
+        Some(Stmt::Try(b, c, _)) => {
+            strip_tail_return(b);
+            if let Some((_, cb)) = c {
+                strip_tail_return(cb);
+            }
+        }
+        Some(Stmt::If(_, a, b)) => {
+            strip_tail_return(a);
+            if let Some(b) = b {
+                strip_tail_return(b);
+            }
+        }
+        Some(Stmt::Block(b)) => strip_tail_return(b),
+        // only the last clause: in the others `return` stops the fallthrough
+        Some(Stmt::Switch(_, cases)) => {
+            if let Some(c) = cases.last_mut() {
+                strip_tail_return(&mut c.body);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Is the temporary `name` only ever assigned?  Then its assignments
+/// become plain expression statements.
+fn unread_tmp(body: &mut Vec<Stmt>, name: &str) -> bool {
+    let is_store = |s: &Stmt| {
+        matches!(s, Stmt::Expr(Expr::Assign(op, t, _))
+            if op.is_empty() && matches!(&**t, Pattern::Target(x) if matches!(&**x, Expr::Id(n) if n == name)))
+    };
+    let mut uses = 0usize;
+    visit_stmts(body, &mut |e| {
+        if matches!(e, Expr::Id(n) if n == name) {
+            uses += 1;
+        }
+    });
+    let mut stores = 0usize;
+    let mut count = |b: &mut Vec<Stmt>| stores += b.iter().filter(|s| is_store(s)).count();
+    walk_blocks_mut(body, &mut count);
+    if uses != stores {
+        return false;
+    }
+    let mut rewrite = |b: &mut Vec<Stmt>| {
+        for s in b.iter_mut() {
+            if is_store(s) {
+                if let Stmt::Expr(Expr::Assign(_, _, e)) = std::mem::replace(s, Stmt::Block(Vec::new())) {
+                    *s = Stmt::Expr(*e);
+                }
+            }
+        }
+    };
+    walk_blocks_mut(body, &mut rewrite);
+    true
 }
 
 /// Is `name` declared by some statement in `body` (any depth)?

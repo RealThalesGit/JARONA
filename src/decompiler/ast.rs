@@ -323,18 +323,6 @@ impl Expr {
     pub fn is_literal(&self) -> bool {
         matches!(self, Expr::Undefined | Expr::Null | Expr::Bool(_) | Expr::Num(_) | Expr::BigInt(_) | Expr::Str(_))
     }
-
-    /// Evaluate the expression's truthiness if it is a constant.
-    pub fn const_truthy(&self) -> Option<bool> {
-        match self {
-            Expr::Undefined | Expr::Null => Some(false),
-            Expr::Bool(b) => Some(*b),
-            Expr::Num(n) => Some(*n != 0.0 && !n.is_nan()),
-            Expr::Str(s) => Some(!s.is_empty()),
-            Expr::BigInt(d) => Some(d != "0"),
-            _ => None,
-        }
-    }
 }
 
 /// Logical negation with the usual simplifications.  Relational operators

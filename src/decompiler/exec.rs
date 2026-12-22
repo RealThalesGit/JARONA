@@ -41,10 +41,6 @@ fn binop(op: Op) -> Option<BinOp> {
     })
 }
 
-pub fn is_assignable(e: &Expr) -> bool {
-    matches!(e, Expr::Id(_) | Expr::Member { .. } | Expr::Index { .. } | Expr::Private { .. })
-}
-
 /// Turn `"a".concat(x, "b", ...)` (how QuickJS compiles template
 /// literals) back into a template.
 fn concat_to_template(callee: &Expr, args: &[Expr]) -> Option<Expr> {
@@ -197,6 +193,14 @@ impl<'a> Eng<'a> {
             Invalid | Nop | SetLocUninitialized | CloseLoc | InitialYield | CheckCtor | ToPropkey | ToPropkey2
             | SetName | SetNameComputed | IteratorCheckObject => {}
             PushI32 => self.push(st, Expr::Num(ins.arg as f64)),
+            PushBigintI32 => {
+                let e = if ins.arg < 0 {
+                    Expr::Unary(UnOp::Neg, Box::new(Expr::BigInt((ins.arg as i64).abs().to_string())))
+                } else {
+                    Expr::BigInt(ins.arg.to_string())
+                };
+                self.push(st, e)
+            }
             PushConst => {
                 let k = ins.arg as usize;
                 let e = match self.f.cpool.get(k) {
@@ -243,12 +247,25 @@ impl<'a> Eng<'a> {
                 self.push(st, e)
             }
             Rest => {
-                let e = Expr::Raw(format!("/*rest {}*/", ins.arg));
-                self.push(st, e)
+                // The rest argument may first be copied into a separate
+                // parameter scope when an earlier argument has a default.
+                self.rd(Var::Local(ins.arg as usize), st)
             }
             Drop => {
                 let v = self.pop(st);
-                self.drop_value(v, st, out);
+                // Keep an explicitly discarded function expression. A
+                // later drop of a duplicate used by a store must stay silent.
+                if i > 0
+                    && self.op_at(i - 1) == Some(Fclosure)
+                    && self.pool_uses.get(self.code.insns[i - 1].arg as usize) == Some(&1)
+                    && matches!(v.e, Expr::Func(_))
+                    && !self.consumed.contains(&v.id)
+                    && !sval_ids_contains(st, v.id)
+                {
+                    out.push(Stmt::Expr(v.e));
+                } else {
+                    self.drop_value(v, st, out);
+                }
             }
             Nip => {
                 let a = self.pop(st);
@@ -364,6 +381,12 @@ impl<'a> Eng<'a> {
                 let a = self.pop(st);
                 let x = self.pop(st);
                 st.extend([a, b, c, d, x]);
+            }
+            // QuickJS 2025: the implicit constructor of a derived class
+            // (QuickJS 2024 compiled `super(...arguments)` instead)
+            InitCtor => {
+                let args = vec![Expr::Spread(Box::new(Expr::Id("arguments".into())))];
+                self.push(st, Expr::SuperCall(args))
             }
             CallConstructor => {
                 let args = self.popn(st, ins.arg as usize);
@@ -490,6 +513,17 @@ impl<'a> Eng<'a> {
                 let v = self.popx(st);
                 self.push(st, Expr::DynImport(Box::new(v)))
             }
+            // QuickJS 2025-09: `import(specifier, options)`
+            ImportV2 => {
+                let opts = self.popx(st);
+                let v = self.popx(st);
+                let e = if matches!(opts, Expr::Undefined) {
+                    Expr::DynImport(Box::new(v))
+                } else {
+                    Expr::Call { callee: Box::new(Expr::Id("import".into())), args: vec![v, opts], optional: false }
+                };
+                self.push(st, e)
+            }
             CheckVar => self.push(st, Expr::Bool(true)),
             GetVarUndef | GetVar => self.rd(Var::Global(ins.atom), st),
             PutVar | PutVarInit | PutVarStrict => {
@@ -553,16 +587,17 @@ impl<'a> Eng<'a> {
                     )),
                 }
             }
-            GetField | GetField2 | GetArrayEl | GetArrayEl2 if self.pat_src_below(&ins, st).is_some() => {
+            GetField | GetField2 | GetLength | GetArrayEl | GetArrayEl2 if self.pat_src_below(&ins, st).is_some() => {
                 let p = self.pat_src_below(&ins, st).unwrap();
                 let key = match ins.op {
                     GetField | GetField2 => self.atom_key(ins.atom),
+                    GetLength => PropKey::Name(JsString::from_str("length")),
                     _ => {
                         let k = self.popx(st);
                         computed_key(k)
                     }
                 };
-                if matches!(ins.op, GetField | GetArrayEl) {
+                if matches!(ins.op, GetField | GetLength | GetArrayEl) {
                     let _ = self.pop(st);
                 }
                 let v = self.mk(Mk::PatValue(p, PatSlot::Key(key)));
@@ -589,6 +624,24 @@ impl<'a> Eng<'a> {
             }
             PutField => {
                 let v = self.pop(st);
+                // A sparse literal ends with a length write to a duplicate
+                // of the array. Keep its elements (and side effects) once.
+                if let [.., array, copy] = st.as_mut_slice() {
+                    if array.id == copy.id && self.prog.atoms.text(ins.atom) == "length" {
+                        if let Expr::Array(items) = &mut array.e {
+                            let length = match v.e {
+                                Expr::Num(n) if n.fract() == 0.0 => Some(n as usize),
+                                _ if matches!(self.mk_of(&v.e), Some(Mk::ArrIdx)) => Some(items.len()),
+                                _ => None,
+                            };
+                            if let Some(n) = length.filter(|&n| (items.len()..items.len() + 10_000).contains(&n)) {
+                                items.resize(n, None);
+                                st.pop();
+                                return Flow::Next;
+                            }
+                        }
+                    }
+                }
                 let o = self.popx(st);
                 let t = self.member_atom(o, ins.atom);
                 self.store_lhs(t, v, st, out);
@@ -618,6 +671,16 @@ impl<'a> Eng<'a> {
                 self.push(st, Expr::PrivateIn(private_name(&name), Box::new(o)))
             }
             GetArrayEl => {
+                let p = self.popx(st);
+                let o = self.popx(st);
+                let e = index_expr(o, p);
+                self.push(st, e)
+            }
+            // QuickJS 2025-09: `to_propkey2; dup2; get_array_el` in one
+            GetArrayEl3 => {
+                let p = self.pop(st);
+                let o = self.pop(st);
+                st.extend([o.clone(), p.clone(), o, p]);
                 let p = self.popx(st);
                 let o = self.popx(st);
                 let e = index_expr(o, p);
@@ -677,6 +740,15 @@ impl<'a> Eng<'a> {
                         self.consumed.insert(idx.id);
                         props.push(Prop::KeyValue(computed_key(k), v));
                     }
+                    Expr::This => {
+                        // Computed class fields use define_array_el and
+                        // retain both the receiver and the key.
+                        let key = self.materialize(idx.e.clone());
+                        self.consumed.insert(idx.id);
+                        self.define_field(a, PropKey::Computed(Box::new(key)), v, st, out);
+                        st.push(idx);
+                        return Flow::Next;
+                    }
                     _ => {}
                 }
                 st.push(a);
@@ -687,11 +759,18 @@ impl<'a> Eng<'a> {
                 let idx = self.pop(st);
                 let mut a = self.pop(st);
                 if let Expr::Array(items) = &mut a.e {
+                    // The first spread carries the initial fixed index,
+                    // including elisions before the iterable.
+                    if let Expr::Num(n) = idx.e {
+                        let k = n as usize;
+                        if k > items.len() && k < items.len() + 10_000 {
+                            items.resize(k, None);
+                        }
+                    }
                     items.push(Some(Expr::Spread(Box::new(it))));
                 }
                 st.push(a);
                 let m = self.mk(Mk::ArrIdx);
-                let _ = idx;
                 self.push(st, m);
             }
             CopyDataProperties => self.copy_data_properties(ins.arg as u32, st),
@@ -800,7 +879,7 @@ impl<'a> Eng<'a> {
                 let v = self.popx(st);
                 self.push(st, Expr::Await(Box::new(v)))
             }
-            Yield | YieldStar | AsyncYieldStar => return self.yield_op(i, st),
+            Yield | YieldStar | YieldStarV2 | AsyncYieldStar => return self.yield_op(i, st),
             Neg | Plus | Not | Lnot | Typeof => {
                 let a = self.popx(st);
                 let op = match ins.op {
@@ -818,6 +897,20 @@ impl<'a> Eng<'a> {
                 self.push(st, e)
             }
             Inc | Dec => {
+                // After append, QuickJS advances a runtime index. An
+                // element already advanced our literal; a bare inc is a hole.
+                if ins.op == Inc {
+                    if let [.., array, index] = st.as_mut_slice() {
+                        if matches!(self.mk_of(&index.e), Some(Mk::ArrIdx)) {
+                            if let Expr::Array(items) = &mut array.e {
+                                if i == 0 || self.op_at(i - 1) != Some(DefineArrayEl) {
+                                    items.push(None);
+                                }
+                                return Flow::Next;
+                            }
+                        }
+                    }
+                }
                 let a = self.popx(st);
                 let m = self.mk(Mk::IncOf(Box::new(a), ins.op == Inc));
                 self.push(st, m)
@@ -904,7 +997,7 @@ impl<'a> Eng<'a> {
     /// Destructuring source under a property read, if any.
     fn pat_src_below(&self, ins: &crate::bytecode::insn::Insn, st: &Stack) -> Option<usize> {
         let off = match ins.op {
-            Op::GetField | Op::GetField2 => 1,
+            Op::GetField | Op::GetField2 | Op::GetLength => 1,
             _ => 2,
         };
         let v = st.len().checked_sub(off).and_then(|i| st.get(i))?;
@@ -978,6 +1071,15 @@ impl<'a> Eng<'a> {
                 _ => {}
             }
             return;
+        }
+        // the effect becomes a statement ahead of the pending values:
+        //   `b | (++b, a)`: the pending `b` keeps its old value
+        //   `c + (f(), c)`: `f` may change `c` (or anything but locals)
+        if opaque_effect(&v.e) {
+            self.spill_unstable(v.id, st, out);
+        }
+        for t in written_targets(&v.e) {
+            self.spill_readers(&t, v.id, st, out);
         }
         self.emit_effect(v.e, out);
     }
@@ -1183,6 +1285,10 @@ impl<'a> Eng<'a> {
                 Mk::PostNew(pair, x, inc) if *x == target => {
                     let upd = Expr::Update { inc, prefix: false, arg: x };
                     self.replace_post_old(pair, upd, st, out);
+                    // `set_*` keeps the new value: `c++ & c`
+                    if keep {
+                        self.push(st, target);
+                    }
                     return;
                 }
                 Mk::IncOf(x, inc) if *x == target => {
@@ -1308,6 +1414,95 @@ impl<'a> Eng<'a> {
         out.push(Stmt::Expr(e));
     }
 
+    /// Can a call change the value of `e`?  Literals, functions and the
+    /// function's own locals that no closure captures stay put.
+    fn stable(&self, e: &Expr) -> bool {
+        let mut ok = true;
+        super::passes::visit_expr(e, &mut |x| match x {
+            Expr::Id(n) => {
+                let mut local = false;
+                for (i, vn) in self.env.vardef_names.iter().enumerate() {
+                    if vn == n {
+                        local = true;
+                        if self.f.vardefs.get(i).map_or(true, |vd| vd.is_captured) {
+                            ok = false;
+                        }
+                    }
+                }
+                // or a name nothing in the program assigns
+                let base = n.split('$').next().unwrap_or(n);
+                ok &= local || !super::engine::written_names(self.prog).contains(base);
+            }
+            e if e.is_literal() => {}
+            Expr::This | Expr::Func(_) | Expr::Unary(..) | Expr::Bin(..) | Expr::Logical(..) | Expr::Cond(..) => {}
+            Expr::Array(_) | Expr::Template(..) | Expr::Seq(_) => {}
+            _ => ok = false,
+        });
+        ok
+    }
+
+    /// Values of this region that a following opaque effect (a call...)
+    /// could change or must follow: evaluate them into temporaries first.
+    fn spill_unstable(&mut self, id: u32, st: &mut Stack, out: &mut Vec<Stmt>) {
+        if self.pure_depth > 0 {
+            return;
+        }
+        let base = self.stack_base.min(st.len());
+        let inherited: Vec<u32> = st[..base].iter().map(|v| v.id).collect();
+        let mut seen = Vec::new();
+        for k in base..st.len() {
+            let v = st[k].clone();
+            if v.id == id
+                || seen.contains(&v.id)
+                || inherited.contains(&v.id)
+                || matches!(v.e, Expr::Internal(_))
+                || self.consumed.contains(&v.id)
+                || self.stable(&v.e)
+            {
+                continue;
+            }
+            seen.push(v.id);
+            let tmp = self.new_tmp();
+            let e = self.materialize(v.e);
+            out.push(Stmt::Expr(Expr::Assign("", Box::new(Pattern::Target(Box::new(Expr::id(&tmp)))), Box::new(e))));
+            for x in st.iter_mut().filter(|x| x.id == v.id) {
+                x.e = Expr::id(&tmp);
+            }
+        }
+    }
+
+    /// An assignment to `target` is about to become a statement: values on
+    /// the stack that read `target` must keep the old value.
+    ///   `x = b | (++b, a)` reads `b` before incrementing it.
+    fn spill_readers(&mut self, target: &Expr, id: u32, st: &mut Stack, out: &mut Vec<Stmt>) {
+        if self.pure_depth > 0 {
+            return;
+        }
+        // only values of this region: the statements go to its body
+        let base = self.stack_base.min(st.len());
+        let inherited: Vec<u32> = st[..base].iter().map(|v| v.id).collect();
+        let readers: Vec<u32> = st[base..]
+            .iter()
+            .filter(|v| v.id != id && !matches!(v.e, Expr::Internal(_)) && !self.consumed.contains(&v.id))
+            .filter(|v| !inherited.contains(&v.id))
+            .filter(|v| {
+                let mut hit = false;
+                super::passes::visit_expr(&v.e, &mut |x| hit |= x == target);
+                hit
+            })
+            .map(|v| v.id)
+            .collect();
+        for rid in readers {
+            let Some(v) = st.iter().find(|v| v.id == rid).cloned() else { continue };
+            let tmp = self.new_tmp();
+            let e = self.materialize(v.e);
+            out.push(Stmt::Expr(Expr::Assign("", Box::new(Pattern::Target(Box::new(Expr::id(&tmp)))), Box::new(e))));
+            for x in st.iter_mut().filter(|x| x.id == rid) {
+                x.e = Expr::id(&tmp);
+            }
+        }
+    }
+
     /// Complete an assignment `target = value`.
     #[allow(clippy::too_many_arguments)]
     fn finish_store(
@@ -1329,6 +1524,15 @@ impl<'a> Eng<'a> {
         };
         // compound assignment `x = x op y` -> `x op= y`
         let (op, value) = compound(&target_expr, value);
+        // the assignment becomes a statement ahead of the pending values
+        if !as_value {
+            if opaque_effect(&value) {
+                self.spill_unstable(id, st, out);
+            }
+            if let Some(t) = &target_expr {
+                self.spill_readers(t, id, st, out);
+            }
+        }
         if !as_value {
             match decl {
                 Some(k) if op.is_empty() => out.push(Stmt::Decl(k, vec![(target, Some(value))])),
@@ -1345,7 +1549,15 @@ impl<'a> Eng<'a> {
         if let Some(p) = copy {
             rest.remove(p);
         }
-        if is_var && self.pure_depth == 0 && self.stack_is_clean(&rest) {
+        // (an opaque value would run ahead of the pending values: keep the
+        // assignment inline, `foo(x = bar())`)
+        if is_var
+            && self.pure_depth == 0
+            && self.stack_is_clean(&rest)
+            && !written_targets(&value).iter().any(|t| rest.iter().any(|v| reads(&v.e, t)))
+            && (!opaque_effect(&value) || rest.iter().all(|v| matches!(v.e, Expr::Internal(_)) || self.stable(&v.e)))
+            && !target_expr.as_ref().is_some_and(|t| rest.iter().any(|v| reads(&v.e, t)))
+        {
             match decl {
                 Some(k) if op.is_empty() => out.push(Stmt::Decl(k, vec![(target.clone(), Some(value))])),
                 Some(k) => {
@@ -1814,4 +2026,49 @@ pub fn pattern_names(p: &Pattern) -> Vec<String> {
     }
     walk(p, &mut v);
     v
+}
+
+/// The variables and members an expression assigns or updates.
+fn written_targets(e: &Expr) -> Vec<Expr> {
+    let mut v = Vec::new();
+    super::passes::visit_expr(e, &mut |x| match x {
+        Expr::Assign(_, p, _) => {
+            if let Pattern::Target(t) = &**p {
+                v.push((**t).clone());
+            }
+        }
+        Expr::Update { arg, .. } => v.push((**arg).clone()),
+        _ => {}
+    });
+    v
+}
+
+/// Does the expression do something that may change state other than the
+/// variables it assigns (calls, `new`, member writes, `await`...)?
+fn opaque_effect(e: &Expr) -> bool {
+    let mut hit = false;
+    super::passes::visit_expr(e, &mut |x| {
+        hit |= match x {
+            Expr::Call { .. }
+            | Expr::New(..)
+            | Expr::SuperCall(_)
+            | Expr::Tagged(..)
+            | Expr::Await(_)
+            | Expr::Yield(..)
+            | Expr::DynImport(_)
+            | Expr::Raw(_)
+            | Expr::Unary(UnOp::Delete, _) => true,
+            Expr::Assign(_, p, _) => !matches!(&**p, Pattern::Target(t) if matches!(**t, Expr::Id(_))),
+            Expr::Update { arg, .. } => !matches!(**arg, Expr::Id(_)),
+            _ => false,
+        }
+    });
+    hit
+}
+
+/// Does `e` mention `target`?
+fn reads(e: &Expr, target: &Expr) -> bool {
+    let mut hit = false;
+    super::passes::visit_expr(e, &mut |x| hit |= x == target);
+    hit
 }

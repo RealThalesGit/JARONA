@@ -8,6 +8,7 @@ use crate::bytecode::value::{Function, Program, Value};
 /// Result of decompiling one function.
 pub struct FuncOut {
     pub def: FuncDef,
+    pub closure_names: Vec<String>,
     pub warnings: Vec<String>,
     /// Global declarations (scripts only).
     pub globals: Vec<(String, Option<DeclKind>)>,
@@ -26,16 +27,106 @@ pub fn decompile_function(prog: &Program, f: &Function, parent: Option<&Env>, ro
     }
     let mut params = eng.params();
     super::passes::function_body(&mut eng, &mut params, &mut body);
+    if depth <= 200 && f.cpool.iter().enumerate().any(|(k, v)| eng.pool_uses[k] == 0 && matches!(v, Value::Function(_)))
+    {
+        eng.restore_declarations(&mut body);
+    }
     let name = eng.own_name();
     let style = match role {
         Role::ClassCtor { .. } => FuncStyle::ClassConstructor,
         _ => FuncStyle::Normal,
     };
     let def = FuncDef { name, params, body, is_async: f.is_async(), is_generator: f.is_generator(), style };
-    FuncOut { def, warnings: eng.warnings, globals: eng.globals, declared_globals: eng.declared_globals }
+    FuncOut {
+        def,
+        closure_names: eng.env.closure_names,
+        warnings: eng.warnings,
+        globals: eng.globals,
+        declared_globals: eng.declared_globals,
+    }
+}
+
+/// The ordinary `var name = function () { ... }` emitted for a prologue store.
+fn declaration_name(stmt: &Stmt) -> Option<&str> {
+    let Stmt::Decl(DeclKind::Var, ds) = stmt else { return None };
+    let [(Pattern::Target(target), Some(Expr::Func(def)))] = ds.as_slice() else { return None };
+    let Expr::Id(name) = &**target else { return None };
+    (def.style == FuncStyle::Normal && def.name.is_none()).then_some(name)
 }
 
 impl<'a> Eng<'a> {
+    /// QuickJS keeps duplicate declarations in source order in the pool,
+    /// but emits a prologue store only for the last declaration of a name.
+    fn restore_declarations(&mut self, body: &mut Vec<Stmt>) {
+        use std::collections::HashMap;
+        let mut bindings = HashMap::new();
+        if self.role == Role::Nested {
+            for pair in self.code.insns.chunks_exact(2) {
+                if pair[0].op != Op::Fclosure || pair[1].op != Op::PutLoc {
+                    break;
+                }
+                let Ok(local) = usize::try_from(pair[1].arg) else { continue };
+                let slot = self.arg_count() + local;
+                let k = pair[0].arg as usize;
+                let Some(Value::Function(func)) = self.f.cpool.get(k) else { continue };
+                let Some(vd) = self.f.vardefs.get(slot) else { continue };
+                if vd.name != 0 && vd.name == func.name && !vd.is_lexical && vd.scope_level == 0 {
+                    bindings.insert(vd.name, (k, self.env.vardef_names[slot].clone()));
+                }
+            }
+        }
+        let mut earlier: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut unused = Vec::new();
+        for (k, value) in self.f.cpool.iter().enumerate() {
+            let Value::Function(func) = value else { continue };
+            if self.pool_uses[k] != 0 {
+                continue;
+            }
+            if let Some((last, name)) = bindings.get(&func.name) {
+                if k < *last {
+                    earlier.entry(name.clone()).or_default().push(k);
+                }
+            }
+            unused.push(k);
+        }
+        let mut restored = std::collections::HashSet::new();
+        for stmt in std::mem::take(body) {
+            let Some(name) = declaration_name(&stmt) else {
+                body.push(stmt);
+                continue;
+            };
+            let Some(group) = earlier.remove(name) else {
+                body.push(stmt);
+                continue;
+            };
+            let start = body.len();
+            for k in group {
+                let Expr::Func(mut def) = self.closure_expr(k, Role::Nested) else { continue };
+                if def.style == FuncStyle::Normal && def.name.is_none() {
+                    def.name = Some(name.to_owned());
+                    body.push(Stmt::Func(def));
+                    restored.insert(k);
+                }
+            }
+            if body.len() == start {
+                body.push(stmt);
+                continue;
+            }
+            // Keep the winning declaration last so it is the only one
+            // initialized on entry, even for calls before its source line.
+            let name = name.to_owned();
+            let Stmt::Decl(_, mut ds) = stmt else { unreachable!() };
+            let (_, Some(Expr::Func(mut def))) = ds.remove(0) else { unreachable!() };
+            def.name = Some(name);
+            body.push(Stmt::Func(def));
+        }
+        // No evidence for a live binding: retain the source only.
+        for k in unused.into_iter().filter(|k| !restored.contains(k)) {
+            let text = super::printer::print_expr(&self.closure_expr(k, Role::Nested));
+            body.push(Stmt::Comment(format!("Unreferenced function in constant pool [{k}]:\n{text}\n")));
+        }
+    }
+
     /// Name to print for a function expression: only when the function
     /// can refer to itself by it.
     pub(crate) fn own_name(&self) -> Option<String> {
@@ -50,13 +141,14 @@ impl<'a> Eng<'a> {
 
     /// Parameter list (names; defaults and patterns are recovered later).
     fn params(&self) -> Vec<Param> {
+        let rest = self.code.insns.iter().find(|ins| ins.op == Op::Rest).map(|ins| ins.arg as usize);
         (0..self.arg_count())
             .map(|i| Param {
                 pat: Pattern::Target(Box::new(Expr::Id(
                     self.env.vardef_names.get(i).cloned().unwrap_or_else(|| format!("_arg{i}")),
                 ))),
                 default: None,
-                rest: false,
+                rest: rest == Some(i) && i + 1 == self.arg_count(),
             })
             .collect()
     }

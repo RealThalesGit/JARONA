@@ -101,7 +101,15 @@ pub struct Brk {
     pub label: Option<String>,
     pub used_label: bool,
     pub is_loop: bool,
+    /// The header of a do-while loop: a jump to it from the body is a
+    /// `continue` only in the loop's `while (true)` form (see
+    /// `HEAD_CONTINUE`).
+    pub head_pc: Option<u32>,
 }
+
+/// Label prefix of a `continue` to a do-while loop's header, rewritten when
+/// the loop takes its `while (true)` form.
+pub const HEAD_CONTINUE: &str = "\u{1}";
 
 /// Where a variable lives.
 #[derive(Clone, Debug, PartialEq)]
@@ -148,6 +156,13 @@ pub struct Eng<'a> {
     pub ctxs: Vec<Brk>,
     pub active_loops: Vec<usize>,
     pub pure_depth: u32,
+    /// Stack depth on entry to the region being decompiled: the values
+    /// below it belong to an enclosing region.
+    pub stack_base: usize,
+    /// `cond_chain` may take operands with statements (`a || (x(), b)`).
+    pub seq_operands: bool,
+    /// Targets of the unstructured jumps emitted so far.
+    pub gotos: Vec<u32>,
     pub declared: Vec<bool>,
     pub classes: Vec<ClassBuild>,
     pub pats: Vec<PatBuild>,
@@ -167,6 +182,8 @@ pub struct Eng<'a> {
     /// Decompiled helper functions (constructors, field initialisers).
     pub funcs: Vec<FuncDef>,
     pub closure_cache: std::collections::HashMap<usize, Expr>,
+    /// Distinguish unused, single-use and shared constant pool slots.
+    pub(super) pool_uses: Vec<u8>,
     /// Function nesting depth.
     pub nest: usize,
     /// Region nesting depth and work budget (protection against
@@ -175,6 +192,8 @@ pub struct Eng<'a> {
     pub steps: u64,
     /// Method closures bound to a class: value id -> (class, is static).
     pub home_of: std::collections::HashMap<u32, (usize, bool)>,
+    /// Checked local reads between the scope entry and the initializer.
+    pub(super) tdz_reads: HashSet<i32>,
 }
 
 pub fn sval_ids_contains(st: &Stack, id: u32) -> bool {
@@ -183,12 +202,32 @@ pub fn sval_ids_contains(st: &Stack, id: u32) -> bool {
 
 impl<'a> Eng<'a> {
     pub fn new(prog: &'a Program, f: &'a Function, parent: Option<&'a Env>, role: Role) -> Self {
-        let mut code = Code::decode(&f.bytecode, f.dialect, prog.big_endian);
+        let mut code = Code::of(f, prog.big_endian);
         rewrite_delete_optional(&mut code);
         rewrite_value_tests(&mut code);
         let n = code.insns.len();
         let mut jump_srcs = vec![Vec::new(); n + 1];
+        let mut uninitialized = HashSet::new();
+        let mut tdz_reads = HashSet::new();
+        let mut pool_uses = vec![0u8; f.cpool.len()];
         for (i, ins) in code.insns.iter().enumerate() {
+            match ins.op {
+                Op::Fclosure | Op::PushConst => {
+                    if let Some(count) = pool_uses.get_mut(ins.arg as usize) {
+                        *count = count.saturating_add(1);
+                    }
+                }
+                Op::SetLocUninitialized => {
+                    uninitialized.insert(ins.arg);
+                }
+                Op::PutLoc | Op::SetLoc | Op::PutLocCheckInit => {
+                    uninitialized.remove(&ins.arg);
+                }
+                Op::GetLocCheck if uninitialized.contains(&ins.arg) => {
+                    tdz_reads.insert(ins.arg);
+                }
+                _ => {}
+            }
             if let Some(t) = ins.target {
                 let ti = code.index_of(t);
                 if ti <= n {
@@ -202,6 +241,8 @@ impl<'a> Eng<'a> {
             code,
             depth: Vec::new(),
             jump_srcs,
+            pool_uses,
+            tdz_reads,
             env: Env::default(),
             parent,
             role,
@@ -211,6 +252,9 @@ impl<'a> Eng<'a> {
             ctxs: Vec::new(),
             active_loops: Vec::new(),
             pure_depth: 0,
+            stack_base: 0,
+            seq_operands: false,
+            gotos: Vec::new(),
             declared: vec![false; f.vardefs.len()],
             classes: Vec::new(),
             pats: Vec::new(),
@@ -232,7 +276,35 @@ impl<'a> Eng<'a> {
         };
         e.depth = e.compute_depth();
         e.env = e.build_env();
+        e.declare_2026_globals();
         e
+    }
+
+    /// QuickJS 2026 declares the globals of a script as closure variables
+    /// (QuickJS 2024 ran `define_var` first): declare them the same way.
+    /// Function declarations come with their `define_func`.
+    fn declare_2026_globals(&mut self) {
+        use crate::bytecode::value::CLOSURE_GLOBAL_DECL;
+        if self.f.dialect.era() != crate::bytecode::opcodes::Era::Q2026 {
+            return;
+        }
+        for cv in &self.f.closure_vars {
+            if cv.closure_type != CLOSURE_GLOBAL_DECL || cv.var_kind == crate::bytecode::insn::VAR_GLOBAL_FUNCTION_DECL
+            {
+                continue;
+            }
+            let name = self.global_name(cv.name);
+            let kind = if !cv.is_lexical {
+                DeclKind::Var
+            } else if cv.is_const {
+                DeclKind::Const
+            } else {
+                DeclKind::Let
+            };
+            if !self.globals.iter().any(|(n, _)| *n == name) {
+                self.globals.push((name, Some(kind)));
+            }
+        }
     }
 
     // ------------------------------------------------------------ names --
@@ -241,9 +313,17 @@ impl<'a> Eng<'a> {
         let atoms = &self.prog.atoms;
         let f = self.f;
         let mut names: Vec<String> = Vec::with_capacity(f.vardefs.len());
+        let anonymous = f.vardefs.iter().all(|v| v.name == 0);
         for (i, vd) in f.vardefs.iter().enumerate() {
             let raw = if vd.name == 0 { String::new() } else { atoms.text(vd.name) };
             let n = match raw.as_str() {
+                "" if anonymous => {
+                    if i < f.arg_count as usize {
+                        format!("_arg{}_{}", f.index, i)
+                    } else {
+                        format!("_v{}_{}", f.index, i - f.arg_count as usize)
+                    }
+                }
                 "" => {
                     if i < f.arg_count as usize {
                         format!("_arg{i}")
@@ -325,11 +405,23 @@ impl<'a> Eng<'a> {
                 }
                 let mut k = 1;
                 let mut cand = format!("{n}${k}");
-                while names.contains(&cand) {
+                while names.contains(&cand) || taken.contains(&cand) {
                     k += 1;
                     cand = format!("{n}${k}");
                 }
-                names[i] = cand;
+                // A TDZ ReferenceError exposes the binding's name. Prefer
+                // renaming the earlier local when a nested binding shadows it.
+                if j >= arg_count
+                    && self.tdz_reads.contains(&((i - arg_count) as i32))
+                    && !self.tdz_reads.contains(&((j - arg_count) as i32))
+                {
+                    names[j] = cand;
+                    if let Some(entry) = seen.iter_mut().find(|(_, idx)| *idx == j) {
+                        entry.1 = i;
+                    }
+                } else {
+                    names[i] = cand;
+                }
             } else {
                 seen.push((n, i));
             }
@@ -338,7 +430,8 @@ impl<'a> Eng<'a> {
         let closure_names = f
             .closure_vars
             .iter()
-            .map(|cv| {
+            .enumerate()
+            .map(|(slot, cv)| {
                 let from_parent = parent.and_then(|p| {
                     let i = cv.var_idx as usize;
                     if cv.is_local {
@@ -349,6 +442,15 @@ impl<'a> Eng<'a> {
                 });
                 match from_parent {
                     Some(n) if !n.is_empty() => n,
+                    // Stripped modules still distinguish their bindings by
+                    // closure slot. Child functions inherit the chosen name.
+                    _ if cv.name == 0 => {
+                        let mut name = format!("_ref{}_{}", f.index, slot);
+                        while taken.contains(&name) || names.contains(&name) {
+                            name.push('_');
+                        }
+                        name
+                    }
                     _ => {
                         let raw = atoms.text(cv.name);
                         match raw.as_str() {
@@ -478,10 +580,6 @@ impl<'a> Eng<'a> {
         }
     }
 
-    pub fn is_marker(&self, e: &Expr) -> bool {
-        matches!(e, Expr::Internal(_))
-    }
-
     // --------------------------------------------------- stack depths --
 
     fn compute_depth(&self) -> Vec<i32> {
@@ -571,11 +669,6 @@ impl<'a> Eng<'a> {
 
     pub fn same_target(&self, a: u32, b: u32) -> bool {
         a == b || self.resolve(a) == self.resolve(b)
-    }
-
-    /// Number of jumps landing on instruction `i` from outside [lo, hi).
-    pub fn has_jump_into(&self, i: usize, lo: usize, hi: usize) -> bool {
-        self.jump_srcs.get(i).is_some_and(|v| v.iter().any(|&s| s < lo || s >= hi))
     }
 
     // ------------------------------------------------------- values --
@@ -692,6 +785,9 @@ impl<'a> Eng<'a> {
 /// target) and drop neither copy.
 fn rewrite_value_tests(code: &mut Code) {
     let n = code.insns.len();
+    // a test that also joins the values of a `?:` (`goto J` from a branch)
+    // keeps its value form: skipping it would jump into that value
+    let goto_targets: HashSet<u32> = code.insns.iter().filter(|x| x.op == Op::Goto).filter_map(|x| x.target).collect();
     for _ in 0..4 {
         let mut changed = false;
         for k in 0..n.saturating_sub(2) {
@@ -704,7 +800,7 @@ fn rewrite_value_tests(code: &mut Code) {
             }
             let Some(t) = code.insns[k + 1].target else { continue };
             let ti = code.index_of(t);
-            if ti <= k + 2 || ti + 1 >= n || code.insns[ti].pc != t {
+            if ti <= k + 2 || ti + 1 >= n || code.insns[ti].pc != t || goto_targets.contains(&t) {
                 continue;
             }
             let cop = code.insns[ti].op;
@@ -747,13 +843,45 @@ fn rewrite_delete_optional(code: &mut Code) {
     }
 }
 
+/// The names any function of the program assigns (globals, locals and
+/// closure variables alike; renamed copies share the base name).  A name
+/// outside the set, a `function` declaration nobody reassigns, keeps its
+/// value across calls.
+pub fn written_names(prog: &Program) -> &HashSet<String> {
+    prog.written.get_or_init(|| {
+        let mut set = HashSet::new();
+        for f in prog.functions() {
+            let code = Code::of(f, prog.big_endian);
+            let args = f.arg_count as usize;
+            for ins in &code.insns {
+                let i = ins.arg.max(0) as usize;
+                let atom = match ins.op {
+                    Op::PutVar | Op::PutVarInit | Op::PutVarStrict | Op::MakeVarRef | Op::DeleteVar => Some(ins.atom),
+                    Op::PutLoc | Op::SetLoc | Op::PutLocCheck | Op::PutLocCheckInit => {
+                        f.vardefs.get(args + i).map(|v| v.name)
+                    }
+                    Op::PutArg | Op::SetArg => f.vardefs.get(i).map(|v| v.name),
+                    Op::PutVarRef | Op::SetVarRef | Op::PutVarRefCheck | Op::PutVarRefCheckInit => {
+                        f.closure_vars.get(i).map(|v| v.name)
+                    }
+                    _ => None,
+                };
+                if let Some(a) = atom {
+                    set.insert(sanitize(&prog.atoms.text(a)));
+                }
+            }
+        }
+        set
+    })
+}
+
 /// Names of the global variables referenced by `f` and every function
 /// nested in it.
 pub fn referenced_globals(prog: &Program, f: &Function, out: &mut HashSet<String>, depth: usize) {
     if depth > 64 {
         return;
     }
-    let code = Code::decode(&f.bytecode, f.dialect, prog.big_endian);
+    let code = Code::of(f, prog.big_endian);
     for ins in &code.insns {
         if matches!(
             ins.op,

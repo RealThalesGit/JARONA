@@ -5,7 +5,6 @@ function first(head, ...tail) {
   return head + tail.length;
 }
 const arr = [1, 2, 3];
-+/* internal 1 */ undefined + 1;
 console.log(sum(...arr), sum(0, ...arr, 4));
 const merged = [...arr, ...[4, 5]];
 console.log(merged.length);
