@@ -3,26 +3,35 @@
 //!
 //! The script is loaded by the Frida gadget of the release it was compiled
 //! for (downloaded once from github.com/frida and cached), inside a
-//! throw-away host process in its own user and network namespace: no root,
-//! and no network unless asked for (loaders download and `eval` their
-//! payload).  After a while the process memory is read through
-//! `/proc/<pid>/mem` and handed to [`crate::bytecode::heap`].
+//! throw-away host process, with no network unless asked for (loaders
+//! download and `eval` their payload).  After a while the memory of the
+//! process is read back and handed to [`crate::bytecode::heap`].  No root
+//! or administrator rights are needed:
 //!
-//! Linux only (the gadget is injected with `LD_PRELOAD`).
+//! * Linux: `LD_PRELOAD` into `sleep`, in a user and network namespace of
+//!   its own (`unshare -rn`); memory from `/proc/<pid>/mem`.
+//! * Android (Termux): the same with Frida's Android gadget; apps cannot
+//!   make namespaces there, so the network cannot be cut off.
+//! * Windows: this program itself hosts the gadget (`LoadLibraryW`),
+//!   inside an AppContainer without network capabilities; memory through
+//!   `ReadProcessMemory`.  See [`win`].
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+#[cfg(windows)]
+mod win;
+#[cfg(windows)]
+pub use win::host;
+
 use crate::bytecode::heap::Image;
+use crate::bytecode::opcodes::Era;
 use crate::bytecode::value::Flavor;
 
 /// Gadget releases by the QuickJS release a script was compiled for.
 pub const GADGET_2023: &str = "16.1.11";
 pub const GADGET_2024: &str = "16.7.19";
-/// Frida 17.24 and later: QuickJS 2025 (byte code version 5), which the
-/// decompiler does not read yet.
-pub const GADGET_2025: &str = "17.32.1";
 
 pub struct Options {
     /// How long the script runs before its memory is read.
@@ -31,6 +40,7 @@ pub struct Options {
     pub allow_network: bool,
     /// A Frida release to download, or the path of a gadget library.
     pub gadget: Option<String>,
+    pub host: Option<PathBuf>,
 }
 
 pub struct Run {
@@ -41,33 +51,63 @@ pub struct Run {
     pub gadget: String,
 }
 
-/// Is `release` a Frida release built on QuickJS 2025 (17.24 and later)?
-pub fn is_2025(release: &str) -> bool {
-    let mut n = release.split('.').map(|x| x.parse::<u32>().unwrap_or(0));
-    let (a, b) = (n.next().unwrap_or(0), n.next().unwrap_or(0));
-    a > 17 || (a == 17 && b >= 24)
-}
-
-/// The gadget release that loads byte code of `flavor`.
-pub fn release_for(flavor: Flavor) -> &'static str {
-    if flavor.is_old() {
-        GADGET_2023
-    } else {
-        GADGET_2024
+/// The gadget release that can load this byte code directly from a file.
+pub fn release_for(flavor: Flavor) -> Option<&'static str> {
+    match flavor.era() {
+        Era::Q2023 => Some(GADGET_2023),
+        Era::Q2024 => Some(GADGET_2024),
+        Era::Q2019 | Era::Q2020_04 | Era::Q2020_09 | Era::Q2025_04 | Era::Q2025_09 | Era::Q2026 => None,
     }
 }
 
-fn gadget_arch() -> Result<&'static str, String> {
-    Ok(match std::env::consts::ARCH {
-        "x86_64" => "linux-x86_64",
-        "x86" => "linux-x86",
-        "aarch64" => "linux-arm64",
-        "arm" => "linux-armhf",
-        other => return Err(format!("--runtime: no Frida gadget for {other}")),
-    })
+/// The name of the gadget of `release` for this system (without `.xz`).
+fn gadget_asset(release: &str) -> Result<String, String> {
+    let arch = std::env::consts::ARCH;
+    let (os, arch, ext) = if cfg!(windows) {
+        let a = match arch {
+            "x86_64" => "x86_64",
+            "x86" => "x86",
+            "aarch64" => "arm64",
+            _ => "",
+        };
+        ("windows", a, "dll")
+    } else if cfg!(target_os = "android") {
+        let a = match arch {
+            "x86_64" => "x86_64",
+            "x86" => "x86",
+            "aarch64" => "arm64",
+            "arm" => "arm",
+            _ => "",
+        };
+        ("android", a, "so")
+    } else if cfg!(target_os = "linux") {
+        let a = match arch {
+            "x86_64" => "x86_64",
+            "x86" => "x86",
+            "aarch64" => "arm64",
+            "arm" => "armhf",
+            _ => "",
+        };
+        ("linux", a, "so")
+    } else {
+        ("", "", "")
+    };
+    if os.is_empty() || arch.is_empty() {
+        return Err(format!(
+            "--runtime: no Frida gadget for {} on {arch} (Linux, Android and Windows are supported)",
+            std::env::consts::OS
+        ));
+    }
+    Ok(format!("frida-gadget-{release}-{os}-{arch}.{ext}"))
 }
 
 fn cache_dir() -> PathBuf {
+    if cfg!(windows) {
+        if let Some(x) = std::env::var_os("LOCALAPPDATA").filter(|x| !x.is_empty()) {
+            return PathBuf::from(x).join("jarona").join("cache");
+        }
+        return std::env::temp_dir().join("jarona");
+    }
     if let Some(x) = std::env::var_os("XDG_CACHE_HOME").filter(|x| !x.is_empty()) {
         return PathBuf::from(x).join("jarona");
     }
@@ -78,21 +118,22 @@ fn tool_ok(name: &str, args: &[&str]) -> bool {
     Command::new(name).args(args).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
 }
 
-/// The gadget library of `release` for this machine, downloaded once.
+/// The gadget library of `release` for this machine, downloaded once (with
+/// curl or wget; Windows 10 and later have curl) and unpacked here.
 fn fetch_gadget(release: &str) -> Result<PathBuf, String> {
     if !release.chars().all(|c| c.is_ascii_digit() || c == '.') || release.is_empty() {
         return Err(format!("--gadget {release}: not a Frida release number or an existing file"));
     }
-    let arch = gadget_arch()?;
+    let name = gadget_asset(release)?;
     let dir = cache_dir();
-    let so = dir.join(format!("frida-gadget-{release}-{arch}.so"));
-    if so.is_file() {
-        return Ok(so);
+    let lib = dir.join(&name);
+    if lib.is_file() {
+        return Ok(lib);
     }
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let url = format!("https://github.com/frida/frida/releases/download/{release}/frida-gadget-{release}-{arch}.so.xz");
+    let url = format!("https://github.com/frida/frida/releases/download/{release}/{name}.xz");
     eprintln!("info: downloading {url}");
-    let xz = dir.join(format!("frida-gadget-{release}-{arch}.so.xz.part"));
+    let xz = dir.join(format!("{name}.xz.part"));
     let got = if tool_ok("curl", &["--version"]) {
         Command::new("curl").args(["-fsSL", "-o"]).arg(&xz).arg(&url).status()
     } else {
@@ -102,15 +143,13 @@ fn fetch_gadget(release: &str) -> Result<PathBuf, String> {
         let _ = std::fs::remove_file(&xz);
         return Err(format!("could not download {url} (needs curl or wget)"));
     }
-    let out = Command::new("xz").arg("-dc").arg(&xz).output().map_err(|e| format!("xz: {e}"))?;
+    let packed = std::fs::read(&xz).map_err(|e| format!("{}: {e}", xz.display()));
     let _ = std::fs::remove_file(&xz);
-    if !out.status.success() || out.stdout.is_empty() {
-        return Err(format!("could not unpack {url} (needs xz)"));
-    }
-    let part = so.with_extension("so.part");
-    std::fs::write(&part, &out.stdout).map_err(|e| format!("{}: {e}", part.display()))?;
-    std::fs::rename(&part, &so).map_err(|e| format!("{}: {e}", so.display()))?;
-    Ok(so)
+    let data = crate::xz::decompress(&packed?).map_err(|e| format!("{url}: {e}"))?;
+    let part = dir.join(format!("{name}.part"));
+    std::fs::write(&part, &data).map_err(|e| format!("{}: {e}", part.display()))?;
+    std::fs::rename(&part, &lib).map_err(|e| format!("{}: {e}", lib.display()))?;
+    Ok(lib)
 }
 
 /// A temporary directory, removed when dropped.
@@ -122,8 +161,37 @@ impl Drop for TempDir {
     }
 }
 
+impl TempDir {
+    /// A new directory `jarona-runtime-...` in `parent`.
+    fn new(parent: &Path) -> Result<TempDir, String> {
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        let dir = parent.join(format!("jarona-runtime-{}-{stamp}", std::process::id()));
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        Ok(TempDir(dir))
+    }
+}
+
+/// Put the gadget, the script and the gadget's configuration (script mode)
+/// into `dir`.  Returns the gadget's path there.
+fn stage(dir: &Path, gadget: &Path, script: &Path, link: bool) -> Result<PathBuf, String> {
+    let ext = if cfg!(windows) { "dll" } else { "so" };
+    let lib = dir.join(format!("gadget.{ext}"));
+    if !link || std::fs::hard_link(gadget, &lib).is_err() {
+        std::fs::copy(gadget, &lib).map_err(|e| format!("{}: {e}", lib.display()))?;
+    }
+    let agent = dir.join("agent.js");
+    std::fs::copy(script, &agent).map_err(|e| format!("{}: {e}", script.display()))?;
+    let config = serde_json::json!({
+        "interaction": { "type": "script", "path": agent, "on_change": "ignore" }
+    });
+    // the gadget reads the file named as itself, with the extension .config
+    std::fs::write(dir.join("gadget.config"), config.to_string()).map_err(|e| e.to_string())?;
+    Ok(lib)
+}
+
 /// Read every readable-writable range of process `pid` (a child of ours)
 /// into a memory image.
+#[cfg(unix)]
 fn read_process(pid: u32) -> Result<Image, String> {
     use std::io::{Read, Seek, SeekFrom};
     let maps = std::fs::read_to_string(format!("/proc/{pid}/maps")).map_err(|e| format!("/proc/{pid}/maps: {e}"))?;
@@ -156,54 +224,98 @@ fn read_process(pid: u32) -> Result<Image, String> {
     Image::from_dump(data, &map)
 }
 
-/// Run `script` (Frida byte code or source) and read back the process.
-/// `flavor` is the script's atom set, when it is byte code.
-pub fn run(script: &Path, flavor: Option<Flavor>, opts: &Options) -> Result<Run, String> {
-    if !cfg!(target_os = "linux") {
-        return Err("--runtime runs the script in a Frida gadget under Linux only".into());
+#[cfg(unix)]
+fn elf_target(path: &Path) -> Result<(u8, u16), String> {
+    use std::io::Read;
+    let mut h = [0; 20];
+    std::fs::File::open(path).and_then(|mut f| f.read_exact(&mut h)).map_err(|e| format!("{}: {e}", path.display()))?;
+    if &h[..4] != b"\x7fELF" || !matches!(h[4], 1 | 2) || h[5] != 1 {
+        return Err(format!("{}: expected little-endian ELF", path.display()));
     }
-    let (so, gadget) = match &opts.gadget {
-        Some(g) if Path::new(g).is_file() => (PathBuf::from(g), g.clone()),
-        Some(release) => (fetch_gadget(release)?, release.clone()),
-        None => {
-            let release = flavor.map_or(GADGET_2024, release_for);
-            (fetch_gadget(release)?, release.to_string())
-        }
+    Ok((h[4], u16::from_le_bytes([h[18], h[19]])))
+}
+
+#[cfg(unix)]
+fn target_name((class, machine): (u8, u16)) -> String {
+    let arch = match machine {
+        3 => "x86",
+        40 => "ARM",
+        62 => "x86_64",
+        183 => "AArch64",
+        _ => return format!("ELF machine {machine}"),
     };
+    format!("{arch} ({}-bit)", class * 32)
+}
+
+#[cfg(unix)]
+fn runtime_host(explicit: Option<&Path>, android: bool, prefix: Option<&Path>) -> PathBuf {
+    if let Some(host) = explicit {
+        return host.to_owned();
+    }
+    if !android {
+        return PathBuf::from("/bin/sleep");
+    }
+    // Android can allow execution of system tools but deny the ELF read.
+    if let Some(dir) = prefix.filter(|p| p.is_absolute()) {
+        let sleep = dir.join("bin/sleep");
+        if sleep.is_file() {
+            return sleep;
+        }
+    }
+    PathBuf::from("/system/bin/sleep")
+}
+
+/// Linux and Android: `LD_PRELOAD` the gadget into `sleep`, read its
+/// memory after `wait`.  Returns the image and what the process printed.
+#[cfg(unix)]
+fn host_and_read(gadget: &Path, script: &Path, opts: &Options) -> Result<(Result<Image, String>, String), String> {
+    let prefix = std::env::var_os("PREFIX");
+    let host = runtime_host(opts.host.as_deref(), cfg!(target_os = "android"), prefix.as_deref().map(Path::new));
+    let target = elf_target(gadget)?;
+    let executable = elf_target(&host).map_err(|e| {
+        format!("cannot read runtime host ELF header: {e}; specify a readable executable with --runtime-host")
+    })?;
+    if target != executable {
+        return Err(format!(
+            "gadget {} and host {} ({}) differ; use a compatible native --runtime-host",
+            target_name(target),
+            host.display(),
+            target_name(executable),
+        ));
+    }
     let sandbox = !opts.allow_network;
     if sandbox && !tool_ok("unshare", &["-rn", "true"]) {
-        return Err("cannot isolate the script from the network (`unshare -rn` failed: user namespaces \
-                    disabled?): pass --allow-network to run it anyway"
-            .into());
+        let why = if cfg!(target_os = "android") {
+            "Android does not let apps make user namespaces"
+        } else {
+            "user namespaces disabled?"
+        };
+        return Err(format!(
+            "cannot isolate the script from the network (`unshare -rn` failed: {why}): pass \
+             --allow-network to run it anyway"
+        ));
     }
-
-    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-    let tmp = TempDir(std::env::temp_dir().join(format!("jarona-runtime-{}-{stamp}", std::process::id())));
-    std::fs::create_dir_all(&tmp.0).map_err(|e| format!("{}: {e}", tmp.0.display()))?;
-    let lib = tmp.0.join("gadget.so");
-    if std::fs::hard_link(&so, &lib).is_err() {
-        std::fs::copy(&so, &lib).map_err(|e| format!("{}: {e}", lib.display()))?;
-    }
-    let agent = tmp.0.join("agent.js");
-    std::fs::copy(script, &agent).map_err(|e| format!("{}: {e}", script.display()))?;
-    let config = serde_json::json!({
-        "interaction": { "type": "script", "path": agent, "on_change": "ignore" }
-    });
-    std::fs::write(tmp.0.join("gadget.config"), config.to_string()).map_err(|e| e.to_string())?;
+    let tmp = TempDir::new(&std::env::temp_dir())?;
+    let lib = stage(&tmp.0, gadget, script, true)?;
     let console_path = tmp.0.join("console.txt");
     let console = std::fs::File::create(&console_path).map_err(|e| e.to_string())?;
 
     // the gadget goes into the last program only: `unshare` cannot make a
     // namespace once the gadget has started its threads
-    let mut cmd = Command::new(if sandbox { "unshare" } else { "env" });
-    if sandbox {
-        cmd.args(["-rn", "env"]);
-    }
+    let mut cmd = if sandbox {
+        let mut cmd = Command::new("unshare");
+        cmd.args(["-rn", "env"]).arg(format!("LD_PRELOAD={}", lib.display())).arg(&host);
+        cmd
+    } else {
+        let mut cmd = Command::new(&host);
+        cmd.env("LD_PRELOAD", &lib);
+        cmd
+    };
     // GLib converts console output to the charset it finds here
-    cmd.args(["LANG=C.UTF-8", "LC_ALL=C.UTF-8", "CHARSET=UTF-8"]);
-    cmd.arg(format!("LD_PRELOAD={}", lib.display())).args(["sleep", "1000000"]);
+    cmd.env("LANG", "C.UTF-8").env("LC_ALL", "C.UTF-8").env("CHARSET", "UTF-8");
+    cmd.arg("1000000");
     cmd.stdin(Stdio::null()).stdout(console.try_clone().map_err(|e| e.to_string())?).stderr(console);
-    let mut child = cmd.spawn().map_err(|e| format!("cannot start the runtime: {e}"))?;
+    let mut child = cmd.spawn().map_err(|e| format!("cannot start {}: {e}", Path::new(cmd.get_program()).display()))?;
 
     std::thread::sleep(opts.wait);
     let result = match child.try_wait() {
@@ -212,7 +324,42 @@ pub fn run(script: &Path, flavor: Option<Flavor>, opts: &Options) -> Result<Run,
     };
     let _ = child.kill();
     let _ = child.wait();
-    let console = std::fs::read_to_string(&console_path).unwrap_or_default();
+    Ok((result, std::fs::read_to_string(&console_path).unwrap_or_default()))
+}
+
+#[cfg(windows)]
+fn host_and_read(gadget: &Path, script: &Path, opts: &Options) -> Result<(Result<Image, String>, String), String> {
+    win::host_and_read(gadget, script, opts)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn host_and_read(_: &Path, _: &Path, _: &Options) -> Result<(Result<Image, String>, String), String> {
+    Err("--runtime is not supported on this system".into())
+}
+
+/// Run `script` (Frida byte code or source) and read back the process.
+/// `flavor` is the script's atom set, when it is byte code.
+pub fn run(script: &Path, flavor: Option<Flavor>, opts: &Options) -> Result<Run, String> {
+    if !cfg!(any(target_os = "linux", target_os = "android")) && opts.host.is_some() {
+        return Err("--runtime-host requires Linux or Android".into());
+    }
+    let (lib, gadget) = match &opts.gadget {
+        Some(g) if Path::new(g).is_file() => (PathBuf::from(g), g.clone()),
+        _ if flavor.is_some_and(|f| f.era() == Era::Q2026) => {
+            return Err("Frida Gadget cannot load QuickJS 2026 byte code directly; decompile with -d, \
+                        review the source and pass the .js file to --runtime"
+                .into());
+        }
+        Some(release) => (fetch_gadget(release)?, release.clone()),
+        None => {
+            let release = match flavor {
+                None => GADGET_2024,
+                Some(f) => release_for(f).ok_or("no Frida release runs this QuickJS release: use --gadget")?,
+            };
+            (fetch_gadget(release)?, release.to_string())
+        }
+    };
+    let (result, console) = host_and_read(&lib, script, opts)?;
     match result {
         Ok(image) => Ok(Run { image, console, gadget }),
         Err(e) if console.trim().is_empty() => Err(e),
@@ -226,11 +373,36 @@ mod tests {
 
     #[test]
     fn picks_the_release_of_the_byte_code() {
-        assert_eq!(release_for(Flavor::OldFrida), GADGET_2023);
-        assert_eq!(release_for(Flavor::Frida), GADGET_2024);
-        for (release, new) in [("16.7.19", false), ("17.23.0", false), ("17.24.0", true), ("18.0.0", true)] {
-            assert_eq!(is_2025(release), new, "{release}");
-        }
+        assert_eq!(release_for(Flavor::OldFrida), Some(GADGET_2023));
+        assert_eq!(release_for(Flavor::Frida), Some(GADGET_2024));
+        assert_eq!(release_for(Flavor::Frida2026), None);
+        assert_eq!(release_for(Flavor::Vanilla2025_09), None);
         assert!(fetch_gadget("../../x").is_err());
+        let name = gadget_asset("17.32.1").unwrap();
+        assert!(name.starts_with("frida-gadget-17.32.1-"), "{name}");
+        assert!(name.ends_with(if cfg!(windows) { ".dll" } else { ".so" }), "{name}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn termux_prefers_its_own_sleep_unless_overridden() {
+        let dir = TempDir::new(&std::env::temp_dir()).unwrap();
+        let prefix = Some(dir.0.as_path());
+        assert_eq!(runtime_host(None, true, prefix), Path::new("/system/bin/sleep"));
+        std::fs::create_dir(dir.0.join("bin")).unwrap();
+        let sleep = dir.0.join("bin/sleep");
+        std::fs::File::create(&sleep).unwrap();
+        assert_eq!(runtime_host(None, true, prefix), sleep);
+        let custom = Path::new("/custom/sleep");
+        assert_eq!(runtime_host(Some(custom), true, prefix), custom);
+        assert_eq!(runtime_host(None, false, prefix), Path::new("/bin/sleep"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn detects_host_elf_and_rejects_non_elf() {
+        let (class, _) = elf_target(&std::env::current_exe().unwrap()).unwrap();
+        assert_eq!(class * 32, usize::BITS as u8);
+        assert!(elf_target(Path::new("Cargo.toml")).is_err());
     }
 }

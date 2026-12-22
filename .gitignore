@@ -2,6 +2,7 @@
 *.o
 *.d
 jarona-decompile
+/jarona-host-arm32
 extract_bytecode
 *.a
 *.so

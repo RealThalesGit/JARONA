@@ -19,7 +19,7 @@ use jarona::{decompiler, disasm};
           written by `qjsc -c` / `qjsc -e`\n  \
         - big-endian vs little-endian, byte code version\n  \
         - built-in atom table and opcode numbering: stock QuickJS or Frida's\n    \
-          fork, 2024 releases or 2020-11..2023-12 releases\n\n\
+          fork (supported releases from 2019 through 2026)\n\n\
         Examples:\n  \
         jarona-decompile test.bin                 # disassemble raw byte code\n  \
         jarona-decompile -c program               # extract QBCF from a binary\n  \
@@ -52,6 +52,10 @@ struct Cli {
     /// Force the stock QuickJS built-in atom table (any release)
     #[arg(long, conflicts_with = "frida")]
     vanilla: bool,
+    /// Select an early stock compiler when the bytecode is ambiguous
+    #[arg(long, value_name = "DATE", conflicts_with_all = ["frida", "vanilla", "runtime", "heap"],
+        value_parser = ["2019-12-21", "2020-01-19", "2020-03-16", "2020-04-12", "2020-07-05", "2020-09-06"])]
+    legacy_quickjs: Option<String>,
     /// Force Frida's built-in atom table (any release)
     #[arg(long)]
     frida: bool,
@@ -63,7 +67,8 @@ struct Cli {
     /// (INPUT, with its range list INPUT.map, as tools/frida-dump.js writes)
     #[arg(long, conflicts_with_all = ["compiled", "json", "hex", "scan"])]
     heap: bool,
-    /// Run the script in the Frida runtime of its release (Linux, no root)
+    /// Run the script in the Frida runtime of its release (Linux, Android,
+    /// Windows; no root or administrator rights)
     /// and decompile what it leaves in memory: payloads it decrypts or
     /// downloads, code it evals
     #[arg(long, conflicts_with_all = ["compiled", "json", "hex", "scan", "heap"])]
@@ -79,6 +84,9 @@ struct Cli {
     /// library file (default: chosen from the script)
     #[arg(long, value_name = "RELEASE|FILE", requires = "runtime")]
     gadget: Option<String>,
+    /// Linux/Android: compatible dynamic executable accepting a sleep duration
+    #[arg(long, requires = "runtime")]
+    runtime_host: Option<PathBuf>,
     /// With --heap: the range list (default: INPUT.map)
     #[arg(long, value_name = "FILE", requires = "heap")]
     map: Option<PathBuf>,
@@ -115,7 +123,14 @@ fn run(cli: Cli) -> Result<(), String> {
     } else if cli.frida {
         Some(Flavor::Frida)
     } else {
-        None
+        match cli.legacy_quickjs.as_deref() {
+            Some("2019-12-21") => Some(Flavor::Vanilla2019),
+            Some("2020-01-19") => Some(Flavor::Vanilla2020_01),
+            Some("2020-03-16" | "2020-04-12") => Some(Flavor::Vanilla2020_04),
+            Some("2020-07-05") => Some(Flavor::Vanilla2020_07),
+            Some("2020-09-06") => Some(Flavor::Vanilla2020_09),
+            _ => None,
+        }
     };
     if cli.scan {
         return scan(&cli, &file, force);
@@ -129,13 +144,16 @@ fn run(cli: Cli) -> Result<(), String> {
 
     let c_source = bytecode::parse_qjsc_c_source(&file);
     let mut payload: &[u8] = &file;
+    let mut embedded = None;
     if let Some(bytes) = &c_source {
         payload = bytes;
         eprintln!("info: decoded qjsc C source: {} bytes of byte code", payload.len());
     } else if cli.compiled {
-        match bytecode::find_embedded_payload(&file) {
-            Some(off) => {
-                payload = &file[off..];
+        match bytecode::value::first_embedded(&file, force) {
+            Some(found) => {
+                let off = found.offset;
+                payload = &file[off..off + found.program.size];
+                embedded = Some(found.program);
                 eprintln!("info: byte code payload found at offset {off}: {} bytes", payload.len());
             }
             None => eprintln!("warning: no QBCF magic or byte code found, using raw file"),
@@ -145,8 +163,19 @@ fn run(cli: Cli) -> Result<(), String> {
         eprintln!("info: auto-detected QBCF wrapper, payload: {} bytes", payload.len());
     }
 
-    let prog = bytecode::value::parse_program(payload, force).map_err(|e| format!("failed to parse byte code: {e}"))?;
+    let mut prog = match embedded {
+        Some(prog) => prog,
+        None => {
+            bytecode::value::parse_program(payload, force).map_err(|e| format!("failed to parse byte code: {e}"))?
+        }
+    };
 
+    if !prog.consistent {
+        eprintln!(
+            "warning: no supported QuickJS release reads this file cleanly (unknown or modified runtime, or a \
+             damaged file): names and code in the output may be wrong"
+        );
+    }
     if cli.atoms {
         eprint!("{}", disasm::atom_listing(&prog));
     }
@@ -161,6 +190,7 @@ fn run(cli: Cli) -> Result<(), String> {
         out.push_str(&serde_json::to_string_pretty(&j).map_err(|e| e.to_string())?);
         out.push('\n');
     } else if cli.decompile {
+        decompiler::restore_stripped_slots(&mut prog);
         out.push_str(&decompiler::decompile_program(&prog));
     } else {
         out.push_str("; ============================================\n");
@@ -187,14 +217,14 @@ fn run(cli: Cli) -> Result<(), String> {
 
 /// `--scan`: every program found in the input.
 fn scan(cli: &Cli, file: &[u8], force: Option<Flavor>) -> Result<(), String> {
-    let found = bytecode::value::scan_programs(file, force);
+    let mut found = bytecode::value::scan_programs(file, force);
     eprintln!("info: {} byte code program(s) found", found.len());
     if let Some(dir) = &cli.extract {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
     let mut out = String::new();
-    for (n, fd) in found.iter().enumerate() {
-        let prog = &fd.program;
+    for (n, fd) in found.iter_mut().enumerate() {
+        let prog = &mut fd.program;
         let funcs = prog.functions();
         let file_name = funcs
             .iter()
@@ -218,6 +248,7 @@ fn scan(cli: &Cli, file: &[u8], force: Option<Flavor>) -> Result<(), String> {
             eprint!("{}", disasm::atom_listing(prog));
         }
         if cli.decompile {
+            decompiler::restore_stripped_slots(prog);
             out.push_str(&format!("/* ===== {summary} ===== */\n"));
             out.push_str(&decompiler::decompile_program(prog));
         } else {
@@ -270,8 +301,8 @@ fn heap(cli: &Cli, file: Vec<u8>) -> Result<(), String> {
 fn runtime(cli: &Cli, file: &[u8], force: Option<Flavor>) -> Result<(), String> {
     // the release follows the script's atom set; source text runs anywhere
     let flavor = bytecode::value::parse_program(file, force).ok().map(|p| p.atoms.flavor);
-    let v5 = flavor.is_none() && file.first() == Some(&5);
-    if flavor.is_none() && !v5 {
+    let local_gadget = cli.gadget.as_ref().is_some_and(|g| std::path::Path::new(g).is_file());
+    if flavor.is_none() && !local_gadget {
         if file.first().is_some_and(|&b| b < 9) {
             if cli.gadget.is_none() {
                 return Err("not byte code this tool can read: choose the Frida release with --gadget".into());
@@ -282,32 +313,21 @@ fn runtime(cli: &Cli, file: &[u8], force: Option<Flavor>) -> Result<(), String> 
             return Err("neither QuickJS byte code nor JavaScript source".into());
         }
     }
-    if v5 {
-        eprintln!(
-            "warning: QuickJS 2025 byte code (Frida 17.24 and later): it runs, but its functions \
-             cannot be decompiled yet"
-        );
-    }
     if !(0.0..=3600.0).contains(&cli.wait) {
         return Err("--wait: between 0 and 3600 seconds".into());
     }
-    let default_release = if v5 {
-        jarona::runtime::GADGET_2025
-    } else {
-        flavor.map_or(jarona::runtime::GADGET_2024, jarona::runtime::release_for)
-    };
     let opts = jarona::runtime::Options {
         wait: std::time::Duration::from_secs_f64(cli.wait),
         allow_network: cli.allow_network,
-        gadget: Some(cli.gadget.clone().unwrap_or_else(|| default_release.to_string())),
+        gadget: cli.gadget.clone(),
+        host: cli.runtime_host.clone(),
     };
     eprintln!(
-        "info: running in Frida {} for {} s, network {}",
-        opts.gadget.as_deref().unwrap_or(default_release),
+        "info: requested Frida runtime {} for {} s, network {}",
+        opts.gadget.as_deref().unwrap_or("(auto)"),
         cli.wait,
         if cli.allow_network { "ON" } else { "off" }
     );
-    let release = opts.gadget.clone().unwrap_or_default();
     let run = jarona::runtime::run(&cli.input, flavor, &opts)?;
     let console: Vec<&str> = run.console.lines().filter(|l| !l.trim().is_empty()).collect();
     for l in console.iter().take(40) {
@@ -316,18 +336,12 @@ fn runtime(cli: &Cli, file: &[u8], force: Option<Flavor>) -> Result<(), String> 
     if console.len() > 40 {
         eprintln!("[script] ... ({} more lines)", console.len() - 40);
     }
-    report_heap(cli, &run.image).map_err(|e| {
-        if jarona::runtime::is_2025(&release) {
-            format!("{e}: Frida {release} uses QuickJS 2025, whose memory layout is not supported yet; Frida up to 17.23 works")
-        } else {
-            e
-        }
-    })
+    report_heap(cli, &run.image)
 }
 
 /// Print the scripts recovered from a memory image (`--heap`, `--runtime`).
 fn report_heap(cli: &Cli, img: &bytecode::heap::Image) -> Result<(), String> {
-    let scan = bytecode::heap::recover(img);
+    let mut scan = bytecode::heap::recover(img);
     eprintln!(
         "info: {}-bit image: {} function object(s) in {} runtime(s), {} script(s)",
         scan.ptr * 8,
@@ -337,8 +351,8 @@ fn report_heap(cli: &Cli, img: &bytecode::heap::Image) -> Result<(), String> {
     );
     let mut out = String::new();
     let mut shown = 0;
-    for (n, r) in scan.programs.iter().enumerate() {
-        let prog = &r.program;
+    for (n, r) in scan.programs.iter_mut().enumerate() {
+        let prog = &mut r.program;
         let funcs = prog.functions().len() - usize::from(!r.complete);
         let name = if r.file.is_empty() { "?" } else { &r.file };
         let dialect = prog.functions().first().map_or("?", |f| f.dialect.name());
@@ -369,6 +383,7 @@ fn report_heap(cli: &Cli, img: &bytecode::heap::Image) -> Result<(), String> {
         }
         if cli.decompile {
             out.push_str(&format!("/* ===== {summary} ===== */\n"));
+            decompiler::restore_stripped_slots(prog);
             out.push_str(&decompiler::decompile_program(prog));
         } else {
             out.push_str(&format!("; ===== {summary} =====\n"));
@@ -393,6 +408,14 @@ fn report_heap(cli: &Cli, img: &bytecode::heap::Image) -> Result<(), String> {
 }
 
 fn main() -> ExitCode {
+    // `--runtime` on Windows: this program hosts the Frida gadget
+    #[cfg(windows)]
+    {
+        let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+        if args.len() == 3 && args[1] == "--runtime-host" {
+            jarona::runtime::host(&args[2]);
+        }
+    }
     let cli = Cli::parse();
     match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
