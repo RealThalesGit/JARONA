@@ -16,13 +16,26 @@ the runtime's atom table, the constant pools).
 ## Running a script on a PC
 
 No device is needed: `--runtime` runs the script in a real Frida
-runtime and decompiles what is left in its memory, payloads included:
+runtime, then reads its memory:
 
 ```bash
 jarona-decompile --runtime -d libscript.so -o out.js
 jarona-decompile --runtime --wait 20 -d agent.js       # source works too
 jarona-decompile --runtime --gadget 17.20.0 -d agent.js
 ```
+
+The output is the script itself, decompiled as without `--runtime`,
+followed by the code found **only in memory**: what the script decrypted,
+downloaded or evaluated. Each such part starts with a comment:
+
+```js
+/* ===== only in memory: #1 at 0x7fd7b3e7e720: source <input>, ... ===== */
+var late_7fd7b592c340 = function(q) {
+```
+
+If the script has no hidden code, or the gadget cannot run it, the output
+is the same as without `--runtime`, and a message on stderr says so. For
+JavaScript source, only the functions alive in memory are printed.
 
 - The Frida gadget of the script's release is downloaded once from
   github.com/frida (with curl or wget) and unpacked by JARONA itself (no
@@ -142,7 +155,8 @@ pointers are handled.
 
 ### What can be recovered
 
-Only what is still alive can be recovered. Once a script has run, its
+This applies to `--heap` and to the part added by `--runtime`. Only what
+is still alive can be recovered. Once a script has run, its
 top-level code is freed, together with nested functions that never became
 closures. Functions kept by hooks, callbacks and exports survive. They are
 printed as `name_<address> = function (…) {…}`, with byte code identical to

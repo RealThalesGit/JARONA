@@ -1,5 +1,6 @@
 //! `jarona-decompile`: command line front end.
 
+use std::collections::HashSet;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -138,8 +139,21 @@ fn run(cli: Cli) -> Result<(), String> {
     if cli.heap {
         return heap(&cli, file);
     }
+    // what a run leaves in memory: all there is for source text, added to
+    // the script itself for byte code
+    let mut added = None;
     if cli.runtime {
-        return runtime(&cli, &file, force);
+        let Ok(prog) = bytecode::value::parse_program(&file, force) else {
+            let img = runtime(&cli, &file, None)?;
+            return report_heap(&cli, &img);
+        };
+        added = Some(match runtime(&cli, &file, Some(prog.atoms.flavor)) {
+            Ok(img) => memory_only(&cli, &img, &bytecode::heap::fingerprints(&prog)),
+            Err(e) => {
+                eprintln!("warning: {e}\nwarning: nothing was read from memory: the output holds only the file");
+                String::new()
+            }
+        });
     }
 
     let c_source = bytecode::parse_qjsc_c_source(&file);
@@ -200,7 +214,16 @@ fn run(cli: Cli) -> Result<(), String> {
         out.push_str("; ============================================\n\n");
         out.push_str(&disasm::disasm_text(&prog));
     }
+    out.push_str(added.as_deref().unwrap_or_default());
 
+    write_output(&cli, &out)?;
+    if cli.stats {
+        eprint!("{}", disasm::stats(&prog));
+    }
+    Ok(())
+}
+
+fn write_output(cli: &Cli, out: &str) -> Result<(), String> {
     match &cli.output {
         Some(p) => std::fs::write(p, out).map_err(|e| format!("{}: {e}", p.display()))?,
         None => {
@@ -208,9 +231,6 @@ fn run(cli: Cli) -> Result<(), String> {
             // A closed pipe (e.g. `| head`) is not an error worth reporting.
             let _ = so.write_all(out.as_bytes()).and_then(|_| so.flush());
         }
-    }
-    if cli.stats {
-        eprint!("{}", disasm::stats(&prog));
     }
     Ok(())
 }
@@ -298,9 +318,9 @@ fn heap(cli: &Cli, file: Vec<u8>) -> Result<(), String> {
 }
 
 /// `--runtime`: load the script in a Frida runtime, then read its memory.
-fn runtime(cli: &Cli, file: &[u8], force: Option<Flavor>) -> Result<(), String> {
-    // the release follows the script's atom set; source text runs anywhere
-    let flavor = bytecode::value::parse_program(file, force).ok().map(|p| p.atoms.flavor);
+/// The release follows `flavor`, the script's atom set; source text (`None`)
+/// runs anywhere.
+fn runtime(cli: &Cli, file: &[u8], flavor: Option<Flavor>) -> Result<bytecode::heap::Image, String> {
     let local_gadget = cli.gadget.as_ref().is_some_and(|g| std::path::Path::new(g).is_file());
     if flavor.is_none() && !local_gadget {
         if file.first().is_some_and(|&b| b < 9) {
@@ -336,12 +356,33 @@ fn runtime(cli: &Cli, file: &[u8], force: Option<Flavor>) -> Result<(), String> 
     if console.len() > 40 {
         eprintln!("[script] ... ({} more lines)", console.len() - 40);
     }
-    report_heap(cli, &run.image)
+    Ok(run.image)
+}
+
+/// The code in memory that a script's file does not hold: what it
+/// decrypted, downloaded or evaluated.
+fn memory_only(cli: &Cli, img: &bytecode::heap::Image, known: &HashSet<u64>) -> String {
+    let (out, shown) = heap_text(cli, bytecode::heap::recover_unknown(img, known), true);
+    if shown == 0 {
+        eprintln!("info: memory holds no code of the script beyond what is in the file");
+        return String::new();
+    }
+    out
 }
 
 /// Print the scripts recovered from a memory image (`--heap`, `--runtime`).
 fn report_heap(cli: &Cli, img: &bytecode::heap::Image) -> Result<(), String> {
-    let mut scan = bytecode::heap::recover(img);
+    let (out, shown) = heap_text(cli, bytecode::heap::recover(img), false);
+    write_output(cli, &out)?;
+    if shown == 0 {
+        return Err("no script found in the image".into());
+    }
+    Ok(())
+}
+
+/// The scripts of `scan` as text, and their number.  `added`: they follow
+/// the script that made them.
+fn heap_text(cli: &Cli, mut scan: bytecode::heap::Scan, added: bool) -> (String, usize) {
     eprintln!(
         "info: {}-bit image: {} function object(s) in {} runtime(s), {} script(s)",
         scan.ptr * 8,
@@ -351,6 +392,10 @@ fn report_heap(cli: &Cli, img: &bytecode::heap::Image) -> Result<(), String> {
     );
     let mut out = String::new();
     let mut shown = 0;
+    let title = if added { "only in memory: " } else { "" };
+    if added {
+        out.push('\n');
+    }
     for (n, r) in scan.programs.iter_mut().enumerate() {
         let prog = &mut r.program;
         let funcs = prog.functions().len() - usize::from(!r.complete);
@@ -382,11 +427,23 @@ fn report_heap(cli: &Cli, img: &bytecode::heap::Image) -> Result<(), String> {
             eprint!("{}", disasm::atom_listing(prog));
         }
         if cli.decompile {
-            out.push_str(&format!("/* ===== {summary} ===== */\n"));
+            out.push_str(&format!("/* ===== {title}{summary} ===== */\n"));
             decompiler::restore_stripped_slots(prog);
-            out.push_str(&decompiler::decompile_program(prog));
+            let mut js = decompiler::decompile_program(prog);
+            if added {
+                // the script may be strict code: declare the names
+                for name in &r.names {
+                    let bare = format!("{name} = ");
+                    if js.starts_with(&bare) {
+                        js.insert_str(0, "var ");
+                    } else {
+                        js = js.replacen(&format!("\n{bare}"), &format!("\nvar {bare}"), 1);
+                    }
+                }
+            }
+            out.push_str(&js);
         } else {
-            out.push_str(&format!("; ===== {summary} =====\n"));
+            out.push_str(&format!("; ===== {title}{summary} =====\n"));
             out.push_str(&disasm::disasm_text(prog));
         }
         out.push('\n');
@@ -394,17 +451,7 @@ fn report_heap(cli: &Cli, img: &bytecode::heap::Image) -> Result<(), String> {
             eprint!("{}", disasm::stats(prog));
         }
     }
-    match &cli.output {
-        Some(p) => std::fs::write(p, out).map_err(|e| format!("{}: {e}", p.display()))?,
-        None => {
-            let mut so = std::io::stdout().lock();
-            let _ = so.write_all(out.as_bytes()).and_then(|_| so.flush());
-        }
-    }
-    if shown == 0 {
-        return Err("no script found in the image".into());
-    }
-    Ok(())
+    (out, shown)
 }
 
 fn main() -> ExitCode {

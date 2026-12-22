@@ -12,7 +12,9 @@
 //! fork of the same releases (they are identical), for 32-bit (NaN-boxed
 //! values) and 64-bit processes, little-endian.
 
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 
 use super::jsstring::JsString;
 use super::opcodes::{score_walk, Dialect, Era, Fmt};
@@ -318,6 +320,8 @@ pub struct Recovered {
     /// Constant pool values that could not be rebuilt (objects, big
     /// numbers): they are replaced by `undefined`.
     pub lost_values: usize,
+    /// Globals the synthetic top level assigns the functions to.
+    pub names: Vec<String>,
 }
 
 pub struct Scan {
@@ -433,7 +437,9 @@ impl Reader<'_> {
             return None;
         }
         let locals = u64::from(img.u16(a + l.arg_count)?) + u64::from(img.u16(a + l.arg_count + 2)?);
-        if locals > 0 && !img.readable(img.ptr(a + l.vardefs)?, locals * l.vardef_size) {
+        // (a stripped function has locals but no table of them)
+        let vardefs = img.ptr(a + l.vardefs)?;
+        if locals > 0 && vardefs != 0 && !img.readable(vardefs, locals * l.vardef_size) {
             return None;
         }
         let cv = u64::from(img.u32(a + l.closure_var_count)?);
@@ -481,8 +487,8 @@ impl Reader<'_> {
         let early = self.runtimes.get(&rt)?.as_ref()?.flavor.era() == Era::Q2020_09;
         let mut vardefs = Vec::new();
         let locals = u64::from(arg_count) + u64::from(var_count);
-        if locals > 0 {
-            let base = img.ptr(a + l.vardefs)?;
+        let base = img.ptr(a + l.vardefs)?;
+        if locals > 0 && base != 0 {
             for k in 0..locals {
                 if l.q2026 {
                     let v = base + k * 12;
@@ -756,6 +762,62 @@ fn atoms_of(f: &Function, d: Dialect, out: &mut HashSet<u32>) {
     }
 }
 
+/// Identity of a function, whatever program or runtime (each numbers the
+/// atoms its own way) it was read from.  Those of the functions in it are
+/// part of it, and are added to `all`.
+fn fingerprint(f: &Function, d: Dialect, atoms: &AtomTable, all: &mut HashSet<u64>) -> u64 {
+    let mut h = DefaultHasher::new();
+    (atoms.text(f.name), f.arg_count, f.defined_arg_count, f.flags.func_kind).hash(&mut h);
+    let bc = &f.bytecode;
+    let mut pc = 0;
+    while pc < bc.len() {
+        let info = d.info(bc[pc]);
+        let end = pc + info.size as usize;
+        if info.size == 0 || end > bc.len() {
+            bc[pc..].hash(&mut h);
+            break;
+        }
+        info.name.hash(&mut h);
+        let mut operands = pc + 1;
+        if matches!(info.fmt, Fmt::atom | Fmt::atom_u8 | Fmt::atom_u16 | Fmt::atom_label_u8 | Fmt::atom_label_u16) {
+            atoms.text(u32::from_le_bytes(bc[pc + 1..pc + 5].try_into().unwrap())).hash(&mut h);
+            operands += 4;
+        }
+        bc[operands..end].hash(&mut h);
+        pc = end;
+    }
+    for v in &f.cpool {
+        match v {
+            Value::Function(c) => fingerprint(c, d, atoms, all).hash(&mut h),
+            Value::Null | Value::Bool(_) | Value::Int32(_) | Value::Float64(_) | Value::String(_) => {
+                format!("{v:?}").hash(&mut h)
+            }
+            // not always recovered from memory
+            _ => 0u8.hash(&mut h),
+        }
+    }
+    let id = h.finish();
+    all.insert(id);
+    id
+}
+
+/// The identities of every function of a serialised program, for
+/// [`recover_unknown`].
+pub fn fingerprints(prog: &Program) -> HashSet<u64> {
+    let mut all = HashSet::new();
+    if !prog.big_endian {
+        for v in &prog.values {
+            let f = match v {
+                Value::Function(f) => f,
+                Value::Module(m) => &m.func,
+                _ => continue,
+            };
+            fingerprint(f, f.dialect, &prog.atoms, &mut all);
+        }
+    }
+    all
+}
+
 /// Build the tree under `a` (children are moved out of `raw`).
 fn build(a: u64, raw: &mut HashMap<u64, RawFunc>, lost: &mut usize, depth: usize) -> Option<Function> {
     if depth > super::value::MAX_DEPTH {
@@ -853,9 +915,14 @@ fn synthetic_root(funcs: Vec<(u64, Function)>, atoms: &mut AtomTable, d: Dialect
 /// The layouts tried: QuickJS 2024 and earlier, then 2026, each as built by
 /// GCC/Clang (Linux, Android, macOS) and by MSVC (the Windows gadgets).
 pub fn recover(img: &Image) -> Scan {
+    recover_unknown(img, &HashSet::new())
+}
+
+/// [`recover`], without the functions identified by `known`.
+pub fn recover_unknown(img: &Image, known: &HashSet<u64>) -> Scan {
     let mut last = None;
     for (q2026, msvc) in [(false, false), (true, false), (false, true), (true, true)] {
-        let scan = recover_with(img, q2026, msvc);
+        let scan = recover_with(img, q2026, msvc, known);
         if scan.functions > 0 {
             return scan;
         }
@@ -864,7 +931,7 @@ pub fn recover(img: &Image) -> Scan {
     last.unwrap()
 }
 
-fn recover_with(img: &Image, q2026: bool, msvc: bool) -> Scan {
+fn recover_with(img: &Image, q2026: bool, msvc: bool, known: &HashSet<u64>) -> Scan {
     let mut r = Reader { img, l: Layout::new(img.ptr, q2026, msvc), runtimes: HashMap::new() };
     let mut raw: HashMap<u64, RawFunc> = HashMap::new();
     for s in img.segs.iter().filter(|s| s.writable) {
@@ -940,6 +1007,9 @@ fn recover_with(img: &Image, q2026: bool, msvc: bool) -> Scan {
             let mut lost = 0;
             let mut built: Vec<(u64, Function)> =
                 roots.iter().filter_map(|&a| Some((a, build(a, &mut raw, &mut lost, 0)?))).collect();
+            if !known.is_empty() {
+                built.retain(|(_, f)| !known.contains(&fingerprint(f, dialect, &base_atoms, &mut HashSet::new())));
+            }
             if built.is_empty() {
                 continue;
             }
@@ -958,7 +1028,9 @@ fn recover_with(img: &Image, q2026: bool, msvc: bool) -> Scan {
             fix_var_kinds(&mut root, shift);
             let mut n = 0;
             number(&mut root, &mut n);
+            let names = if complete { Vec::new() } else { atoms.user[base_atoms.user.len()..].to_vec() };
             programs.push(Recovered {
+                names: names.iter().map(|n| n.to_string_lossy()).collect(),
                 file: if fname == 0 { String::new() } else { base_atoms.text(fname) },
                 addr,
                 complete,
@@ -992,7 +1064,7 @@ mod tests {
     /// A memory image holding one runtime and one function
     /// `function mix(a, b) { return (a + b) * 1.5; }` from `mix.js`, laid
     /// out the way QuickJS does for pointer size `p`.
-    fn image(p: u64, q2026: bool, msvc: bool) -> (Vec<u8>, String) {
+    fn image(p: u64, q2026: bool, msvc: bool, stripped: bool) -> (Vec<u8>, String) {
         let base: u64 = if p == 8 { 0x7f00_1234_0000 } else { 0x1000_0000 };
         let mut mem = vec![0u8; 1 << 20];
         let mut top = 64usize;
@@ -1083,7 +1155,7 @@ mod tests {
         put_ptr(&mut mem, f + l.bc_buf as usize, base + bc_at as u64);
         put(&mut mem, f + l.bc_len as usize, &(bc.len() as u32).to_le_bytes());
         put(&mut mem, f + l.func_name as usize, &atom("mix").to_le_bytes());
-        put_ptr(&mut mem, f + l.vardefs as usize, base + vd as u64);
+        put_ptr(&mut mem, f + l.vardefs as usize, if stripped { 0 } else { base + vd as u64 });
         put(&mut mem, f + l.arg_count as usize, &2u16.to_le_bytes());
         put(&mut mem, f + l.arg_count as usize + 4, &2u16.to_le_bytes());
         put(&mut mem, f + l.arg_count as usize + 6, &2u16.to_le_bytes());
@@ -1108,7 +1180,7 @@ mod tests {
             (4, true, true),
             (8, true, true),
         ] {
-            let (mem, map) = image(p, q2026, msvc);
+            let (mem, map) = image(p, q2026, msvc, false);
             let img = Image::from_dump(mem, &map).unwrap();
             assert_eq!(img.ptr, p);
             let scan = recover(&img);
@@ -1122,6 +1194,23 @@ mod tests {
             let js = crate::decompiler::decompile_program(&r.program);
             assert!(js.contains("mix_") && js.contains("= function(a, b) {"), "{js}");
             assert!(js.contains("return (a + b) * 1.5;"), "{js}");
+            // the same function read from a file is not reported again
+            let known = fingerprints(&r.program);
+            assert!(recover_unknown(&img, &known).programs.is_empty());
+        }
+    }
+
+    /// Code compiled with "use strip" has no names for its locals.
+    #[test]
+    fn recovers_stripped_functions() {
+        for (p, q2026) in [(4, false), (8, false), (4, true), (8, true)] {
+            let (mem, map) = image(p, q2026, false, true);
+            let mut scan = recover(&Image::from_dump(mem, &map).unwrap());
+            assert_eq!(scan.functions, 1, "{p}-byte pointers, 2026: {q2026}");
+            let prog = &mut scan.programs[0].program;
+            crate::decompiler::restore_stripped_slots(prog);
+            let js = crate::decompiler::decompile_program(prog);
+            assert!(js.contains(" * 1.5;"), "{js}");
         }
     }
 
