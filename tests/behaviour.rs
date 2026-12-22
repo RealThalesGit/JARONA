@@ -51,7 +51,7 @@ fn fixtures_behave_the_same() {
         std::fs::read_dir(root.join("tests/fixtures")).unwrap().flatten().map(|e| e.path()).collect();
     entries.sort();
     for p in entries {
-        if p.extension().is_none_or(|x| x != "bin") {
+        if p.extension() != Some(std::ffi::OsStr::new("bin")) {
             continue;
         }
         let src = p.with_extension("js");

@@ -36,9 +36,7 @@ fi
 ENGINE=${QJS_ENGINE:-}
 if [ -z "$ENGINE" ]; then
     for cand in \
-        "${QJS_DIR:-}/qjs" \
-        /tmp/opencode/quickjs-2024-01-13/qjs \
-        /usr/local/bin/qjs \
+        "${QJS_DIR:+$QJS_DIR/qjs}" \
         "$(command -v qjs 2>/dev/null || true)"
     do
         if [ -n "$cand" ] && [ -x "$cand" ]; then ENGINE=$cand; break; fi

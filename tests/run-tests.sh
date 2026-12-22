@@ -22,14 +22,16 @@ if [ ! -d "$FIX" ] || [ -z "$(ls "$FIX"/*.bin 2>/dev/null)" ]; then
     exit 1
 fi
 
+out=$(mktemp)
+trap 'rm -f "$out"' EXIT
 for f in "$FIX"/*.bin; do
     name=$(basename "$f" .bin)
     for mode in "" "-d" "-j" "--hex" "-s -a" "--vanilla -d"; do
-        out=$($BIN $mode "$f" 2>/dev/null) || {
+        "$BIN" $mode "$f" >"$out" 2>/dev/null || {
             echo "FAIL: $name [$mode] — non-zero exit"
             FAIL=$((FAIL + 1)); continue
         }
-        n=$(printf '%s' "$out" | wc -c)
+        n=$(wc -c <"$out")
         if [ "$n" -lt 10 ]; then
             echo "FAIL: $name [$mode] — suspiciously short output ($n bytes)"
             FAIL=$((FAIL + 1)); continue

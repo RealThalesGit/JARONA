@@ -21,13 +21,11 @@ FIX=tests/fixtures
 
 QJS_DIR=${QJS_DIR:-}
 if [ -z "$QJS_DIR" ]; then
-    for cand in \
-        "$PWD/third_party/quickjs" \
-        /tmp/opencode/quickjs-2024-01-13 \
-        /usr/local
-    do
-        if [ -x "$cand/qjsc" ]; then QJS_DIR=$cand; break; fi
-    done
+    if [ -x "$PWD/third_party/quickjs/qjsc" ]; then
+        QJS_DIR="$PWD/third_party/quickjs"
+    elif compiler=$(command -v qjsc); then
+        QJS_DIR=$(dirname "$compiler")
+    fi
 fi
 
 if [ -z "$QJS_DIR" ] || [ ! -x "$QJS_DIR/qjsc" ]; then
@@ -35,13 +33,16 @@ if [ -z "$QJS_DIR" ] || [ ! -x "$QJS_DIR/qjsc" ]; then
     exit 1
 fi
 
+QJS_DIR=$(cd "$QJS_DIR" && pwd)
 echo "using qjsc from $QJS_DIR"
 
 # The extractor turns a .qjsc container into the bare byte code payload.
-EXTRACT=tests/extract_bytecode
-if [ ! -x "$EXTRACT" ]; then
+# It is built under target/, never in the source tree.
+mkdir -p target
+EXTRACT=target/extract_bytecode
+if [ ! -x "$EXTRACT" ] || [ tests/extract_bytecode.c -nt "$EXTRACT" ]; then
     echo "building the byte code extractor..."
-    ${CC:-cc} -O2 -o "$EXTRACT" tests/extract_bytecode.c
+    ${CC:-cc} -O2 -o "$EXTRACT" tests/extract_bytecode.c || exit 1
 fi
 
 for js in "$FIX"/*.js; do
