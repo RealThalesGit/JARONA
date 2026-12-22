@@ -367,10 +367,16 @@ impl<'a> Eng<'a> {
     /// Is a jump to `target` the natural exit of the region ending at
     /// `end`?
     fn is_region_exit(&self, target: u32, end: usize) -> bool {
+        let exit = self.exits.last().filter(|x| x.0 == end).map(|x| x.1);
         if self.same_target(self.pc(end), target) {
-            return true;
+            // a loop body that ends in a nested loop: its end is where the
+            // next round starts, the code there is where `break` leads
+            let round = exit.filter(|&pc| !self.same_target(pc, target));
+            let breaks =
+                |c: &Brk| c.is_loop && c.cont_pc == round && c.break_pc.is_some_and(|b| self.same_target(b, target));
+            return round.is_none() || !self.ctxs.last().is_some_and(breaks);
         }
-        self.exits.last().is_some_and(|&(e, pc)| e == end && self.same_target(pc, target))
+        exit.is_some_and(|pc| self.same_target(pc, target))
     }
 
     // ------------------------------------------------------------ goto --
@@ -384,42 +390,11 @@ impl<'a> Eng<'a> {
         }
         // Out-of-line initialiser: goto A; ...; A: <init>; goto i+1
         if ti > i + 1 && ti < end {
-            if let Some(f) = self.relocated_goto(i, ti, end, st, out) {
+            if let Some(f) = self.for_without_test(i, ti, end, st, out) {
                 return f;
             }
-            // A for-loop without a test can start by jumping over its
-            // update. The final conditional branches back to the update
-            // or falls through to a return using a body-local binding.
-            if st.is_empty() && end >= ti + 3 && self.op_at(end - 1) == Some(Op::Return) {
-                let b = end - 3;
-                let back = &self.code.insns[b];
-                if matches!(back.op, Op::IfFalse | Op::IfTrue)
-                    && back.target == Some(self.pc(i + 1))
-                    && self.depth[ti] == 0
-                    && self.depth[b] == 1
-                    && self.code.insns[i + 1..b].iter().all(|x| x.target.is_none())
-                    && self.jump_srcs[end - 2].is_empty()
-                    && self.jump_srcs[end - 1].is_empty()
-                    && matches!(self.op_at(end - 2), Some(Op::GetLoc | Op::GetLocCheck))
-                {
-                    let on_true = back.op == Op::IfTrue;
-                    let snap = self.save();
-                    let mut update = Vec::new();
-                    let mut body = Vec::new();
-                    let u = self.region(i + 1, ti, Vec::new(), &mut update);
-                    let s = self.region(ti, b, Vec::new(), &mut body);
-                    if let (Some([]), [Stmt::Expr(step)], Some([test])) =
-                        (u.as_deref(), update.as_slice(), s.as_deref())
-                    {
-                        let test = self.materialize(test.e.clone());
-                        let mut ret = Vec::new();
-                        self.region(b + 1, end, Vec::new(), &mut ret);
-                        body.push(Stmt::If(if on_true { negate(test) } else { test }, ret, None));
-                        out.push(Stmt::For(None, None, Some(step.clone()), body));
-                        return Flow::Stop;
-                    }
-                    self.restore(snap);
-                }
+            if let Some(f) = self.relocated_goto(i, ti, end, st, out) {
+                return f;
             }
         }
         // switch with the default clause first
@@ -464,7 +439,7 @@ impl<'a> Eng<'a> {
             x.op == Op::Goto && x.target == Some(back_pc)
         })?;
         let before = &self.code.insns[ai - 1];
-        if matches!(before.op, Op::Return | Op::ReturnUndef | Op::ReturnAsync | Op::Throw) {
+        if before.leaves() {
             // X ends the function: `goto D` led to that instruction
             let s1 = self.region_nested(ai, k, st.clone(), out)?;
             self.region_nested(i + 1, ai, s1, out);
@@ -474,13 +449,40 @@ impl<'a> Eng<'a> {
             return None;
         }
         let d = before.target?;
-        if d < self.pc(k + 1) {
+        if d < self.pc(k + 1) && !self.jump_stmt_peek(d) {
             return None;
         }
         let s1 = self.region_nested(ai, k, st.clone(), out)?;
         let s2 = self.region_nested(i + 1, ai - 1, s1, out)?;
         *st = s2;
-        Some(Flow::Goto(self.idx(d)))
+        Some(self.after_relocated(d, k + 1, end, out))
+    }
+
+    /// Continue after relocated code whose X left with `goto D`: the code at
+    /// `next`, behind INIT, is not reached from it.
+    fn after_relocated(&mut self, d: u32, next: usize, end: usize, out: &mut Vec<Stmt>) -> Flow {
+        let di = self.idx(d);
+        if di == next || (next >= end && self.is_region_exit(d, end)) {
+            return Flow::Goto(next);
+        }
+        if let Some(s) = self.jump_stmt(d) {
+            out.push(s);
+            return Flow::Stop;
+        }
+        if self.is_region_exit(d, end) {
+            let live = (next..end).any(|k| !self.jump_srcs[k].is_empty());
+            return if live { Flow::Stop } else { Flow::Goto(end) };
+        }
+        if di > next && di <= end {
+            return Flow::Goto(di);
+        }
+        if self.lands_on_return(d) {
+            out.push(Stmt::Return(None));
+        } else {
+            let g = self.unstructured(d);
+            out.push(g);
+        }
+        Flow::Stop
     }
 
     /// Run a sub-region whose code is not part of a loop header search of
@@ -520,7 +522,7 @@ impl<'a> Eng<'a> {
                     ok = false;
                     break;
                 }
-                if matches!(x.op, Op::Return | Op::ReturnUndef | Op::Throw | Op::ReturnAsync) {
+                if x.leaves() {
                     break;
                 }
                 if let Some(t) = x.target {
@@ -767,7 +769,7 @@ impl<'a> Eng<'a> {
             out.push(Stmt::If(negate(ft), vec![Stmt::Break(None)], None));
             return Flow::Goto(j);
         }
-        let forward_inside = t > self.pc(i) && t <= end_pc;
+        let forward_inside = t > self.pc(i) && (t < end_pc || (t == end_pc && self.is_region_exit(t, end)));
         let tix = if forward_inside {
             ti
         } else if t > end_pc && self.is_region_exit(t, end) {
@@ -880,7 +882,7 @@ impl<'a> Eng<'a> {
         // A break/continue through a finally block ends in a goto to
         // the enclosing loop. Other paths can still skip the else arm.
         let leaves_loop = last.op == Op::Goto && last.target.is_some_and(|t| self.jump_stmt_peek(t));
-        if !back && !leaves_loop && !matches!(last.op, Op::Throw | Op::Return | Op::ReturnUndef | Op::ReturnAsync) {
+        if !back && !leaves_loop && !last.leaves() {
             return None;
         }
         let mut join = None;
@@ -889,7 +891,7 @@ impl<'a> Eng<'a> {
                 continue;
             }
             let Some(t) = x.target else { continue };
-            if t <= tpc || (leaves_loop && self.jump_stmt_peek(t)) {
+            if t <= tpc || self.jump_stmt_peek(t) {
                 continue;
             }
             match join {
@@ -924,7 +926,7 @@ impl<'a> Eng<'a> {
         (a..b).all(|k| {
             let x = &self.code.insns[k];
             x.target.map_or(true, |t| t > x.pc && t > apc && t <= bpc)
-                && !matches!(x.op, Op::Return | Op::ReturnUndef | Op::Throw | Op::ReturnAsync | Op::Ret)
+                && !(x.leaves() || x.op == Op::Ret)
                 && (k == a || self.jump_srcs[k].iter().all(|&s| s >= a && s < k))
         })
     }
@@ -1114,11 +1116,12 @@ impl<'a> Eng<'a> {
             y.op == Op::Goto && y.target == Some(back)
         })?;
         let before = &self.code.insns[a - 1];
-        if before.op != Op::Goto {
+        let ends = before.leaves();
+        if before.op != Op::Goto && !ends {
             return None;
         }
-        let d = before.target?;
-        if d < self.pc(k + 1) {
+        let d = before.target.unwrap_or(0);
+        if !ends && d < self.pc(k + 1) && !self.jump_stmt_peek(d) {
             return None;
         }
         // the value tested is on top of the stack
@@ -1142,9 +1145,14 @@ impl<'a> Eng<'a> {
         let mut s2 = st.clone();
         let nv = self.sv(val);
         s2.push(nv);
+        if ends {
+            // X ends the function: `goto D` led to that instruction
+            self.region_nested(i + 1, a, s2, out);
+            return Some(Flow::Stop);
+        }
         let s3 = self.region_nested(i + 1, a - 1, s2, out)?;
         *st = s3;
-        Some(Flow::Goto(self.idx(d)))
+        Some(self.after_relocated(d, k + 1, end, out))
     }
 
     // ----------------------------------------------------------- loops --
@@ -1243,6 +1251,10 @@ impl<'a> Eng<'a> {
         } else {
             None
         };
+        let tail = tail.or_else(|| {
+            let own_end = !open && after == b + 1;
+            own_end.then(|| self.body_past_backedge(h, h, b, after, end)).flatten()
+        });
         if let Some(t) = tail {
             after = t;
         }
@@ -1254,8 +1266,8 @@ impl<'a> Eng<'a> {
             self.pc(after)
         };
         self.active_loops.push(h);
-        let r = if back.op == Op::Goto {
-            self.while_loop(h, b, exit_pc, tail.is_some(), st, out)
+        let r = if back.op == Op::Goto || tail.is_some() {
+            self.while_loop(h, b, exit_pc, tail, st, out)
         } else {
             self.do_while_loop(h, b, exit_pc, back.op == Op::IfTrue, st, out)
         };
@@ -1271,7 +1283,7 @@ impl<'a> Eng<'a> {
         let mut k = h;
         while k < b {
             let x = &self.code.insns[k];
-            if x.target.is_some() || matches!(x.op, Op::Return | Op::ReturnUndef | Op::Throw | Op::ReturnAsync) {
+            if x.target.is_some() || x.leaves() {
                 break;
             }
             k += 1;
@@ -1282,6 +1294,10 @@ impl<'a> Eng<'a> {
         let t = self.code.insns[k].target?;
         let ti = self.idx(t);
         if ti <= b + 1 || ti >= self.code.insns.len() || self.code.insns[ti].pc != t {
+            return None;
+        }
+        // just a `goto` to the exit
+        if self.same_target(self.pc(b + 1), t) {
             return None;
         }
         let mut entered = false;
@@ -1300,6 +1316,155 @@ impl<'a> Eng<'a> {
             }
         }
         entered.then_some(ti)
+    }
+
+    /// The last statements of a loop body that ends in `break` or `return`
+    /// follow the last back jump `b`:
+    ///   H: ...; if (done) goto E; ...; if (!found) goto H; X; E:
+    /// Returns E, where the loop with the instructions from `h` on and the
+    /// body from `body` on ends, if that is later than `from`.
+    fn body_past_backedge(&self, h: usize, body: usize, b: usize, from: usize, end: usize) -> Option<usize> {
+        let insns = &self.code.insns;
+        let own: std::collections::HashSet<i64> =
+            insns[body..=b].iter().filter(|x| x.op == Op::SetLocUninitialized).map(|x| i64::from(x.arg)).collect();
+        let mut e = from;
+        loop {
+            let mut next = e;
+            // jumps over the code after the back jump
+            for x in &insns[h..e] {
+                let Some(t) = x.target.filter(|&t| t > x.pc) else { continue };
+                if x.op == Op::Gosub {
+                    continue;
+                }
+                if x.op == Op::Catch {
+                    if self.idx(t) >= e {
+                        return None;
+                    }
+                    continue;
+                }
+                if self.idx(t) <= e
+                    || (e < insns.len() && self.same_target(self.pc(e), t))
+                    || self.jump_stmt_peek(t)
+                    || self.lands_on_return(t)
+                {
+                    continue;
+                }
+                let ti = if self.is_region_exit(t, end) { end } else { self.idx(t) };
+                next = next.max(ti);
+            }
+            // a nested loop that ends there
+            for (s, x) in insns.iter().enumerate().take(end).skip(e) {
+                if x.target.is_some_and(|t| t < x.pc && self.idx(t) > h && self.idx(t) < e) {
+                    next = next.max(s + 1);
+                }
+            }
+            // uses of the variables the body declares
+            for k in e..end {
+                if self.jump_srcs[k].iter().any(|&s| s < h || s >= k) {
+                    break;
+                }
+                let x = &insns[k];
+                let uses = matches!(
+                    x.op,
+                    Op::GetLoc | Op::GetLocCheck | Op::PutLoc | Op::PutLocCheck | Op::SetLoc | Op::SetLocCheck
+                );
+                if uses && own.contains(&i64::from(x.arg)) {
+                    let stop = (k..end).find(|&q| insns[q].leaves() || self.depth.get(q + 1) == self.depth.get(h));
+                    next = next.max(stop.map_or(end, |q| q + 1));
+                }
+            }
+            if next == e {
+                break;
+            }
+            e = next;
+        }
+        let closed = (b + 1..e).all(|k| self.jump_srcs[k].iter().all(|&s| s >= h && s < e));
+        (e > from && e <= end && closed).then_some(e)
+    }
+
+    /// `for (...; ; UPDATE) BODY`: without a test, the update stays before
+    /// the body, and a jump over it enters the loop:
+    ///   goto B; U: UPDATE; B: BODY; goto U
+    fn for_without_test(
+        &mut self,
+        i: usize,
+        body_start: usize,
+        end: usize,
+        st: &mut Stack,
+        out: &mut Vec<Stmt>,
+    ) -> Option<Flow> {
+        let u = i + 1;
+        let plain = (u..body_start).all(|k| {
+            let x = &self.code.insns[k];
+            x.target.is_none() && !(x.leaves() || x.op == Op::Ret) && (k == u || self.jump_srcs[k].is_empty())
+        });
+        let level = self.depth[u] == self.depth[body_start] && self.depth[u] == self.depth[i];
+        if !plain || !level || self.jump_srcs[u].iter().any(|&s| s < body_start) {
+            return None;
+        }
+        let b = *self.jump_srcs[u].iter().max()?;
+        if b >= end {
+            return None;
+        }
+        let snap = self.save();
+        let mut update = Vec::new();
+        let level = self.region(u, body_start, st.clone(), &mut update).is_some_and(|s| s.len() == st.len());
+        if !level || update.is_empty() || update.iter().any(|s| !matches!(s, Stmt::Expr(_))) {
+            self.restore(snap);
+            return None;
+        }
+        let from = self.loop_handlers_end(u, b);
+        let body_end = self.body_past_backedge(u, body_start, b, from, end).unwrap_or(from);
+        let exit_pc = if body_end == end {
+            self.exits.iter().rev().find(|x| x.0 == end).map_or_else(|| self.pc(body_end), |x| x.1)
+        } else {
+            self.pc(body_end)
+        };
+        // the body ends in a back jump: of this loop, or of a nested one
+        // whose exit is the update
+        let last = &self.code.insns[body_end - 1];
+        // (not the one that ends an out-of-line initialiser)
+        let looped = last.op == Op::Goto
+            && last.target.is_some_and(|t| {
+                let relocated = |g: usize| {
+                    let init = self.code.insns[g].target.map_or(0, |a| self.idx(a));
+                    self.is_relocation_back(g, body_end - 1)
+                        && self.insn(init - 1).is_some_and(|x| x.op == Op::Goto || x.leaves())
+                };
+                t < last.pc && !relocated(self.idx(t) - 1)
+            });
+        let cont_pc = self.pc(u);
+        self.ctxs.push(Brk {
+            break_pc: Some(exit_pc),
+            cont_pc: Some(cont_pc),
+            label: None,
+            used_label: false,
+            is_loop: true,
+            head_pc: None,
+        });
+        let mut body = Vec::new();
+        let falls = if looped {
+            let own = last.target == Some(cont_pc);
+            let stop = if own { body_end - 1 } else { body_end };
+            self.region_exit(body_start, stop, st.clone(), cont_pc, &mut body);
+            false
+        } else {
+            self.region_exit(body_start, body_end, st.clone(), exit_pc, &mut body).is_some()
+        };
+        if falls {
+            body.push(Stmt::Break(None));
+        }
+        let ctx = self.ctxs.pop().unwrap();
+        let mut update: Vec<Expr> = update
+            .into_iter()
+            .filter_map(|s| match s {
+                Stmt::Expr(e) => Some(e),
+                _ => None,
+            })
+            .collect();
+        let update = if update.len() == 1 { update.remove(0) } else { Expr::Seq(update) };
+        out.push(self.wrap_label(ctx, Stmt::For(None, None, Some(update), body)));
+        Some(if body_end >= end { Flow::Goto(end) } else { Flow::Goto(body_end) })
     }
 
     /// End of the catch handlers that directly follow the back jump `b` of
@@ -1368,17 +1533,8 @@ impl<'a> Eng<'a> {
             let y = &self.code.insns[q - 1];
             let next = self.pc(q);
             let plain = y.target.map_or(true, |t| y.op == Op::Goto && t == next)
-                && !matches!(
-                    y.op,
-                    Op::Return
-                        | Op::ReturnUndef
-                        | Op::Throw
-                        | Op::ReturnAsync
-                        | Op::Ret
-                        | Op::Gosub
-                        | Op::IfTrue
-                        | Op::IfFalse
-                );
+                && !y.leaves()
+                && !matches!(y.op, Op::Ret | Op::Gosub | Op::IfTrue | Op::IfFalse);
             if !plain || self.jump_srcs[q].iter().any(|&j| j != q - 1) {
                 break;
             }
@@ -1463,12 +1619,13 @@ impl<'a> Eng<'a> {
         cands.sort_unstable();
         cands.dedup();
         for u in cands {
+            // the variables of the iteration end right before the update
+            let close = (u..b).rev().find(|&k| self.code.insns[k].op == Op::CloseLoc);
+            let u = close.unwrap_or(u);
             // straight-line code with no other entry
             let ok = (u..b).all(|k| {
                 let x = &self.code.insns[k];
-                x.target.is_none()
-                    && !matches!(x.op, Op::Return | Op::ReturnUndef | Op::Throw | Op::ReturnAsync | Op::Ret)
-                    && (k == u || self.jump_srcs[k].is_empty())
+                x.target.is_none() && !(x.leaves() || x.op == Op::Ret) && (k == u || self.jump_srcs[k].is_empty())
             });
             // a jump to the back jump itself skips the update: a `continue`
             let skips = self.jump_srcs[b].iter().any(|&s| s >= h && s < u);
@@ -1484,7 +1641,7 @@ impl<'a> Eng<'a> {
         h: usize,
         b: usize,
         exit_pc: u32,
-        tail: bool,
+        tail: Option<usize>,
         st: Stack,
         out: &mut Vec<Stmt>,
     ) -> Option<Stack> {
@@ -1494,7 +1651,7 @@ impl<'a> Eng<'a> {
         let mut k = h;
         while k < b {
             let x = &self.code.insns[k];
-            if x.target.is_some() || matches!(x.op, Op::Return | Op::ReturnUndef | Op::Throw | Op::ReturnAsync) {
+            if x.target.is_some() || x.leaves() {
                 break;
             }
             k += 1;
@@ -1502,13 +1659,19 @@ impl<'a> Eng<'a> {
         if k < b && matches!(self.code.insns[k].op, Op::IfFalse | Op::IfTrue) {
             let x = self.code.insns[k].clone();
             let t = x.target.unwrap_or(0);
-            if self.same_target(t, exit_pc) || t == exit_pc {
+            // `while (a && !b)` leaves with `lnot; if_false`: an `if_true` to
+            // the exit is an `if (b) break;` that starts the body
+            let breaks = |x: &crate::bytecode::insn::Insn| {
+                x.op == Op::IfTrue && x.target.is_some_and(|t| self.same_target(t, exit_pc))
+            };
+            let limit = (k..b).find(|&m| breaks(&self.code.insns[m])).unwrap_or(b);
+            if limit > k && (self.same_target(t, exit_pc) || t == exit_pc) {
                 if let Some(mut s) = self.try_pure(h, k, &st) {
                     if s.len() == st.len() + 1 {
                         let c = s.pop().unwrap();
                         self.consumed.insert(c.id);
                         // condition chain (&&, ||)
-                        let (ft, t2, next, _) = self.cond_chain(k, b, c, &s);
+                        let (ft, t2, next, _) = self.cond_chain(k, limit, c, &s);
                         if self.same_target(t2, exit_pc) {
                             cond = Some(ft);
                             body_start = next;
@@ -1518,7 +1681,7 @@ impl<'a> Eng<'a> {
             }
         }
         let open = self.open_loop(h, b);
-        let mut update = if tail || open { None } else { self.find_update(h, body_start, b) };
+        let mut update = if tail.is_some() || open { None } else { self.find_update(h, body_start, b) };
         // the update must be expressions only: a jump to the code after a
         // nested statement (`for (...) { try {} catch {} let t = x; }`) can
         // pass for a `continue` target
@@ -1534,7 +1697,7 @@ impl<'a> Eng<'a> {
                 update = None;
             }
         }
-        let (body, us, ctx) = loop {
+        let (mut body, us, ctx) = loop {
             let snap = self.save();
             let tmps = (self.uses_tmp.len(), self.tmp_count);
             let cont_pc = self.pc(update.unwrap_or(h));
@@ -1547,10 +1710,9 @@ impl<'a> Eng<'a> {
                 head_pc: None,
             });
             let mut body = Vec::new();
-            if tail {
+            if let Some(body_end) = tail {
                 // the body runs on past the back jump; falling off its end
                 // leaves the loop
-                let body_end = self.idx(exit_pc);
                 if self.region_exit(body_start, body_end, st.clone(), exit_pc, &mut body).is_some() {
                     body.push(Stmt::Break(None));
                 }
@@ -1582,13 +1744,23 @@ impl<'a> Eng<'a> {
             if us.iter().any(|s| !matches!(s, Stmt::Expr(_))) {
                 self.warn("statements dropped from a for-loop update");
             }
-            let exprs: Vec<Expr> = us
+            let mut exprs: Vec<Expr> = us
                 .into_iter()
                 .filter_map(|s| match s {
                     Stmt::Expr(e) => Some(e),
                     _ => None,
                 })
                 .collect();
+            // without a `continue`, only an update of what the condition
+            // tests tells a `for` from the end of a `while` body
+            let tested = cond.as_ref().map(|c| super::passes::used_ids(&[Stmt::Expr(c.clone())])).unwrap_or_default();
+            if !ctx.used_label && !super::passes::has_own_continue(&body) {
+                let steps = |e: &Expr| super::passes::stepped_var(e).is_some_and(|n| tested.contains(n));
+                let ends = |e: &Expr| super::passes::stepped_var(e).is_none();
+                let tail = exprs.iter().rposition(ends).map_or(0, |k| k + 1);
+                let first = exprs[tail..].iter().position(steps).map_or(exprs.len(), |k| tail + k);
+                body.extend(exprs.drain(..first).map(Stmt::Expr));
+            }
             if !exprs.is_empty() {
                 upd = Some(if exprs.len() == 1 { exprs.into_iter().next().unwrap() } else { Expr::Seq(exprs) });
             }
@@ -1781,7 +1953,7 @@ impl<'a> Eng<'a> {
                 || (s0..k0).any(|k| {
                     let x = &self.code.insns[k];
                     x.target.is_some_and(|t| t <= x.pc || t > k0pc)
-                        || matches!(x.op, Op::Return | Op::ReturnUndef | Op::Throw | Op::ReturnAsync)
+                        || x.leaves()
                         || (k > s0 && self.jump_srcs[k].iter().any(|&j| j < s0 || j >= k0))
                 })
             {
@@ -2291,7 +2463,8 @@ impl<'a> Eng<'a> {
             }
             if let Some(t) = x.target {
                 // break/continue of enclosing statements leave the switch
-                if t > x.pc && !self.jump_stmt_peek(t) {
+                // (so does `return`, by way of a `finally` block)
+                if t > x.pc && x.op != Op::Gosub && !self.jump_stmt_peek(t) {
                     max_t = max_t.max(t);
                 }
             }

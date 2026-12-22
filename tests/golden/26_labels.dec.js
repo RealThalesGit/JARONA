@@ -1,6 +1,9 @@
 const out = [];
 L1: for (let i = 0; i < 4; i++) {
-  for (let j = 0; j < 4 && j !== 2; j++) {
+  for (let j = 0; j < 4; j++) {
+    if (j === 2) {
+      break;
+    }
     if (i === 3) {
       break L1;
     }

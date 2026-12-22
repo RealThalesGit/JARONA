@@ -2,9 +2,9 @@ function p(...x) {
   (typeof console === "undefined" ? print : console.log)(x.map(String).join(" "));
 }
 function a1() {
-  let u = undefined;
+  let u;
   for (let i = 0; i < 2; i++) {
-    let w = undefined;
+    let w;
     if (i) {
       w = i;
     }
@@ -13,7 +13,7 @@ function a1() {
   return u;
 }
 function a2() {
-  let u = undefined;
+  let u;
   let i = 0;
   while (i < 3) {
     const w = i * 2;
@@ -27,7 +27,7 @@ function a2() {
   return u;
 }
 function a3() {
-  let u = undefined;
+  let u;
   var i = 0;
   for (; i < 2; i++) {
     let w = i;
@@ -49,7 +49,7 @@ function a4() {
   return n + ":" + i;
 }
 function a5(x) {
-  let u = undefined;
+  let u;
   for (let i = 0; i < 6; i++) {
     let w = i;
     switch (i) {

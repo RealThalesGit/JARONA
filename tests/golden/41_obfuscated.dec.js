@@ -90,8 +90,7 @@ function b64(input) {
   const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=";
   let output = "";
   let bc = 0;
-  let bs = undefined;
-  let buffer = undefined;
+  let bs, buffer;
   let idx = 0;
   while (buffer = input.charAt(idx++)) {
     buffer = chars.indexOf(buffer);

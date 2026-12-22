@@ -26,6 +26,13 @@ pub struct Insn {
 }
 
 impl Insn {
+    /// Does the function (or its path) end here?
+    pub fn leaves(&self) -> bool {
+        matches!(
+            self.op,
+            Op::Return | Op::ReturnUndef | Op::ReturnAsync | Op::Throw | Op::TailCall | Op::TailCallMethod
+        )
+    }
     pub fn is_cond_jump(&self) -> bool {
         matches!(self.op, Op::IfFalse | Op::IfTrue)
     }

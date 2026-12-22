@@ -381,8 +381,54 @@ fn continue_to_else(body: &mut [Stmt]) {
             | Stmt::DoWhile(b, _)
             | Stmt::For(_, _, _, b)
             | Stmt::ForIn(_, _, b)
-            | Stmt::ForOf(_, _, b, _) => tail_else(b),
+            | Stmt::ForOf(_, _, b, _) => {
+                tail_else(b);
+                exits_first(b);
+            }
             _ => {}
+        }
+    }
+}
+
+/// The end of a loop body that leaves the loop:
+/// `if (c) { ...continue... } break;` -> `if (!c) { break; } ... break;` and
+/// `if (c) continue; X; break;` -> `if (!c) { X; break; }`.
+fn exits_first(body: &mut Vec<Stmt>) {
+    let leaves =
+        |b: &[Stmt]| matches!(b.last(), Some(Stmt::Break(_) | Stmt::Return(_) | Stmt::Throw(_) | Stmt::Continue(_)));
+    while let [.., Stmt::If(_, then, els), Stmt::Break(None)] = body.as_slice() {
+        let rest = els.as_ref().unwrap_or(then);
+        if !has_own_continue(rest) || (els.is_some() && has_own_continue(then)) {
+            break;
+        }
+        let before = &body[..body.len() - 2];
+        let names = block_names(rest);
+        if !names.is_disjoint(&block_names(before)) || !names.is_disjoint(&used_ids(before)) {
+            break;
+        }
+        body.pop();
+        let Some(Stmt::If(c, mut then, els)) = body.pop() else { unreachable!() };
+        let (c, exit, rest) = match els {
+            Some(els) => {
+                if !leaves(&then) {
+                    then.push(Stmt::Break(None));
+                }
+                (c, then, els)
+            }
+            None => (negate(c), vec![Stmt::Break(None)], then),
+        };
+        body.push(Stmt::If(c, exit, None));
+        body.extend(rest);
+        if !leaves(body) {
+            body.push(Stmt::Break(None));
+        }
+    }
+    let skip = body.iter().rposition(|s| matches!(s, Stmt::If(_, t, None) if matches!(t[..], [Stmt::Continue(None)])));
+    if let Some(k) = skip.filter(|&k| (2..=5).contains(&(body.len() - k)) && leaves(body)) {
+        let rest = body.split_off(k + 1);
+        if let Some(Stmt::If(c, then, _)) = body.last_mut() {
+            *c = negate(std::mem::replace(c, Expr::Undefined));
+            *then = rest;
         }
     }
 }
@@ -426,10 +472,23 @@ fn default_of(e: &Expr, name: &str) -> Option<Expr> {
             _ => None,
         }
     };
-    match &**t {
-        Expr::Seq(xs) if xs.len() == 2 && matches!(&xs[1], Expr::Id(n) if n == name) => assign_value(&xs[0]),
-        x => assign_value(x).or_else(|| Some(x.clone())),
+    // `v = 4, u = v[, u]` is the default `v = 4`
+    if let Expr::Seq(xs) = &**t {
+        let xs = match xs.as_slice() {
+            [xs @ .., Expr::Id(n)] if n == name => xs,
+            xs => xs,
+        };
+        if let Some(value) = xs.last().and_then(assign_value) {
+            let mut all = xs[..xs.len() - 1].to_vec();
+            let same =
+                matches!(all.last(), Some(Expr::Assign(_, p, _)) if matches!(&**p, Pattern::Target(t) if **t == value));
+            if !same {
+                all.push(value);
+            }
+            return Some(if all.len() == 1 { all.remove(0) } else { Expr::Seq(all) });
+        }
     }
+    assign_value(t).or_else(|| Some((**t).clone()))
 }
 
 fn single_target(p: &Pattern) -> Option<&str> {
@@ -680,7 +739,7 @@ fn prologue_params(eng: &Eng, params: &mut [Param], body: &mut Vec<Stmt>) {
 // ---------------------------------------------------------------- loops --
 
 /// `let i = 0; for (; c; u) {}` -> `for (let i = 0; c; u) {}`
-fn form_for_loops(body: &mut Vec<Stmt>) {
+fn form_for_loops(body: &mut Vec<Stmt>, mergeable: &HashSet<String>) {
     let mut k = 0;
     while k + 1 < body.len() {
         let next_is_for = match &body[k + 1] {
@@ -702,8 +761,35 @@ fn form_for_loops(body: &mut Vec<Stmt>) {
                 Stmt::Labeled(_, s) => &mut **s,
                 s => s,
             };
-            if let Stmt::For(init, ..) = target {
+            if let Stmt::For(init, _, update, _) = target {
                 *init = Some(ForInit::Decl(kind, ds));
+                let update: Vec<Stmt> = update.iter().cloned().map(Stmt::Expr).collect();
+                // `let i = 0; for (let k = 9; ...; i++, k--)`
+                let stepped = used_ids(&update);
+                while k > 0 {
+                    let joins = match &body[k - 1] {
+                        Stmt::Decl(DeclKind::Let, ds) if kind == DeclKind::Let => match ds.as_slice() {
+                            [(p, Some(_))] => single_target(p).is_some_and(|n| {
+                                mergeable.contains(n) && stepped.contains(n) && !used_ids(&body[k + 1..]).contains(n)
+                            }),
+                            _ => false,
+                        },
+                        _ => false,
+                    };
+                    if !joins {
+                        break;
+                    }
+                    let Stmt::Decl(_, mut first) = body.remove(k - 1) else { unreachable!() };
+                    k -= 1;
+                    let target = match &mut body[k] {
+                        Stmt::Labeled(_, s) => &mut **s,
+                        s => s,
+                    };
+                    if let Stmt::For(Some(ForInit::Decl(_, ds)), ..) = target {
+                        first.append(ds);
+                        *ds = first;
+                    }
+                }
             }
         }
         k += 1;
@@ -814,6 +900,14 @@ pub fn has_own_continue(body: &[Stmt]) -> bool {
     })
 }
 
+/// Variable that a loop's update expression steps or replaces.
+pub fn stepped_var(e: &Expr) -> Option<&str> {
+    match e {
+        Expr::Assign("", p, _) => single_target(p),
+        e => updated_var(e),
+    }
+}
+
 /// Variable updated by a loop-update style expression.
 fn updated_var(e: &Expr) -> Option<&str> {
     match e {
@@ -892,6 +986,16 @@ fn cleanup(body: &mut Vec<Stmt>) {
     for s in body.iter_mut() {
         if matches!(s, Stmt::Return(Some(Expr::Undefined))) {
             *s = Stmt::Return(None);
+        }
+    }
+    // `let x;` stores `undefined`
+    for s in body.iter_mut() {
+        if let Stmt::Decl(DeclKind::Let, ds) = s {
+            for (p, value) in ds {
+                if single_target(p).is_some() && *value == Some(Expr::Undefined) {
+                    *value = None;
+                }
+            }
         }
     }
     // `{ x; y; }` inside a block -> `x; y;` (nothing block-scoped in it)
@@ -1011,6 +1115,10 @@ pub fn function_body(eng: &mut Eng, params: &mut [Param], body: &mut Vec<Stmt>) 
     for n in &captured {
         mergeable.remove(n);
     }
+    // closures see one binding per iteration: only `for (let ...)` does that
+    for i in eng.per_iteration() {
+        mergeable.extend(eng.env.vardef_names.get(i).cloned());
+    }
     // trailing `return;` / `return this;` in constructors
     if matches!(eng.role, Role::ClassCtor { .. }) && matches!(body.last(), Some(Stmt::Return(Some(Expr::This)))) {
         body.pop();
@@ -1019,7 +1127,7 @@ pub fn function_body(eng: &mut Eng, params: &mut [Param], body: &mut Vec<Stmt>) 
     walk_blocks_mut(body, &mut |b| {
         continue_to_else(b);
         cleanup(b);
-        form_for_loops(b);
+        form_for_loops(b, &mergeable);
         while_to_for(b, &mergeable);
         prefix_updates(b);
         merge_nested_ifs(b);

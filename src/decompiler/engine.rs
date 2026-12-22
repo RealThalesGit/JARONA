@@ -675,6 +675,24 @@ impl<'a> Eng<'a> {
         pc
     }
 
+    /// Variables declared before a loop that renews them for each iteration
+    /// (`for (let ...)` with closures): `close_loc` right before the update.
+    pub fn per_iteration(&self) -> Vec<usize> {
+        let insns = &self.code.insns;
+        let renewed = |c: usize| {
+            let v = insns[c].arg;
+            let b = (c..insns.len()).find(|&k| insns[k].target.is_some())?;
+            let h = insns[b].target.filter(|&t| t <= insns[c].pc).map(|t| self.idx(t))?;
+            let own = insns[h..=b].iter().any(|x| x.op == Op::SetLocUninitialized && x.arg == v);
+            (!own).then_some(v as usize)
+        };
+        (0..insns.len())
+            .filter(|&c| insns[c].op == Op::CloseLoc)
+            .filter_map(renewed)
+            .map(|v| v + self.arg_count())
+            .collect()
+    }
+
     pub fn same_target(&self, a: u32, b: u32) -> bool {
         a == b || self.resolve(a) == self.resolve(b)
     }
@@ -789,7 +807,7 @@ impl<'a> Eng<'a> {
 /// assignment then lies before the target of the branch.  Put the code back
 /// in the order it runs in, A before X.
 fn rewrite_moved_sources(code: &mut Code) {
-    let ends = |op: Op| matches!(op, Op::Goto | Op::Return | Op::ReturnUndef | Op::ReturnAsync | Op::Throw);
+    let ends = |x: &crate::bytecode::insn::Insn| x.op == Op::Goto || x.leaves();
     let mut k = 0;
     // each round removes one instruction
     while k < code.insns.len() {
@@ -803,7 +821,7 @@ fn rewrite_moved_sources(code: &mut Code) {
             Some(Op::Dup) => head.next(),
             op => op,
         };
-        if !matches!(first, Some(Op::ForOfStart | Op::ToObject)) || x == 0 || !ends(code.insns[x - 1].op) {
+        if !matches!(first, Some(Op::ForOfStart | Op::ToObject)) || x == 0 || !ends(&code.insns[x - 1]) {
             continue;
         }
         // where jumps from outside lead: only to A
@@ -825,7 +843,7 @@ fn rewrite_moved_sources(code: &mut Code) {
             continue;
         }
         let a = code.index_of(a_pc);
-        if a >= at || !ends(code.insns[a - 1].op) {
+        if a >= at || !ends(&code.insns[a - 1]) {
             continue;
         }
         let (assign_len, source_len) = (a_pc - x_pc, code.pc_of(at + 1) - a_pc);
