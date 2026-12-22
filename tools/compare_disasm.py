@@ -55,7 +55,7 @@ def similarity(a, b):
     if a["kind"] == b["kind"]:
         score += 50
     if a["arg_count"] == b["arg_count"]:
-        score += 20
+        score += 200
     left = [x["op"] for x in a["bytecode"]]
     right = [x["op"] for x in b["bytecode"]]
     score += 100 * SequenceMatcher(None, left, right).ratio()
@@ -63,6 +63,11 @@ def similarity(a, b):
         score += 300
     pool_a = [c["value"] for c in a["cpool"] if not CHILD.fullmatch(c["value"])]
     pool_b = [c["value"] for c in b["cpool"] if not CHILD.fullmatch(c["value"])]
+    # obfuscated siblings often differ only in these
+    if len(a["cpool"]) - len(pool_a) == len(b["cpool"]) - len(pool_b):
+        score += 200
+    left, right = ([x["operand"] for x in f["bytecode"] if isinstance(x.get("operand"), (int, str))] for f in (a, b))
+    score += 100 * SequenceMatcher(None, left, right).ratio()
     if pool_a == pool_b:
         score += 300
     else:
@@ -108,7 +113,7 @@ def functions(blob, original=None):
             pairs = match_siblings(kids, ref_kids)
             for n, kid in enumerate(kids):
                 j = pairs.get(n)
-                todo.append((f"{path}/{n if j is None else j}", kid,
+                todo.append((f"{path}/added{n}" if j is None else f"{path}/{j}", kid,
                              None if j is None else ref_kids[j]))
             for j in range(len(ref_kids)):
                 paths.setdefault(f"{path}/{j}", None)
