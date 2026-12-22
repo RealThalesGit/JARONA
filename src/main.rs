@@ -99,7 +99,7 @@ struct Cli {
     /// Write output to a file (default: stdout)
     #[arg(short = 'o', long, value_name = "FILE")]
     output: Option<PathBuf>,
-    /// Byte code file
+    /// Byte code, `qjsc` C source, library or memory dump
     input: PathBuf,
 }
 

@@ -1,0 +1,100 @@
+# Command line guide
+
+```text
+jarona-decompile [OPTIONS] <INPUT>
+```
+
+The default output is a text disassembly on stdout. Statistics, the atom
+table and warnings go to stderr, so redirecting the output is safe.
+
+## Input
+
+These are recognised without any option:
+
+- raw byte code, as written by `JS_WriteObject`;
+- `QBCF`-wrapped byte code;
+- the C source written by `qjsc -c` or `qjsc -e`.
+
+| Option | Use it for |
+|---|---|
+| `-c`, `--compiled` | One program embedded in an executable or library |
+| `--scan` | Every program in a memory dump, APK or library |
+| `--extract <DIR>` | With `--scan`: also save each program as `DIR/<offset>.bin` |
+| `--heap` | Scripts held as live objects in a memory dump |
+| `--map <FILE>` | With `--heap`: the list of ranges (default: `INPUT.map`) |
+| `--all` | With `--heap`: also print Frida's own runtime scripts |
+| `--runtime` | Run a script in a Frida gadget and decompile its memory |
+
+`--scan`, `--heap` and `--runtime` are explained in
+[Scripts in memory](memory.md).
+
+## Output
+
+| Option | Result |
+|---|---|
+| *(none)* | Text disassembly |
+| `-d`, `--decompile` | JavaScript |
+| `-j`, `--json` | Disassembly as JSON |
+| `-x`, `--hex` | Hex dump of the byte code |
+| `-s`, `--stats` | Statistics on stderr, including the detected release |
+| `-a`, `--atoms` | Atom table on stderr |
+| `-o`, `--output <FILE>` | Write to a file instead of stdout |
+
+## Options of `--runtime`
+
+| Option | Meaning |
+|---|---|
+| `--wait <SECONDS>` | How long the script runs (default: 5) |
+| `--allow-network` | Let the script reach the network |
+| `--gadget <RELEASE\|FILE>` | Frida release, or a local gadget library |
+| `--runtime-host <FILE>` | Linux and Android: host executable for the gadget |
+
+## Examples
+
+```bash
+jarona-decompile app.bin                      # disassemble
+jarona-decompile -d app.bin -o app.js         # decompile
+jarona-decompile -d app.c > app.js            # straight from `qjsc -c` output
+jarona-decompile -c ./program -d              # embedded in an executable
+jarona-decompile -j app.bin > app.json        # for scripts and other tools
+jarona-decompile --scan --extract out app.apk # every program in a file
+jarona-decompile --heap -d mem.dump           # scripts alive in a dump
+```
+
+## Choosing the release
+
+The release is detected from the file. Run with `-s` to see the result:
+`atom flavour` is the built-in atom table and `opcodes` is the opcode
+numbering. `frida-2023` stands for Frida's fork from 2020-11 to 2023.
+
+| Option | Effect |
+|---|---|
+| `--vanilla` | Force a stock QuickJS atom table |
+| `--frida` | Force a Frida atom table |
+| `--legacy-quickjs <DATE>` | Force a stock compiler from 2019-12-21 to 2020-09-06 |
+
+This warning means that no known release fits the file:
+
+```text
+warning: no supported QuickJS release reads this file cleanly
+```
+
+The file is damaged, or comes from an unknown or modified runtime. Names
+and code in the output may then be wrong.
+
+### Early QuickJS byte code
+
+Try `-s -d` first to inspect the selected atom and opcode tables. Early
+compilers reused version bytes and sometimes entire tables. March and
+April 2020 share a format. July and September use the same atoms, but
+opcode `0xf5` can mean `is_function` or `typeof_is_undefined`. When the
+file lacks other distinguishing instructions, detection prefers September.
+Use `--legacy-quickjs YYYY-MM-DD` with a date listed above to resolve
+ambiguity. It also works with `-c` and `--scan`. This is static analysis;
+the early compilers do not require an installed JavaScript engine.
+
+## Several modules in one file
+
+A file compiled from several ES modules holds one blob per module. The
+decompiler prints each module after a `/* ===== Module: <name> ===== */`
+header. `tests/split_modules.awk` turns that output back into a source tree.

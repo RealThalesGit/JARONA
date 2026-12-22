@@ -1,0 +1,160 @@
+# Scripts in memory
+
+| You have | Use |
+|---|---|
+| The script, and a PC | [`--runtime`](#running-a-script-on-a-pc) |
+| A device with the app running | [`tools/jarona-frida.py`](#device-capture) |
+| A memory dump | [`--heap`](#reading-a-dump-by-hand), then [`--scan`](#finding-serialised-byte-code) |
+| An APK or library | [`--scan`](#finding-serialised-byte-code) |
+
+Some Frida agents are never stored as plain byte code: they are decrypted
+or downloaded at run time. Once the runtime has loaded a script, the
+serialised byte code is freed and only live QuickJS objects remain.
+`--heap` rebuilds the scripts from those objects (`JSFunctionBytecode`,
+the runtime's atom table, the constant pools).
+
+## Running a script on a PC
+
+No device is needed: `--runtime` runs the script in a real Frida
+runtime and decompiles what is left in its memory, payloads included:
+
+```bash
+jarona-decompile --runtime -d libscript.so -o out.js
+jarona-decompile --runtime --wait 20 -d agent.js       # source works too
+jarona-decompile --runtime --gadget 17.20.0 -d agent.js
+```
+
+- The Frida gadget of the script's release is downloaded once from
+  github.com/frida (with curl or wget) and unpacked by JARONA itself (no
+  `xz` needed): 16.1.11 for QuickJS 2023 byte code, 16.7.19 for QuickJS 2024
+  byte code and for source. `--gadget` picks another release or a local
+  gadget file. The cache is
+  `~/.cache/jarona` (`%LOCALAPPDATA%\jarona\cache` on Windows).
+- What the script prints is shown as `[script]` lines.
+- No gadget is chosen for other releases, Frida 14 included: pass
+  `--gadget`.
+- For Frida 17.24+ (QuickJS 2026), the gadget cannot load byte code
+  directly from a file. Decompile with `-d`, review the JavaScript, then
+  run it explicitly with `--runtime --gadget 17.32.1` if needed.
+  A local `--gadget FILE` always receives the original input bytes.
+- No root or administrator rights are needed, and by default the script has
+  **no network**: loaders download and `eval` their payload, so pass
+  `--allow-network` only when you mean to let one reach its server.
+  On Linux, network isolation still allows access to local files.
+  Use a disposable VM for untrusted libraries or scripts.
+
+  | System | Host process | Network isolation | Memory |
+  |---|---|---|---|
+  | Linux (x86_64, x86, arm64, armhf) | `sleep` with the gadget in `LD_PRELOAD` | own user and network namespace (`unshare -rn`) | `/proc/<pid>/mem` |
+  | Android / Termux (arm64, arm, x86_64, x86) | the same, Android gadget | none: Android apps cannot make namespaces, so `--allow-network` is required | `/proc/<pid>/mem` |
+  | Windows (x86_64, x86, arm64) | `jarona-decompile` itself loads the gadget DLL | AppContainer without capabilities (no network, no access to your files) | `ReadProcessMemory` |
+
+  The Windows and Android paths are compile-checked, and the Windows
+  gadget's memory layout (MSVC) is tested against QuickJS built with the
+  same layout, but they have not been run on those systems yet.
+- On a PC the game is not there (no Java, no game library), so scripts
+  that wait for it keep less code alive than on a phone. Use
+  `tools/jarona-frida.py` on a device for those.
+
+## Android / Termux
+
+JARONA prefers `$PREFIX/bin/sleep` and falls back to `/system/bin/sleep`.
+Some Android devices restrict reading the system executable's ELF header.
+In Termux, install `coreutils` if `$PREFIX/bin/sleep` is missing. To select
+a readable, dynamically linked host explicitly, use
+`--runtime-host "$PREFIX/bin/sleep"`. Its architecture and bitness must
+match the Android Gadget. `--allow-network` permits network access; it
+does not grant file or process permissions.
+
+On ARM64 Android with 32-bit app support (`armeabi-v7a`), a 64-bit
+JARONA can start a 32-bit host for an **Android ARM32** Gadget. Build
+the host on Linux with the Android NDK:
+
+```bash
+"$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/armv7a-linux-androideabi21-clang" \
+  -Os -fPIE -pie -Wl,-z,max-page-size=16384 tools/jarona-host.c -o jarona-host-arm32
+```
+
+Copy the host into Termux's home directory, then run:
+
+```bash
+chmod +x ./jarona-host-arm32
+./jarona-host-arm32 --check
+./jarona-decompile --runtime -d --allow-network --runtime-host ./jarona-host-arm32 \
+  --gadget ./gadget.so ./script.js
+```
+
+The check should print `jarona-host: 32-bit OK`. It tests the executable
+and Android's 32-bit linker only. Loading the Gadget also requires its
+32-bit dependencies and permission to read the child process's memory.
+
+## Device capture
+
+`tools/jarona-frida.py` does the same against a device, in one command:
+
+```bash
+# a device with frida-server (pip install frida): attach, pull the memory
+# over Frida's channel, decompile
+tools/jarona-frida.py -U -n Game
+tools/jarona-frida.py -U -f com.example.game --wait 20    # spawn, let it run
+tools/jarona-frida.py -U -n Game --load agent.so          # load a script first
+
+# no device: run the script here in the Frida gadget of the matching release
+# (downloaded once from github.com/frida), without network access
+tools/jarona-frida.py --local libscript.so
+```
+
+The results land in `jarona-out/<target>-<time>/`:
+
+- `heap.js`: the live functions.
+- `scan.js`: serialised byte code still in memory.
+- `loaded.js`: the file given to `--load`/`--local`, decompiled directly.
+- `log.txt` and `console.txt`: what was found and what the script printed.
+
+`--local` isolates the script with `unshare -rn`, because loaders download
+and `eval` their payload. Pass `--allow-network` only when you mean to let
+it reach its server.
+
+## Reading a dump by hand
+
+1. Dump the process. Use `tools/frida-dump.js` next to the script (as a
+   Frida CLI script, or in a gadget `script-directory`: its header shows
+   both), or use `tools/proc-dump.py` from outside the process (Linux, or
+   Android with root). The second is needed when the script keeps Frida's
+   JavaScript thread busy. Either writes `mem.dump` and `mem.dump.map`
+   (the address of every range).
+2. Rebuild the scripts:
+
+   ```bash
+   jarona-decompile --heap -d mem.dump > recovered.js
+   jarona-decompile --heap mem.dump              # disassembly
+   ```
+
+Each runtime is found from its functions. Its atom table tells the QuickJS
+release and Frida's extra atom. The opcode numbering is the one under
+which every operand of every function is in bounds. Frida's own runtime
+scripts and `frida-dump.js` are skipped unless `--all` is given. Supported:
+Frida 14 to 17.23 (QuickJS 2020-09 to 2024 releases), Frida 17.24 and later
+(QuickJS 2026), and stock QuickJS of the same releases, 32-bit and 64-bit,
+little-endian, built by GCC/Clang (Linux, Android) or MSVC (the Windows
+gadgets lay their structures out differently). Android's tagged heap
+pointers are handled.
+
+### What can be recovered
+
+Only what is still alive can be recovered. Once a script has run, its
+top-level code is freed, together with nested functions that never became
+closures. Functions kept by hooks, callbacks and exports survive. They are
+printed as `name_<address> = function (…) {…}`, with byte code identical to
+the original. Classes are not rebuilt (their methods are printed one by
+one). Tagged template objects and big integers in a constant pool become
+`undefined`, with a warning.
+
+## Finding serialised byte code
+
+`--scan` looks for serialised byte code instead. It finds
+scripts embedded in APKs and libraries, or a copy that is still in memory.
+A cheap structural prefilter runs first, then a full parse, which must be
+consistent: the atom references must match the table exactly. Random bytes and partial copies are therefore rejected, and a
+150 MB dump is scanned in about 10 seconds. `--extract DIR` saves each
+program found.
