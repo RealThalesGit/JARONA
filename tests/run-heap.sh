@@ -38,6 +38,13 @@ PASS=0
 FAIL=0
 SKIP=0
 
+# HEAP_COMPILE=1: compile each fixture with $QJS_DIR/qjsc instead of using
+# the committed byte code (for other QuickJS releases)
+if [ "${HEAP_COMPILE:-0}" = 1 ]; then
+    EXTRACT=$TMP/extract_bytecode
+    ${CC:-cc} -O2 -o "$EXTRACT" tests/extract_bytecode.c || exit 1
+fi
+
 engines="$QJS_DIR/qjs"
 [ -x "$QJS_DIR/qjs32" ] && engines="$engines $QJS_DIR/qjs32"
 
@@ -70,6 +77,16 @@ for engine in $engines; do
             echo "  skip: $name (no function left alive)"
             SKIP=$((SKIP + 1))
             continue
+        fi
+        if [ "${HEAP_COMPILE:-0}" = 1 ]; then
+            # compare with this release's own byte code
+            bin="$TMP/$name.bin"
+            if ! (cd tests && "$QJS_DIR/qjsc" -c -o "$TMP/$name.c" "fixtures/$name.js") >/dev/null 2>&1; then
+                echo "  skip: $name (qjsc)"
+                SKIP=$((SKIP + 1))
+                continue
+            fi
+            "$EXTRACT" "$TMP/$name.c" "$bin" >/dev/null 2>&1
         fi
         "$BIN" "$bin" -o "$TMP/$name.dis"
         res=$(python3 -I tests/heap_compare.py "$TMP/$name.heap.dis" "$TMP/$name.dis" "fixtures/$name.js" 2>"$TMP/$name.cmp")
