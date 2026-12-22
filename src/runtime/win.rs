@@ -379,7 +379,7 @@ pub(super) fn host_and_read(
     let tmp = TempDir::new(&parent)?;
     // inside the container, every file must be a copy in its folder (a hard
     // link would keep the original's permissions)
-    let lib = stage(&tmp.0, gadget, script, container.is_none())?;
+    let lib = stage(&tmp.0, gadget, script, container.is_none(), opts.config_name.as_deref())?;
     let me = std::env::current_exe().map_err(|e| format!("cannot find this program: {e}"))?;
     let exe = if container.is_some() {
         let copy = tmp.0.join("jarona-host.exe");

@@ -47,6 +47,7 @@ These are recognised without any option:
 | `--wait <SECONDS>` | How long the script runs (default: 5) |
 | `--allow-network` | Let the script reach the network |
 | `--gadget <RELEASE\|FILE>` | Frida release, or a local gadget library |
+| `--gadget-config <NAME>` | With `--gadget <FILE>`: the configuration file a modified gadget looks for |
 | `--runtime-host <FILE>` | Linux and Android: host executable for the gadget |
 
 ## Examples

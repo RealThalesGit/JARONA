@@ -69,6 +69,24 @@ JavaScript source, only the functions alive in memory are printed.
   that wait for it keep less code alive than on a phone. Use
   `tools/jarona-frida.py` on a device for those.
 
+## Using your own gadget
+
+`--gadget FILE` uses a local library instead of downloading one. It must
+be built for the same system and architecture as the host process.
+
+JARONA copies it under its own name to a temporary directory and tells it
+which script to run in a file next to it: for `libgg.so`, `libgg.config`
+and `libgg.config.so`. If your gadget looks for another name, give it:
+
+```bash
+jarona-decompile --runtime -d --gadget ./libgg.so --gadget-config my.cfg script.so
+```
+
+A gadget that finds no configuration waits for a connection and runs
+nothing. JARONA then reports that the gadget "runs no script". A gadget
+with a built-in configuration or script ignores the one JARONA writes, and
+cannot be used this way.
+
 ## Android / Termux
 
 JARONA prefers `$PREFIX/bin/sleep` and falls back to `/system/bin/sleep`.

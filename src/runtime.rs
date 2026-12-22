@@ -41,6 +41,8 @@ pub struct Options {
     /// A Frida release to download, or the path of a gadget library.
     pub gadget: Option<String>,
     pub host: Option<PathBuf>,
+    /// The name under which a modified gadget looks for its configuration.
+    pub config_name: Option<String>,
 }
 
 pub struct Run {
@@ -173,9 +175,16 @@ impl TempDir {
 
 /// Put the gadget, the script and the gadget's configuration (script mode)
 /// into `dir`.  Returns the gadget's path there.
-fn stage(dir: &Path, gadget: &Path, script: &Path, link: bool) -> Result<PathBuf, String> {
-    let ext = if cfg!(windows) { "dll" } else { "so" };
-    let lib = dir.join(format!("gadget.{ext}"));
+fn stage(dir: &Path, gadget: &Path, script: &Path, link: bool, config_name: Option<&str>) -> Result<PathBuf, String> {
+    // a modified gadget may insist on its name; `LD_PRELOAD` separates
+    // libraries by spaces and colons
+    let name = gadget.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let plain = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || "._-+".contains(c));
+    let lib = dir.join(match (plain, cfg!(windows)) {
+        (true, _) => name,
+        (_, true) => "gadget.dll",
+        _ => "gadget.so",
+    });
     if !link || std::fs::hard_link(gadget, &lib).is_err() {
         std::fs::copy(gadget, &lib).map_err(|e| format!("{}: {e}", lib.display()))?;
     }
@@ -185,7 +194,12 @@ fn stage(dir: &Path, gadget: &Path, script: &Path, link: bool) -> Result<PathBuf
         "interaction": { "type": "script", "path": agent, "on_change": "ignore" }
     });
     // the gadget reads the file named as itself, with the extension .config
-    std::fs::write(dir.join("gadget.config"), config.to_string()).map_err(|e| e.to_string())?;
+    // (on Android also .config.so)
+    let stem = lib.file_stem().and_then(|n| n.to_str()).unwrap_or("gadget");
+    let names = [format!("{stem}.config"), format!("{stem}.config.so")];
+    for name in names.iter().map(String::as_str).chain(config_name) {
+        std::fs::write(dir.join(name), config.to_string()).map_err(|e| format!("{name}: {e}"))?;
+    }
     Ok(lib)
 }
 
@@ -222,6 +236,52 @@ fn read_process(pid: u32) -> Result<Image, String> {
         map.push_str(&format!("0x{start:x} 0x{a:x} {len} rw- {path}\n"));
     }
     Image::from_dump(data, &map)
+}
+
+/// Why process `pid` may hold no script: is the gadget there, did it start?
+#[cfg(unix)]
+fn describe(pid: u32, lib: &Path, size: usize) -> String {
+    let maps = std::fs::read_to_string(format!("/proc/{pid}/maps")).unwrap_or_default();
+    let name = lib.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let loaded = maps.lines().any(|l| l.rsplit('/').next() == Some(name));
+    let mut threads: Vec<String> = std::fs::read_dir(format!("/proc/{pid}/task"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|t| std::fs::read_to_string(t.path().join("comm")).ok())
+        .map(|t| t.trim().to_string())
+        .collect();
+    threads.sort();
+    let why = if size == 0 {
+        "the memory of the process could not be read"
+    } else if !loaded {
+        "the gadget was not loaded into the host"
+    } else if threads.len() < 2 {
+        "the gadget was loaded but did not start"
+    } else {
+        "the gadget started but runs no script: it did not read the configuration JARONA wrote (a modified gadget may \
+         look for another name: --gadget-config NAME), rejected the script, or needs a longer --wait"
+    };
+    format!(
+        "{why}\ninfo: gadget {name} {}, {} MiB read, threads: {}",
+        if loaded { "loaded" } else { "NOT loaded" },
+        size >> 20,
+        threads.join(", ")
+    )
+}
+
+/// What process `pid` wrote to Android's log, where the gadget reports
+/// errors and `console.log` goes (an app may read its own entries).
+#[cfg(unix)]
+fn logcat(pid: u32) -> String {
+    let out = Command::new("/system/bin/logcat")
+        .args(["-d", "-v", "brief", "-t", "200", &format!("--pid={pid}")])
+        .env_remove("LD_PRELOAD")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output();
+    let text = out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    text.lines().filter(|l| !l.starts_with("---------")).fold(String::new(), |s, l| s + l + "\n")
 }
 
 #[cfg(unix)]
@@ -296,7 +356,7 @@ fn host_and_read(gadget: &Path, script: &Path, opts: &Options) -> Result<(Result
         ));
     }
     let tmp = TempDir::new(&std::env::temp_dir())?;
-    let lib = stage(&tmp.0, gadget, script, true)?;
+    let lib = stage(&tmp.0, gadget, script, true, opts.config_name.as_deref())?;
     let console_path = tmp.0.join("console.txt");
     let console = std::fs::File::create(&console_path).map_err(|e| e.to_string())?;
 
@@ -320,11 +380,15 @@ fn host_and_read(gadget: &Path, script: &Path, opts: &Options) -> Result<(Result
     std::thread::sleep(opts.wait);
     let result = match child.try_wait() {
         Ok(Some(status)) => Err(format!("the runtime ended early ({status})")),
-        _ => read_process(child.id()),
+        _ => read_process(child.id()).map(|mut image| {
+            image.note = describe(child.id(), &lib, image.len());
+            image
+        }),
     };
+    let log = if cfg!(target_os = "android") { logcat(child.id()) } else { String::new() };
     let _ = child.kill();
     let _ = child.wait();
-    Ok((result, std::fs::read_to_string(&console_path).unwrap_or_default()))
+    Ok((result, std::fs::read_to_string(&console_path).unwrap_or_default() + &log))
 }
 
 #[cfg(windows)]
@@ -358,6 +422,9 @@ fn host_arch(opts: &Options) -> Result<&'static str, String> {
 /// Run `script` (Frida byte code or source) and read back the process.
 /// `flavor` is the script's atom set, when it is byte code.
 pub fn run(script: &Path, flavor: Option<Flavor>, opts: &Options) -> Result<Run, String> {
+    if opts.config_name.as_ref().is_some_and(|n| Path::new(n).file_name() != Some(n.as_ref()) || n == "agent.js") {
+        return Err("--gadget-config: a file name, without directories".into());
+    }
     if !cfg!(any(target_os = "linux", target_os = "android")) && opts.host.is_some() {
         return Err("--runtime-host requires Linux or Android".into());
     }
@@ -437,7 +504,13 @@ mod tests {
             elf[..6].copy_from_slice(&[0x7f, b'E', b'L', b'F', class, 1]);
             elf[18] = machine;
             std::fs::write(&host, elf).unwrap();
-            let opts = Options { wait: Duration::ZERO, allow_network: false, gadget: None, host: Some(host.clone()) };
+            let opts = Options {
+                wait: Duration::ZERO,
+                allow_network: false,
+                gadget: None,
+                host: Some(host.clone()),
+                config_name: None,
+            };
             assert_eq!(host_arch(&opts), Ok(arch));
             assert_eq!(gadget_asset("16.1.11", arch), Ok(format!("frida-gadget-16.1.11-linux-{asset}.so")));
         }

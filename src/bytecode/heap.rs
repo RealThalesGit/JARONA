@@ -38,6 +38,8 @@ pub struct Image {
     segs: Vec<Seg>,
     /// Pointer size of the process (4 or 8).
     pub ptr: u64,
+    /// What was seen of the process it was read from, for messages.
+    pub note: String,
 }
 
 impl Image {
@@ -77,7 +79,13 @@ impl Image {
         }
         segs.sort_by_key(|s| s.addr);
         let ptr = if segs.iter().any(|s| s.addr + s.len > 1 << 32) { 8 } else { 4 };
-        Ok(Image { data, segs, ptr })
+        Ok(Image { data, segs, ptr, note: String::new() })
+    }
+
+    /// Bytes of memory held.
+    #[cfg(unix)]
+    pub(crate) fn len(&self) -> usize {
+        self.data.len()
     }
 
     fn slice(&self, addr: u64, n: u64) -> Option<&[u8]> {

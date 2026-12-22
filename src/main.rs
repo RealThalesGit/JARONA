@@ -88,6 +88,10 @@ struct Cli {
     /// Linux/Android: compatible dynamic executable accepting a sleep duration
     #[arg(long, requires = "runtime")]
     runtime_host: Option<PathBuf>,
+    /// With --gadget FILE: the configuration file name a modified gadget
+    /// looks for (default: the gadget's name with .config and .config.so)
+    #[arg(long, value_name = "NAME", requires = "gadget")]
+    gadget_config: Option<String>,
     /// With --heap: the range list (default: INPUT.map)
     #[arg(long, value_name = "FILE", requires = "heap")]
     map: Option<PathBuf>,
@@ -341,6 +345,7 @@ fn runtime(cli: &Cli, file: &[u8], flavor: Option<Flavor>) -> Result<bytecode::h
         allow_network: cli.allow_network,
         gadget: cli.gadget.clone(),
         host: cli.runtime_host.clone(),
+        config_name: cli.gadget_config.clone(),
     };
     eprintln!(
         "info: requested Frida runtime {} for {} s, network {}",
@@ -359,10 +364,26 @@ fn runtime(cli: &Cli, file: &[u8], flavor: Option<Flavor>) -> Result<bytecode::h
     Ok(run.image)
 }
 
+fn no_runtime(img: &bytecode::heap::Image) -> String {
+    let what = "no QuickJS runtime this tool knows in the memory read";
+    if img.note.is_empty() {
+        what.into()
+    } else {
+        format!("{what}: {}", img.note)
+    }
+}
+
 /// The code in memory that a script's file does not hold: what it
 /// decrypted, downloaded or evaluated.
 fn memory_only(cli: &Cli, img: &bytecode::heap::Image, known: &HashSet<u64>) -> String {
-    let (out, shown) = heap_text(cli, bytecode::heap::recover_unknown(img, known), true);
+    let scan = bytecode::heap::recover_unknown(img, known);
+    let empty = scan.runtimes == 0;
+    let (out, shown) = heap_text(cli, scan, true);
+    if empty {
+        eprintln!("warning: {}", no_runtime(img));
+        eprintln!("warning: nothing was read from memory: the output holds only the file");
+        return String::new();
+    }
     if shown == 0 {
         eprintln!("info: memory holds no code of the script beyond what is in the file");
         return String::new();
@@ -372,7 +393,11 @@ fn memory_only(cli: &Cli, img: &bytecode::heap::Image, known: &HashSet<u64>) -> 
 
 /// Print the scripts recovered from a memory image (`--heap`, `--runtime`).
 fn report_heap(cli: &Cli, img: &bytecode::heap::Image) -> Result<(), String> {
-    let (out, shown) = heap_text(cli, bytecode::heap::recover(img), false);
+    let scan = bytecode::heap::recover(img);
+    if scan.runtimes == 0 {
+        return Err(no_runtime(img));
+    }
+    let (out, shown) = heap_text(cli, scan, false);
     write_output(cli, &out)?;
     if shown == 0 {
         return Err("no script found in the image".into());
