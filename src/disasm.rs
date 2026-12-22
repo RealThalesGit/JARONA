@@ -182,6 +182,10 @@ fn operand_json(
                 m.insert("u8".into(), json!(p[4]));
             } else if info.fmt == Fmt::atom_u16 {
                 m.insert("u16".into(), json!(rd_u16(&p[4..], be)));
+            } else if info.fmt == Fmt::atom_label_u8 {
+                m.insert("u8".into(), json!(p[8]));
+            } else if info.fmt == Fmt::atom_label_u16 {
+                m.insert("u16".into(), json!(rd_u16(&p[8..], be)));
             }
         }
         _ => {}
@@ -189,6 +193,8 @@ fn operand_json(
     if let Some(t) = label_target(info, bc, pc, be) {
         if t >= 0 && t as usize <= bc.len() {
             m.insert("target".into(), json!(t));
+        } else {
+            m.insert("invalid_target".into(), json!(t));
         }
     }
 }
@@ -336,12 +342,21 @@ impl<'a> TextDisasm<'a> {
         if !f.closure_vars.is_empty() {
             self.line(&format!("; ----- Closure Vars ({}) -----", f.closure_vars.len()));
             for (i, cv) in f.closure_vars.iter().enumerate() {
+                let kind = match cv.closure_type {
+                    crate::bytecode::value::CLOSURE_GLOBAL_REF => "global_ref ",
+                    crate::bytecode::value::CLOSURE_GLOBAL_DECL => "global_decl ",
+                    crate::bytecode::value::CLOSURE_GLOBAL => "global ",
+                    crate::bytecode::value::CLOSURE_MODULE_DECL => "module_decl ",
+                    crate::bytecode::value::CLOSURE_MODULE_IMPORT => "module_import ",
+                    _ => "",
+                };
                 self.line(&format!(
-                    ";   [{:2}] {:<20} var_idx={} kind={} {}{}{}",
+                    ";   [{:2}] {:<20} var_idx={} kind={} {}{}{}{}",
                     i,
                     atoms.text(cv.name),
                     cv.var_idx,
                     cv.var_kind,
+                    kind,
                     if cv.is_local { "local " } else { "" },
                     if cv.is_arg { "arg " } else { "" },
                     if cv.is_const { "const" } else { "" }
@@ -379,7 +394,13 @@ impl<'a> TextDisasm<'a> {
                 self.line(&format!("[0x{pc:04X}] <TRUNCATED {}>", info.name));
                 break;
             }
-            let ops = operand_text(atoms, info, bc, pc, base, be);
+            let mut ops = operand_text(atoms, info, bc, pc, base, be);
+            // QuickJS 2026 names globals by closure variable index
+            if info.fmt == Fmt::var_ref && info.name.contains("_var") && !info.name.contains("var_ref") {
+                if let Some(cv) = f.closure_vars.get(rd_u16(&bc[pc + 1..], be) as usize) {
+                    ops = format!("{ops} ({})", atoms.text(cv.name));
+                }
+            }
             let sep = if ops.is_empty() { "" } else { " " };
             self.line(&format!("[0x{pc:04X}] {:<24}{sep}{ops}    ; stack -{} +{}", info.name, info.n_pop, info.n_push));
             pc += sz;
@@ -426,7 +447,7 @@ fn function_json(prog: &Program, f: &Function, counter: &mut CpoolCounter, base:
         .map(|(i, cv)| {
             json!({
                 "idx": i, "name": atoms.text(cv.name), "var_idx": cv.var_idx, "var_kind": cv.var_kind,
-                "is_local": cv.is_local, "is_arg": cv.is_arg, "is_const": cv.is_const, "is_lexical": cv.is_lexical,
+                "closure_type": cv.closure_type, "is_local": cv.is_local, "is_arg": cv.is_arg, "is_const": cv.is_const, "is_lexical": cv.is_lexical,
             })
         })
         .collect();

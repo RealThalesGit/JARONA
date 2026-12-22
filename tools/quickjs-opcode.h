@@ -14,9 +14,9 @@
  * dialect: the opcode numbers, sizes, stack effects and operand formats
  * of the bytecode that the stock compiler emits.
  *
- * tools/gen_opcodes.sh regenerates src/qjs_opcodes_{enum,vanilla}.inc
- * from it and tools/frida-quickjs-opcode.h (Frida's fork) is used the
- * same way for the "frida" dialect.
+ * tools/gen_tables.py regenerates src/bytecode/tables.rs from it, the
+ * "frida" dialect included (every opcode, temporary ones too, in the
+ * order of this file).
  * ---------------------------------------------------------------------
  */
 

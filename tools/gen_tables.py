@@ -2,13 +2,18 @@
 """Generate src/bytecode/tables.rs from the vendored QuickJS headers.
 
 Sources (all under tools/):
-    quickjs-opcode.h     stock QuickJS opcodes ("vanilla" dialect)
-    frida-opcodes.txt    Frida's fork opcode numbering ("frida" dialect)
-    quickjs-atom.h       built-in atoms of stock QuickJS
+    quickjs-opcode.h     stock QuickJS 2024 opcodes ("vanilla" dialect)
+    quickjs-atom.h       built-in atoms of stock QuickJS 2024
+    quickjs-2019-12-21-*.h, quickjs-2020-04-12-*.h, quickjs-2020-09-06-*.h
+                         stock qjsc builds from bellard.org/quickjs
+    quickjs-2023-*.h     QuickJS 2020-11-08 to 2023-12-09
+    quickjs-2025-04-26-*.h, quickjs-2025-09-13-*.h, quickjs-2026-06-04-*.h
+                         the later releases (byte code versions 4 and 5)
+    frida-2026-atom.h    built-in atoms of Frida's 2026 fork (Frida 17.24+)
 
-Frida's fork inserts the 19 temporary (phase 1) opcodes at 0xB6..0xC8, which
-shifts every short opcode up by 19, and adds the built-in atom
-"prepareStackTrace" at index 55.
+Frida's fork keeps the temporary (phase 1) opcodes in its opcode space,
+which shifts every short opcode up, and adds the built-in atom
+"prepareStackTrace" after "stack".
 
 Usage:
     tools/gen_tables.py           regenerate src/bytecode/tables.rs
@@ -35,18 +40,32 @@ def rust_fmt(f):
     return f + "_" if f in ("const",) else f
 
 
-def parse_opcode_header(path):
-    fmts, ops = [], []
+def header_lines(path, without):
+    """Exclude disabled feature blocks in the vendored headers."""
+    depth = 0
     with open(path, encoding="utf-8") as f:
         for line in f:
-            m = re.match(r"^FMT\((\w+)\)", line)
-            if m:
-                fmts.append(m.group(1))
+            if depth:
+                depth += int(line.startswith("#if")) - int(line.startswith("#endif"))
                 continue
-            m = re.match(r"^DEF\(\s*(\w+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\w+)\s*\)", line)
-            if m:
-                ops.append((m.group(1), int(m.group(2)), int(m.group(3)),
-                            int(m.group(4)), m.group(5)))
+            m = re.match(r"^#ifdef\s+(\w+)", line)
+            if m and m.group(1) in without:
+                depth = 1
+            else:
+                yield line
+
+
+def parse_opcode_header(path, without=()):
+    fmts, ops = [], []
+    for line in header_lines(path, without):
+        m = re.match(r"^FMT\((\w+)\)", line)
+        if m:
+            fmts.append(m.group(1))
+            continue
+        m = re.match(r"^DEF\(\s*(\w+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\w+)\s*\)", line)
+        if m:
+            ops.append((m.group(1), int(m.group(2)), int(m.group(3)),
+                        int(m.group(4)), m.group(5)))
     return fmts, ops
 
 
@@ -62,37 +81,14 @@ def parse_opcode_file_order(path):
     return ops
 
 
-def parse_frida_table(path):
-    ops = {}
-    with open(path, encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if not line or line.startswith("#"):
-                continue
-            idx, name, size, pop, push, fmt = line.split()[:6]
-            ops[int(idx, 0)] = (name, int(size), int(pop), int(push), fmt)
-    return ops
-
-
 def parse_atoms(path, without=()):
     """Atom strings of an atom header; atoms inside `#ifdef X` blocks are
     left out for every X in `without`."""
     atoms = []
-    skipping = None
-    with open(path, encoding="utf-8") as f:
-        for line in f:
-            m = re.match(r"^#ifdef\s+(\w+)", line)
-            if m and m.group(1) in without:
-                skipping = m.group(1)
-                continue
-            if skipping and line.startswith("#endif"):
-                skipping = None
-                continue
-            if skipping:
-                continue
-            m = re.match(r'^DEF\(\s*\w+\s*,\s*"((?:[^"\\]|\\.)*)"\s*\)', line)
-            if m:
-                atoms.append(m.group(1))
+    for line in header_lines(path, without):
+        m = re.match(r'^DEF\(\s*\w+\s*,\s*"((?:[^"\\]|\\.)*)"\s*\)', line)
+        if m:
+            atoms.append(m.group(1))
     return atoms
 
 
@@ -102,30 +98,59 @@ def rust_str(s):
 
 def generate():
     fmts, vanilla = parse_opcode_header(os.path.join(HERE, "quickjs-opcode.h"))
-    frida = parse_frida_table(os.path.join(HERE, "frida-opcodes.txt"))
+    # Frida numbers the opcodes in the order of the header
+    frida = parse_opcode_file_order(os.path.join(HERE, "quickjs-opcode.h"))
     atoms = parse_atoms(os.path.join(HERE, "quickjs-atom.h"))
     # QuickJS up to 2023-12-09 (different opcode set and fewer atoms)
     _, old_vanilla = parse_opcode_header(os.path.join(HERE, "quickjs-2023-opcode.h"))
-    old_frida = parse_opcode_file_order(os.path.join(HERE, "quickjs-2023-opcode.h"))
+    # Frida's fork of that era keeps scope_put_private_field's older (1, 1)
+    # stack effect; stock 2023-12-09 changed it to (2, 0).
+    old_frida = [(n, size, 1, 1, f) if n == "scope_put_private_field" else (n, size, pop, push, f)
+                 for n, size, pop, push, f in parse_opcode_file_order(os.path.join(HERE, "quickjs-2023-opcode.h"))]
     old_atoms = parse_atoms(os.path.join(HERE, "quickjs-2023-atom.h"))
     # Frida's builds of that era leave CONFIG_ATOMICS out.
     old_frida_base = parse_atoms(os.path.join(HERE, "quickjs-2023-atom.h"), without=("CONFIG_ATOMICS",))
     assert len(old_frida_base) == len(old_atoms) - 3
-    # Frida's numbering is the header's file order: check it against the
-    # recorded table.
-    file_order = parse_opcode_file_order(os.path.join(HERE, "quickjs-opcode.h"))
-    assert [(o[0], o[1]) for o in file_order] == [(frida[i][0], frida[i][1]) for i in range(len(frida))], \
-        "frida-opcodes.txt is not the file order of quickjs-opcode.h"
-    vanilla_names = {o[0] for o in vanilla}
-    # opcodes of the old set that the current set lacks
-    extra = [o for o in old_vanilla if o[0] not in vanilla_names]
+    # Frida's first fork (Frida 14.0 to 14.2.17) used QuickJS 2020-09-06.
+    frida_2020_09 = parse_opcode_file_order(os.path.join(HERE, "quickjs-2020-09-06-opcode.h"))
+    # later releases: stock numbering, plus the file order of the 2026 set
+    # (Frida's numbering, should its 2026 fork keep it)
+    new_sets = {}
+    for rel in ("2025-04-26", "2025-09-13", "2026-06-04"):
+        new_sets[rel] = parse_opcode_header(os.path.join(HERE, f"quickjs-{rel}-opcode.h"))[1]
+    frida_2026 = parse_opcode_file_order(os.path.join(HERE, "quickjs-2026-06-04-opcode.h"))
+    new_atoms = {rel: parse_atoms(os.path.join(HERE, f"quickjs-{rel}-atom.h")) for rel in new_sets}
+    frida_2026_atoms = parse_atoms(os.path.join(HERE, "frida-2026-atom.h"))
+    # The 2019 distribution built qjsc separately from qjsbnc.
+    legacy = {"2019-12-21": "2019", "2020-04-12": "2020_04", "2020-09-06": "2020_09"}
+    for rel in legacy:
+        without = ("CONFIG_BIGNUM",) if rel == "2019-12-21" else ()
+        new_sets[rel] = parse_opcode_header(os.path.join(HERE, f"quickjs-{rel}-opcode.h"), without)[1]
+        new_atoms[rel] = parse_atoms(os.path.join(HERE, f"quickjs-{rel}-atom.h"), without)
+    new_sets["2020-01-19"] = parse_opcode_header(os.path.join(HERE, "quickjs-2020-01-19-opcode.h"))[1]
+    frida_2020_09_base = parse_atoms(os.path.join(HERE, "quickjs-2020-09-06-atom.h"), without=("CONFIG_ATOMICS",))
+    assert len(frida_2020_09_base) == len(new_atoms["2020-09-06"]) - 3
+
+    # `Op` covers every release: the 2024 set first (its numbering), then
+    # each opcode of another release that the 2024 set lacks.  An opcode
+    # whose operands or stack effect changed gets its own variant (same
+    # name, suffix V2, V3...).
+    variants = {o[0]: [tuple(o)] for o in vanilla}
+    extra = []  # (rust name, op)
+    for ops in [old_vanilla] + list(new_sets.values()):
+        for o in ops:
+            seen = variants.setdefault(o[0], [])
+            if tuple(o) in seen:
+                continue
+            seen.append(tuple(o))
+            suffix = "" if len(seen) == 1 else f"V{len(seen)}"
+            extra.append((camel(o[0]) + suffix, o))
 
     out = []
     w = out.append
     w("// GENERATED by tools/gen_tables.py - do not edit by hand.")
     w("//")
-    w("// Sources: tools/quickjs-opcode.h, tools/frida-opcodes.txt,")
-    w("//          tools/quickjs-atom.h")
+    w("// Sources: the QuickJS headers in tools/")
     w("")
     w("/// Operand format of an opcode (`FMT()` in quickjs-opcode.h).")
     w("#[derive(Clone, Copy, Debug, PartialEq, Eq)]")
@@ -156,24 +181,25 @@ def generate():
     w("/// every dialect onto these values.")
     w("#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]")
     w("#[allow(non_camel_case_types)]")
-    w("#[repr(u8)]")
+    w("#[repr(u16)]")
     w("pub enum Op {")
     for i, (name, *_rest) in enumerate(vanilla):
         w(f"    {camel(name)} = {i},")
-    w("    // opcodes of older QuickJS versions only")
-    for i, (name, *_rest) in enumerate(extra):
-        w(f"    {camel(name)} = {len(vanilla) + i},")
+    w("    // opcodes of other QuickJS releases only")
+    for i, (rust, _o) in enumerate(extra):
+        w(f"    {rust} = {len(vanilla) + i},")
     w("}")
     w("")
     w(f"pub const VANILLA_OP_COUNT: usize = {len(vanilla)};")
+    w(f"pub const OP_COUNT: usize = {len(vanilla) + len(extra)};")
     w("")
     w("impl Op {")
     w("    /// Opcode for a stock QuickJS opcode byte, if the byte is in use.")
     w("    pub fn from_vanilla(b: u8) -> Option<Op> {")
     w("        if (b as usize) < VANILLA_OP_COUNT {")
-    w("            // SAFETY: `Op` is `repr(u8)` with contiguous discriminants")
+    w("            // SAFETY: `Op` is `repr(u16)` with contiguous discriminants")
     w("            // 0..VANILLA_OP_COUNT.")
-    w("            Some(unsafe { std::mem::transmute::<u8, Op>(b) })")
+    w("            Some(unsafe { std::mem::transmute::<u16, Op>(b as u16) })")
     w("        } else {")
     w("            None")
     w("        }")
@@ -188,19 +214,34 @@ def generate():
     w("        }")
     w("    }")
     w("")
-    w("    /// Opcode with the given QuickJS name (any supported version).")
+    w("    /// Opcode with the given QuickJS name (any supported version; the")
+    w("    /// first variant when the name has several).")
     w("    pub fn by_name(name: &str) -> Option<Op> {")
     w("        Some(match name {")
-    for name, *_rest in vanilla + extra:
+    names = set()
+    for name, *_rest in vanilla:
+        names.add(name)
         w(f"            {rust_str(name)} => Op::{camel(name)},")
+    for rust, (name, *_rest) in extra:
+        if name not in names:
+            names.add(name)
+            w(f"            {rust_str(name)} => Op::{rust},")
     w("            _ => return None,")
+    w("        })")
+    w("    }")
+    w("")
+    w("    /// Every opcode, for lookups by description.")
+    w("    pub fn all() -> impl Iterator<Item = Op> {")
+    w("        (0..OP_COUNT as u16).map(|i| {")
+    w("            // SAFETY: contiguous discriminants 0..OP_COUNT")
+    w("            unsafe { std::mem::transmute::<u16, Op>(i) }")
     w("        })")
     w("    }")
     w("}")
     w("")
-    w("/// Opcodes that only exist in older QuickJS versions.")
+    w("/// Opcodes that only exist in other QuickJS releases.")
     # (written the way rustfmt formats it)
-    extra_items = [f"op({rust_str(n)}, {sz}, {po}, {pu}, Fmt::{rust_fmt(fm)})" for n, sz, po, pu, fm in extra]
+    extra_items = [f"op({rust_str(n)}, {sz}, {po}, {pu}, Fmt::{rust_fmt(fm)})" for _r, (n, sz, po, pu, fm) in extra]
     one_line = f"pub static EXTRA_OPS: [OpInfo; {len(extra)}] = [{', '.join(extra_items)}];"
     if len(one_line) <= 120:
         w(one_line)
@@ -220,19 +261,6 @@ def generate():
             w(f"    /* 0x{i:02X} */ INVALID,")
     w("];")
     w("")
-    n_frida = max(frida) + 1
-    w(f"pub const FRIDA_TABLE_SIZE: usize = {n_frida};")
-    w("")
-    w("/// Opcode table of Frida's QuickJS fork, indexed by opcode number.")
-    w(f"pub static FRIDA: [OpInfo; {n_frida}] = [")
-    for i in range(n_frida):
-        if i in frida:
-            name, size, pop, push, fmt = frida[i]
-            w(f"    /* 0x{i:03X} */ op({rust_str(name)}, {size}, {pop}, {push}, Fmt::{rust_fmt(fmt)}),")
-        else:
-            w(f"    /* 0x{i:03X} */ INVALID,")
-    w("];")
-    w("")
     def table(rust_name, doc, ops):
         n = max(256, len(ops))
         w(f"/// {doc}")
@@ -245,8 +273,17 @@ def generate():
                 w(f"    /* 0x{i:02X} */ INVALID,")
         w("];")
         w("")
+    table("FRIDA", "Opcode table of Frida's QuickJS fork, indexed by opcode number.", frida)
     table("OLD_VANILLA", "Opcode table of stock QuickJS up to 2023-12-09.", old_vanilla)
     table("OLD_FRIDA", "Opcode table of Frida's fork of QuickJS up to 2023-12-09.", old_frida)
+    table("FRIDA_2020_09", "Opcode table of Frida's 2020-09 fork (Frida 14.0 to 14.2.17).", frida_2020_09)
+    table("V2025_04", "Opcode table of QuickJS 2025-04-26 (byte code version 4).", new_sets["2025-04-26"])
+    table("V2025_09", "Opcode table of QuickJS 2025-09-13 (byte code version 5).", new_sets["2025-09-13"])
+    table("V2026", "Opcode table of QuickJS 2026-06-04 (byte code version 5).", new_sets["2026-06-04"])
+    table("FRIDA_2026", "File order of the QuickJS 2026-06-04 opcodes (temporary ones included).", frida_2026)
+    for rel, suffix in legacy.items():
+        table(f"V{suffix}", f"Opcode table of QuickJS {rel}.", new_sets[rel])
+    table("V2020_01", "Opcode table of QuickJS 2020-01-19.", new_sets["2020-01-19"])
     w("/// Built-in atoms of stock QuickJS; index 0 is JS_ATOM_NULL.")
     w(f"pub static ATOMS_VANILLA: [&str; {len(atoms) + 1}] = [")
     w('    "",')
@@ -267,10 +304,23 @@ def generate():
     anchor = atoms[FRIDA_EXTRA_ATOM_INDEX - 2]
     old_frida_atoms = list(old_frida_base)
     old_frida_atoms.insert(old_frida_base.index(anchor) + 1, FRIDA_EXTRA_ATOM)
+    frida_2020_09_atoms = list(frida_2020_09_base)
+    frida_2020_09_atoms.insert(frida_2020_09_base.index(anchor) + 1, FRIDA_EXTRA_ATOM)
+    assert frida_2020_09_atoms.index(FRIDA_EXTRA_ATOM) == old_frida_atoms.index(FRIDA_EXTRA_ATOM) == 53
+    k = frida_2026_atoms.index(FRIDA_EXTRA_ATOM)
+    assert frida_2026_atoms == new_atoms["2026-06-04"][:k] + [FRIDA_EXTRA_ATOM] + new_atoms["2026-06-04"][k:]
     for rust_name, doc, lst in (
         ("ATOMS_OLD_VANILLA", "Built-in atoms of stock QuickJS up to 2023-12-09.", old_atoms),
         ("ATOMS_OLD_FRIDA", "Built-in atoms of Frida's fork up to 2023-12-09 (no CONFIG_ATOMICS).",
          old_frida_atoms),
+        ("ATOMS_FRIDA_2020_09", "Built-in atoms of Frida's 2020-09 fork (Frida 14.0 to 14.2.17, no CONFIG_ATOMICS).",
+         frida_2020_09_atoms),
+        ("ATOMS_2025_04", "Built-in atoms of QuickJS 2025-04-26.", new_atoms["2025-04-26"]),
+        ("ATOMS_2025_09", "Built-in atoms of QuickJS 2025-09-13.", new_atoms["2025-09-13"]),
+        ("ATOMS_2026", "Built-in atoms of QuickJS 2026-06-04.", new_atoms["2026-06-04"]),
+        ("ATOMS_FRIDA_2026", "Built-in atoms of Frida's 2026 fork (Frida 17.24 and later).", frida_2026_atoms),
+        *((f"ATOMS_{suffix}", f"Built-in atoms of QuickJS {rel}.", new_atoms[rel])
+          for rel, suffix in legacy.items()),
     ):
         w(f"/// {doc}")
         w(f"pub static {rust_name}: [&str; {len(lst) + 1}] = [")

@@ -8,17 +8,17 @@
 //! This module finds them in a memory image, resolves the atoms through the
 //! runtime's atom array, and rebuilds [`Program`]s for the decompiler.
 //!
-//! The layouts are those of QuickJS 2020-11-08 to 2024-01-13 and of Frida's
+//! The layouts are those of QuickJS 2020-09-06 to 2024-01-13 and of Frida's
 //! fork of the same releases (they are identical), for 32-bit (NaN-boxed
 //! values) and 64-bit processes, little-endian.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::jsstring::JsString;
-use super::opcodes::{score_walk, Dialect, Fmt};
+use super::opcodes::{score_walk, Dialect, Era, Fmt};
 use super::value::{
-    AtomTable, ClosureVar, DebugInfo, Flavor, FuncFlags, Function, Program, Value, VarDef, ATOM_TAG_INT,
-    MAX_BYTECODE_LEN, MAX_CPOOL, MAX_STRING_LEN,
+    AtomTable, ClosureVar, DebugInfo, Flavor, FuncFlags, Function, Program, Value, VarDef, ATOM_TAG_INT, CLOSURE_ARG,
+    CLOSURE_LOCAL, CLOSURE_REF, MAX_BYTECODE_LEN, MAX_CPOOL, MAX_STRING_LEN,
 };
 
 /// One mapped range of the image.
@@ -117,6 +117,24 @@ impl Image {
 /// Field offsets of the runtime structures for one pointer size.
 struct Layout {
     p: u64,
+    /// QuickJS 2026 (Frida 17.24 and later): the reference count and the
+    /// GC type live in an 8-byte allocator header before the object, and
+    /// several structures changed.
+    q2026: bool,
+    /// `JSGCObjectHeader.link`.  Under MSVC (the Windows gadgets)
+    /// bit-fields of different types do not share storage, which moves it
+    /// and the `JSString` fields.
+    link: u64,
+    /// `JSString`: the length word (31 bits), the byte holding the wide
+    /// flag (none: the flag is bit 31 of the length word), the characters.
+    str_len: u64,
+    str_wide: Option<u64>,
+    str_chars: u64,
+    /// `JSVarDef` / `JSBytecodeVarDef` size.
+    vardef_size: u64,
+    /// `JS_TAG_FIRST` and `JS_TAG_FLOAT64`.
+    tag_first: i32,
+    tag_float64: i32,
     js_mode: u64,
     bc_buf: u64,
     bc_len: u64,
@@ -140,9 +158,15 @@ struct Layout {
 }
 
 impl Layout {
-    fn new(p: u64) -> Layout {
+    fn new(p: u64, q2026: bool, msvc: bool) -> Layout {
+        if q2026 {
+            return Layout::new_2026(p, msvc);
+        }
         let align = |x: u64| x.div_ceil(p) * p;
-        let hdr = 8 + 2 * p; // ref_count, gc type byte, padding, list_head
+        // ref_count, the GC type, mark and two padding fields, list_head:
+        // MSVC gives the enum bit-field its own int
+        let link = if msvc { align(12) } else { 8 };
+        let hdr = link + 2 * p;
         let bc_buf = align(hdr + 3); // js_mode, two bytes of flags
         let vardefs = bc_buf + p + 8;
         let arg_count = vardefs + 2 * p;
@@ -152,6 +176,15 @@ impl Layout {
         let mf_state_info = 9 * p; // JSMallocFunctions, JSMallocState, rt_info
         Layout {
             p,
+            q2026: false,
+            link,
+            str_len: 4,
+            str_wide: if msvc { Some(8) } else { None },
+            str_chars: if msvc { 24 } else { 16 },
+            // MSVC: `func_pool_idx : 24` gets its own int
+            vardef_size: if msvc { 20 } else { 16 },
+            tag_first: -11,
+            tag_float64: 7,
             js_mode: hdr,
             bc_buf,
             bc_len: bc_buf + p,
@@ -172,13 +205,79 @@ impl Layout {
             rt_atom_array: align(mf_state_info + 16) + p,
         }
     }
+
+    /// QuickJS 2026 (offsets checked with `offsetof` on 64- and 32-bit
+    /// builds of Frida's fork).
+    fn new_2026(p: u64, msvc: bool) -> Layout {
+        let align = |x: u64| x.div_ceil(p) * p;
+        let hdr = 2 * p; // list_head only
+        let bc_buf = align(hdr + 3);
+        let vardefs = bc_buf + p + 8;
+        let arg_count = vardefs + 2 * p;
+        let realm = align(arg_count + 10); // five u16 counts
+        let cpool = realm + p;
+        let filename = cpool + p + 8;
+        Layout {
+            p,
+            q2026: true,
+            link: 0,
+            str_len: 0,
+            str_wide: if msvc { Some(4) } else { None },
+            str_chars: if msvc { 20 } else { 12 },
+            vardef_size: 12,
+            tag_first: -9,
+            tag_float64: 8,
+            js_mode: hdr,
+            bc_buf,
+            bc_len: bc_buf + p,
+            func_name: bc_buf + p + 4,
+            vardefs,
+            closure_var: vardefs + p,
+            arg_count,
+            realm,
+            cpool,
+            cpool_count: cpool + p,
+            closure_var_count: cpool + p + 4,
+            filename,
+            line_num: 0,
+            size: align(filename + 12) + 2 * p,
+            value_size: if p == 8 { 16 } else { 8 },
+            ctx_rt: hdr,
+            // JSMallocContext (62 list heads, a header, the malloc
+            // functions and state) and rt_info come first
+            rt_atom_size: if p == 8 { 1080 } else { 548 },
+            rt_atom_array: if p == 8 { 1096 } else { 560 },
+        }
+    }
+
+    /// GC object type of the object at `a`.
+    fn gc_type(&self, img: &Image, a: u64) -> Option<u8> {
+        if self.q2026 {
+            Some(img.u8(a.checked_sub(5)?)? & 0x7f)
+        } else {
+            Some(img.u8(a + 4)? & 0xf)
+        }
+    }
+
+    /// Reference count of the object at `a`.
+    fn ref_count(&self, img: &Image, a: u64) -> Option<i32> {
+        if self.q2026 {
+            Some(img.u32(a.checked_sub(4)?)? as i32)
+        } else {
+            Some(img.u32(a)? as i32)
+        }
+    }
+
+    /// `JSGCObjectHeader.link`.
+    fn link(&self) -> u64 {
+        self.link
+    }
 }
 
 const GC_FUNCTION_BYTECODE: u8 = 1;
 const GC_JS_CONTEXT: u8 = 5;
 
 // JSValue tags (identical in every supported release).
-const TAG_FIRST: i32 = -11;
 const TAG_STRING: i32 = -7;
 const TAG_FUNCTION_BYTECODE: i32 = -2;
 const TAG_INT: i32 = 0;
@@ -186,6 +285,8 @@ const TAG_BOOL: i32 = 1;
 const TAG_NULL: i32 = 2;
 const TAG_UNDEFINED: i32 = 3;
 const TAG_FLOAT64: i32 = 7;
+/// QuickJS 2026 `JS_TAG_SHORT_BIG_INT` (as returned by `value_at`).
+const TAG_SHORT_BIG_INT: i32 = 1007;
 
 /// A runtime found in the image (one per Frida script).
 struct Runtime {
@@ -255,7 +356,19 @@ impl Reader<'_> {
         }
         // The built-in atoms identify the release (and Frida's extra one).
         let mut best: Option<(usize, Flavor)> = None;
-        for fl in [Flavor::Frida, Flavor::Vanilla, Flavor::OldFrida, Flavor::OldVanilla] {
+        let flavors: &[Flavor] = if self.l.q2026 {
+            &[Flavor::Frida2026, Flavor::Vanilla2026]
+        } else {
+            &[
+                Flavor::Frida,
+                Flavor::Vanilla,
+                Flavor::OldFrida,
+                Flavor::OldVanilla,
+                Flavor::Frida2020_09,
+                Flavor::Vanilla2020_09,
+            ]
+        };
+        for &fl in flavors {
             let t = fl.table();
             if atom_size < t.len() as u32 {
                 continue;
@@ -278,16 +391,24 @@ impl Reader<'_> {
     }
 
     fn string(&self, p: u64) -> Option<JsString> {
-        let w = self.img.u32(p + 4)?;
+        // the length word follows the reference count, which QuickJS 2026
+        // moved into the allocator header
+        let w = self.img.u32(p + self.l.str_len)?;
+        let wide = match self.l.str_wide {
+            None => w >> 31 != 0,
+            // bit 0 of its own byte; the rest is padding, not cleared
+            Some(at) => self.img.u8(p + at)? & 1 != 0,
+        };
+        let chars = p + self.l.str_chars;
         let len = u64::from(w & 0x7fff_ffff);
         if len as usize > MAX_STRING_LEN {
             return None;
         }
-        if w >> 31 != 0 {
-            let b = self.img.slice(p + 16, len * 2)?;
+        if wide {
+            let b = self.img.slice(chars, len * 2)?;
             Some(JsString::from_utf16(b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect()))
         } else {
-            Some(JsString::from_latin1(self.img.slice(p + 16, len)?))
+            Some(JsString::from_latin1(self.img.slice(chars, len)?))
         }
     }
 
@@ -296,14 +417,14 @@ impl Reader<'_> {
     fn probe(&mut self, a: u64) -> Option<u64> {
         let img = self.img;
         let l = &self.l;
-        if img.u8(a + 4)? & 0xf != GC_FUNCTION_BYTECODE {
+        if l.gc_type(img, a)? != GC_FUNCTION_BYTECODE {
             return None;
         }
-        let rc = img.u32(a)? as i32;
+        let rc = l.ref_count(img, a)?;
         if !(1..=1 << 24).contains(&rc) || img.u8(a + l.js_mode)? > 7 {
             return None;
         }
-        let (next, prev) = (img.ptr(a + 8)?, img.ptr(a + 8 + l.p)?);
+        let (next, prev) = (img.ptr(a + l.link())?, img.ptr(a + l.link() + l.p)?);
         if next == 0 || prev == 0 || next % l.p != 0 || prev % l.p != 0 {
             return None;
         }
@@ -312,7 +433,7 @@ impl Reader<'_> {
             return None;
         }
         let locals = u64::from(img.u16(a + l.arg_count)?) + u64::from(img.u16(a + l.arg_count + 2)?);
-        if locals > 0 && !img.readable(img.ptr(a + l.vardefs)?, locals * 16) {
+        if locals > 0 && !img.readable(img.ptr(a + l.vardefs)?, locals * l.vardef_size) {
             return None;
         }
         let cv = u64::from(img.u32(a + l.closure_var_count)?);
@@ -324,7 +445,7 @@ impl Reader<'_> {
             return None;
         }
         let ctx = img.ptr(a + l.realm)?;
-        if img.u8(ctx + 4)? & 0xf != GC_JS_CONTEXT {
+        if l.gc_type(img, ctx)? != GC_JS_CONTEXT {
             return None;
         }
         let rt = img.ptr(ctx + l.ctx_rt)?;
@@ -350,20 +471,38 @@ impl Reader<'_> {
             super_allowed: bit(f2, 0),
             arguments_allowed: bit(f2, 1),
             has_debug: bit(f2, 2),
-            backtrace_barrier: bit(f2, 3),
-            is_direct_or_indirect_eval: bit(f2, 5),
+            backtrace_barrier: !l.q2026 && bit(f2, 3),
+            is_direct_or_indirect_eval: bit(f2, if l.q2026 { 4 } else { 5 }),
         };
         let bc_len = u64::from(img.u32(a + l.bc_len)?);
         let bytecode = img.slice(img.ptr(a + l.bc_buf)?, bc_len)?.to_vec();
         let arg_count = img.u16(a + l.arg_count)?;
         let var_count = img.u16(a + l.arg_count + 2)?;
+        let early = self.runtimes.get(&rt)?.as_ref()?.flavor.era() == Era::Q2020_09;
         let mut vardefs = Vec::new();
         let locals = u64::from(arg_count) + u64::from(var_count);
         if locals > 0 {
             let base = img.ptr(a + l.vardefs)?;
             for k in 0..locals {
-                let v = base + k * 16;
+                if l.q2026 {
+                    let v = base + k * 12;
+                    let b = img.u8(v + 8)?;
+                    vardefs.push(VarDef {
+                        name: img.u32(v)?,
+                        scope_level: i32::from(bit(b, 3)),
+                        scope_next: img.u32(v + 4)? as i32,
+                        is_const: bit(b, 0),
+                        is_lexical: bit(b, 1),
+                        is_captured: bit(b, 2),
+                        // as the older layouts: see `fix_var_kinds`
+                        var_kind: b,
+                    });
+                    continue;
+                }
+                let v = base + k * l.vardef_size;
+                // QuickJS 2020-09-06 has `is_func_var` in bit 0
                 let b = img.u8(v + 12)?;
+                let (b, var_kind) = if early { (b >> 1, b) } else { (b, b) };
                 vardefs.push(VarDef {
                     name: img.u32(v)?,
                     scope_level: img.u32(v + 4)? as i32,
@@ -372,32 +511,76 @@ impl Reader<'_> {
                     is_lexical: bit(b, 1),
                     is_captured: bit(b, 2),
                     // the raw flag byte: see `fix_var_kinds`
-                    var_kind: b,
+                    var_kind,
                 });
             }
         }
         let mut closure_vars = Vec::new();
         let cv = u64::from(img.u32(a + l.closure_var_count)?);
+        // Stock QuickJS 2026 declares `closure_type` as an enum bit-field:
+        // MSVC gives it an int of its own, and the other fields follow
+        // (Frida's fork made it a uint8_t)
+        let wide_cv =
+            l.q2026 && l.str_wide.is_some() && self.runtimes.get(&rt)?.as_ref()?.flavor == Flavor::Vanilla2026;
         if cv > 0 {
             let base = img.ptr(a + l.closure_var)?;
             for k in 0..cv {
+                if wide_cv {
+                    let v = base + k * 12;
+                    let closure_type = img.u8(v)? & 7;
+                    let b = img.u8(v + 4)?;
+                    closure_vars.push(ClosureVar {
+                        name: img.u32(v + 8)?,
+                        var_idx: i32::from(img.u16(v + 6)?),
+                        closure_type,
+                        is_local: closure_type <= CLOSURE_ARG,
+                        is_arg: closure_type == CLOSURE_ARG,
+                        is_lexical: bit(b, 0),
+                        is_const: bit(b, 1),
+                        var_kind: (b >> 2) & 0xf,
+                    });
+                    continue;
+                }
                 let v = base + k * 8;
                 let b = img.u8(v)?;
+                if l.q2026 {
+                    let closure_type = b & 7;
+                    closure_vars.push(ClosureVar {
+                        name: img.u32(v + 4)?,
+                        var_idx: i32::from(img.u16(v + 2)?),
+                        closure_type,
+                        is_local: closure_type <= CLOSURE_ARG,
+                        is_arg: closure_type == CLOSURE_ARG,
+                        is_lexical: bit(b, 3),
+                        is_const: bit(b, 4),
+                        var_kind: img.u8(v + 1)? & 0xf,
+                    });
+                    continue;
+                }
                 closure_vars.push(ClosureVar {
                     name: img.u32(v + 4)?,
                     var_idx: i32::from(img.u16(v + 2)?),
+                    closure_type: if !bit(b, 0) {
+                        CLOSURE_REF
+                    } else if bit(b, 1) {
+                        CLOSURE_ARG
+                    } else {
+                        CLOSURE_LOCAL
+                    },
                     is_local: bit(b, 0),
                     is_arg: bit(b, 1),
                     is_const: bit(b, 2),
                     is_lexical: bit(b, 3),
-                    var_kind: b >> 4,
+                    // (three bits in 2020-09-06, the rest is unused)
+                    var_kind: (b >> 4) & if early { 7 } else { 0xf },
                 });
             }
         }
         let debug = flags.has_debug.then(|| DebugInfo {
             filename: img.u32(a + l.filename).unwrap_or(0),
-            line_num: img.u32(a + l.line_num).unwrap_or(0) as i32,
+            line_num: if l.q2026 { 0 } else { img.u32(a + l.line_num).unwrap_or(0) as i32 },
             pc2line: Vec::new(),
+            source: None,
         });
         let mut cpool = Vec::new();
         let mut children = Vec::new();
@@ -424,6 +607,10 @@ impl Reader<'_> {
                         children.push((k as usize, payload));
                         Value::Undefined
                     }
+                    TAG_SHORT_BIG_INT => {
+                        let n = if l.p == 8 { payload as i64 } else { i64::from(payload as u32 as i32) };
+                        Value::BigNum { kind: super::value::BigKind::Int, digits: n.to_string() }
+                    }
                     _ => {
                         lost += 1;
                         Value::Undefined
@@ -440,6 +627,7 @@ impl Reader<'_> {
                 arg_count,
                 var_count,
                 defined_arg_count: img.u16(a + l.arg_count + 4)?,
+                var_ref_count: 0,
                 stack_size: img.u16(a + l.arg_count + 6)?,
                 vardefs,
                 closure_vars,
@@ -458,21 +646,28 @@ impl Reader<'_> {
     /// A `JSValue`: its tag and its payload (pointer, integer, or the bits
     /// of a double).
     fn value_at(&self, a: u64) -> Option<(i32, u64)> {
+        let (first, float64) = (self.l.tag_first, self.l.tag_float64);
+        // the tags of the release onto the older numbering used here
+        let norm = |tag: i32| match tag {
+            t if t == float64 => TAG_FLOAT64,
+            7 if self.l.q2026 => TAG_SHORT_BIG_INT,
+            t => t,
+        };
         if self.l.p == 8 {
             let tag = self.img.u64(a + 8)? as i64 as i32;
             let u = self.img.u64(a)?;
             let u = if tag < 0 { u & 0x00ff_ffff_ffff_ffff } else { u };
-            return Some((tag, u));
+            return Some((norm(tag), u));
         }
         // NaN boxing: the tag is the high word; doubles are offset so that
         // they never look like one of the other tags.
         let v = self.img.u64(a)?;
         let tag = (v >> 32) as i32;
-        if (tag.wrapping_sub(TAG_FIRST) as u32) >= (TAG_FLOAT64 - TAG_FIRST) as u32 {
-            let addend = (0x7ff8_0000 - i64::from(TAG_FIRST) + 1) as u64; // JS_FLOAT64_TAG_ADDEND
+        if (tag.wrapping_sub(first) as u32) >= (float64 - first) as u32 {
+            let addend = (0x7ff8_0000 - i64::from(first) + 1) as u64; // JS_FLOAT64_TAG_ADDEND
             return Some((TAG_FLOAT64, v.wrapping_add(addend << 32)));
         }
-        Some((tag, v & 0xffff_ffff))
+        Some((norm(tag), v & 0xffff_ffff))
     }
 }
 
@@ -600,6 +795,9 @@ fn set_dialect(f: &mut Function, d: Dialect) {
 /// the function and its address.
 fn synthetic_root(funcs: Vec<(u64, Function)>, atoms: &mut AtomTable, d: Dialect) -> Function {
     let mut bc = Vec::new();
+    // QuickJS 2026 names a global through a closure variable
+    let by_ref = d.era() == Era::Q2026;
+    let mut closure_vars = Vec::new();
     let op = |n: &str| super::opcodes::opcode_of(d, n);
     for (k, (addr, f)) in funcs.iter().enumerate() {
         let own = if f.name == 0 { String::new() } else { atoms.text(f.name) };
@@ -614,7 +812,21 @@ fn synthetic_root(funcs: Vec<(u64, Function)>, atoms: &mut AtomTable, d: Dialect
         bc.push(op("fclosure"));
         bc.extend_from_slice(&(k as u32).to_le_bytes());
         bc.push(op("put_var"));
-        bc.extend_from_slice(&atom.to_le_bytes());
+        if by_ref {
+            bc.extend_from_slice(&(closure_vars.len() as u16).to_le_bytes());
+            closure_vars.push(ClosureVar {
+                name: atom,
+                var_idx: 0,
+                closure_type: super::value::CLOSURE_GLOBAL,
+                is_local: false,
+                is_arg: false,
+                is_const: false,
+                is_lexical: false,
+                var_kind: 0,
+            });
+        } else {
+            bc.extend_from_slice(&atom.to_le_bytes());
+        }
     }
     bc.push(op("return_undef"));
     Function {
@@ -625,8 +837,9 @@ fn synthetic_root(funcs: Vec<(u64, Function)>, atoms: &mut AtomTable, d: Dialect
         var_count: 0,
         defined_arg_count: 0,
         stack_size: 1,
+        var_ref_count: 0,
         vardefs: Vec::new(),
-        closure_vars: Vec::new(),
+        closure_vars,
         bytecode: bc,
         debug: None,
         cpool: funcs.into_iter().map(|(_, f)| Value::Function(Box::new(f))).collect(),
@@ -636,8 +849,23 @@ fn synthetic_root(funcs: Vec<(u64, Function)>, atoms: &mut AtomTable, d: Dialect
 }
 
 /// Find every function object in `img` and rebuild one program per script.
+///
+/// The layouts tried: QuickJS 2024 and earlier, then 2026, each as built by
+/// GCC/Clang (Linux, Android, macOS) and by MSVC (the Windows gadgets).
 pub fn recover(img: &Image) -> Scan {
-    let mut r = Reader { img, l: Layout::new(img.ptr), runtimes: HashMap::new() };
+    let mut last = None;
+    for (q2026, msvc) in [(false, false), (true, false), (false, true), (true, true)] {
+        let scan = recover_with(img, q2026, msvc);
+        if scan.functions > 0 {
+            return scan;
+        }
+        last = Some(scan);
+    }
+    last.unwrap()
+}
+
+fn recover_with(img: &Image, q2026: bool, msvc: bool) -> Scan {
+    let mut r = Reader { img, l: Layout::new(img.ptr, q2026, msvc), runtimes: HashMap::new() };
     let mut raw: HashMap<u64, RawFunc> = HashMap::new();
     for s in img.segs.iter().filter(|s| s.writable) {
         let mut off = 0;
@@ -693,7 +921,12 @@ pub fn recover(img: &Image) -> Scan {
             }
         }
         let base_atoms = AtomTable { user, first_atom: first, flavor };
-        let shift = var_kind_shift(&addrs.iter().map(|a| &raw[a].func).collect::<Vec<_>>(), &base_atoms);
+        // QuickJS 2026: bit 3 is `has_scope`, `var_kind` is in the high bits
+        let shift = if r.l.q2026 || flavor.era() == Era::Q2020_09 {
+            4
+        } else {
+            var_kind_shift(&addrs.iter().map(|a| &raw[a].func).collect::<Vec<_>>(), &base_atoms)
+        };
 
         // roots, grouped by source file
         let mut files: BTreeMap<u32, Vec<u64>> = BTreeMap::new();
@@ -734,8 +967,15 @@ pub fn recover(img: &Image) -> Scan {
                     values: vec![Value::Function(Box::new(root))],
                     big_endian: false,
                     obj_refs: 0,
-                    version: if flavor.is_old() { 1 } else { 2 },
+                    version: match flavor.era() {
+                        Era::Q2023 => 1,
+                        Era::Q2020_09 | Era::Q2024 => 2,
+                        Era::Q2025_04 => 4,
+                        _ => 5,
+                    },
                     size: 0,
+                    consistent: true,
+                    written: Default::default(),
                 },
                 lost_values: lost,
             });
@@ -752,7 +992,7 @@ mod tests {
     /// A memory image holding one runtime and one function
     /// `function mix(a, b) { return (a + b) * 1.5; }` from `mix.js`, laid
     /// out the way QuickJS does for pointer size `p`.
-    fn image(p: u64) -> (Vec<u8>, String) {
+    fn image(p: u64, q2026: bool, msvc: bool) -> (Vec<u8>, String) {
         let base: u64 = if p == 8 { 0x7f00_1234_0000 } else { 0x1000_0000 };
         let mut mem = vec![0u8; 1 << 20];
         let mut top = 64usize;
@@ -769,30 +1009,40 @@ mod tests {
                 m[at..at + 4].copy_from_slice(&(v as u32).to_le_bytes())
             }
         };
-        let l = Layout::new(p);
-        let table = Flavor::Vanilla.table();
+        let l = Layout::new(p, q2026, msvc);
+        // QuickJS 2026 objects follow an 8-byte allocator header holding the
+        // GC type (byte 3) and the reference count (bytes 4..8)
+        let hdr = if q2026 { 8 } else { 0 };
+        let flavor = if q2026 { Flavor::Vanilla2026 } else { Flavor::Vanilla };
+        let table = flavor.table();
         let user = ["mix", "a", "b", "mix.js"];
         let n_atoms = table.len() + user.len();
         let array = alloc(n_atoms * p as usize);
         for i in 1..n_atoms {
             let text = if i < table.len() { table[i] } else { user[i - table.len()] };
-            let s = alloc(16 + text.len() + 1);
-            put(&mut mem, s, &1u32.to_le_bytes());
-            put(&mut mem, s + 4, &(text.len() as u32).to_le_bytes());
-            put(&mut mem, s + 8, &(1u32 << 30).to_le_bytes());
-            put(&mut mem, s + 16, text.as_bytes());
+            let s = alloc(hdr + 24 + text.len() + 1) + hdr;
+            if q2026 {
+                put(&mut mem, s - 4, &1u32.to_le_bytes());
+            } else {
+                put(&mut mem, s, &1u32.to_le_bytes());
+            }
+            put(&mut mem, s + l.str_len as usize, &(text.len() as u32).to_le_bytes());
+            if !msvc && !q2026 {
+                put(&mut mem, s + 8, &(1u32 << 30).to_le_bytes()); // hash
+            }
+            put(&mut mem, s + l.str_chars as usize, text.as_bytes());
             put_ptr(&mut mem, array + i * p as usize, base + s as u64);
         }
         let atom = |name: &str| (table.len() + user.iter().position(|u| *u == name).unwrap()) as u32;
 
-        let rt = alloc(256);
+        let rt = alloc(1200);
         put(&mut mem, rt + l.rt_atom_size as usize, &(n_atoms as u32).to_le_bytes());
         put_ptr(&mut mem, rt + l.rt_atom_array as usize, base + array as u64);
-        let ctx = alloc(64);
-        mem[ctx + 4] = GC_JS_CONTEXT;
+        let ctx = alloc(hdr + 64) + hdr;
+        mem[if q2026 { ctx - 5 } else { ctx + 4 }] = GC_JS_CONTEXT;
         put_ptr(&mut mem, ctx + l.ctx_rt as usize, base + rt as u64);
 
-        let d = Dialect::Vanilla;
+        let d = if q2026 { Dialect::V2026 } else { Dialect::Vanilla };
         let bc = [
             opcode_of(d, "get_arg0"),
             opcode_of(d, "get_arg1"),
@@ -806,22 +1056,28 @@ mod tests {
         put(&mut mem, bc_at, &bc);
         let vd = alloc(32);
         put(&mut mem, vd, &atom("a").to_le_bytes());
-        put(&mut mem, vd + 16, &atom("b").to_le_bytes());
+        put(&mut mem, vd + l.vardef_size as usize, &atom("b").to_le_bytes());
         let cp = alloc(16);
         let bits = 1.5f64.to_bits();
         if p == 8 {
             put(&mut mem, cp, &bits.to_le_bytes());
-            put(&mut mem, cp + 8, &7u64.to_le_bytes());
+            put(&mut mem, cp + 8, &(l.tag_float64 as u64).to_le_bytes());
         } else {
-            let addend = (0x7ff8_0000 - i64::from(TAG_FIRST) + 1) as u64;
+            let addend = (0x7ff8_0000 - i64::from(l.tag_first) + 1) as u64;
             put(&mut mem, cp, &bits.wrapping_sub(addend << 32).to_le_bytes());
         }
 
-        let f = alloc(l.size as usize);
-        put(&mut mem, f, &1u32.to_le_bytes());
-        mem[f + 4] = GC_FUNCTION_BYTECODE;
-        put_ptr(&mut mem, f + 8, base + f as u64 + 8);
-        put_ptr(&mut mem, f + 8 + p as usize, base + f as u64 + 8);
+        let f = alloc(hdr + l.size as usize) + hdr;
+        if q2026 {
+            put(&mut mem, f - 4, &1u32.to_le_bytes());
+            mem[f - 5] = GC_FUNCTION_BYTECODE;
+        } else {
+            put(&mut mem, f, &1u32.to_le_bytes());
+            mem[f + 4] = GC_FUNCTION_BYTECODE;
+        }
+        let link = f + l.link() as usize;
+        put_ptr(&mut mem, link, base + link as u64);
+        put_ptr(&mut mem, link + p as usize, base + link as u64);
         mem[f + l.js_mode as usize + 1] = 0b11; // has_prototype, simple parameter list
         mem[f + l.js_mode as usize + 2] = 0b110; // arguments_allowed, has_debug
         put_ptr(&mut mem, f + l.bc_buf as usize, base + bc_at as u64);
@@ -842,17 +1098,27 @@ mod tests {
 
     #[test]
     fn recovers_a_function_in_both_pointer_sizes() {
-        for p in [4, 8] {
-            let (mem, map) = image(p);
+        for (p, q2026, msvc) in [
+            (4, false, false),
+            (8, false, false),
+            (4, true, false),
+            (8, true, false),
+            (4, false, true),
+            (8, false, true),
+            (4, true, true),
+            (8, true, true),
+        ] {
+            let (mem, map) = image(p, q2026, msvc);
             let img = Image::from_dump(mem, &map).unwrap();
             assert_eq!(img.ptr, p);
             let scan = recover(&img);
-            assert_eq!(scan.functions, 1, "{p}-byte pointers");
+            assert_eq!(scan.functions, 1, "{p}-byte pointers, 2026: {q2026}, MSVC: {msvc}");
             assert_eq!(scan.programs.len(), 1);
             let r = &scan.programs[0];
             assert_eq!(r.file, "mix.js");
             assert!(!r.complete);
-            assert_eq!(r.program.atoms.flavor, Flavor::Vanilla);
+            let flavor = if q2026 { Flavor::Vanilla2026 } else { Flavor::Vanilla };
+            assert_eq!(r.program.atoms.flavor, flavor, "{p}-byte pointers, 2026: {q2026}");
             let js = crate::decompiler::decompile_program(&r.program);
             assert!(js.contains("mix_") && js.contains("= function(a, b) {"), "{js}");
             assert!(js.contains("return (a + b) * 1.5;"), "{js}");

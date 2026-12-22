@@ -51,20 +51,8 @@ pub fn parse_qjsc_c_source(buf: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// Locate a byte code payload inside an arbitrary binary: first look for a
-/// "QBCF" header, then for anything that looks like a version byte.  Returns
+/// "QBCF" header, then for a version, atom table and function/module tag. Returns
 /// the payload offset.
 pub fn find_embedded_payload(buf: &[u8]) -> Option<usize> {
-    const HDR_SIZES: [usize; 6] = [4, 8, 12, 16, 20, 24];
-    for i in 0..buf.len().saturating_sub(3) {
-        if &buf[i..i + 4] != QBCF_MAGIC {
-            continue;
-        }
-        for h in HDR_SIZES {
-            let start = i + h;
-            if start < buf.len() && value::is_version_byte(buf[start]) {
-                return Some(start);
-            }
-        }
-    }
-    (0..buf.len().saturating_sub(10)).find(|&i| value::is_version_byte(buf[i]) && buf[i + 1] != 0xff)
+    value::first_embedded(buf, None).map(|found| found.offset)
 }

@@ -4,8 +4,9 @@
 //! are folded onto their generic equivalents so that the decompiler only has
 //! to know one spelling of every operation.
 
-use super::opcodes::{label_target, normalize_op, Dialect, Fmt, Op};
+use super::opcodes::{label_target, normalize_op, Dialect, Era, Fmt, Op};
 use super::reader::{rd_u16, rd_u32};
+use super::value::{Function, CLOSURE_GLOBAL_DECL};
 
 #[derive(Clone, Debug)]
 pub struct Insn {
@@ -25,9 +26,6 @@ pub struct Insn {
 }
 
 impl Insn {
-    pub fn is_jump(&self) -> bool {
-        matches!(self.op, Op::IfFalse | Op::IfTrue | Op::Goto)
-    }
     pub fn is_cond_jump(&self) -> bool {
         matches!(self.op, Op::IfFalse | Op::IfTrue)
     }
@@ -103,6 +101,12 @@ impl Code {
                 }
             }
             normalize(&mut insn);
+            // Early QuickJS used is_undefined for both a regular test
+            // and typeof on a possibly undeclared global. Only the latter
+            // loads with get_var_undef and must avoid a ReferenceError.
+            if insn.op == Op::IsUndefined && insns.last().is_some_and(|prev| prev.op == Op::GetVarUndef) {
+                insn.op = Op::TypeofIsUndefined;
+            }
             insns.push(insn);
             pc += size;
         }
@@ -123,6 +127,10 @@ impl Code {
 fn normalize(i: &mut Insn) {
     use Op::*;
     let (op, arg) = match i.op {
+        ThrowVar => (ThrowError, i.arg),
+        IsFunction => (TypeofIsFunction, i.arg),
+        GetSuperCtor => (GetSuper, i.arg),
+        AsyncIteratorNext => (IteratorNext, i.arg),
         PushMinus1 => (PushI32, -1),
         Push0 | Push1 | Push2 | Push3 | Push4 | Push5 | Push6 | Push7 => (PushI32, i.op as i32 - Push0 as i32),
         PushI8 | PushI16 => (PushI32, i.arg),
@@ -134,6 +142,8 @@ fn normalize(i: &mut Insn) {
         GetLoc0 | GetLoc1 | GetLoc2 | GetLoc3 => (GetLoc, i.op as i32 - GetLoc0 as i32),
         PutLoc0 | PutLoc1 | PutLoc2 | PutLoc3 => (PutLoc, i.op as i32 - PutLoc0 as i32),
         SetLoc0 | SetLoc1 | SetLoc2 | SetLoc3 => (SetLoc, i.op as i32 - SetLoc0 as i32),
+        // QuickJS 2026: `set_loc` with the TDZ check of `put_loc_check`
+        SetLocCheck => (SetLoc, i.arg),
         GetArg0 | GetArg1 | GetArg2 | GetArg3 => (GetArg, i.op as i32 - GetArg0 as i32),
         PutArg0 | PutArg1 | PutArg2 | PutArg3 => (PutArg, i.op as i32 - PutArg0 as i32),
         SetArg0 | SetArg1 | SetArg2 | SetArg3 => (SetArg, i.op as i32 - SetArg0 as i32),
@@ -149,3 +159,58 @@ fn normalize(i: &mut Insn) {
     i.op = op;
     i.arg = arg;
 }
+
+impl Code {
+    /// Decode the byte code of `f`, in the spelling of QuickJS 2024 (see
+    /// [`Code::globals_by_name`]).
+    pub fn of(f: &Function, be: bool) -> Code {
+        let mut code = Code::decode(&f.bytecode, f.dialect, be);
+        if f.dialect.era() == Era::Q2026 {
+            code.globals_by_name(f);
+        }
+        code
+    }
+
+    /// QuickJS 2026 reaches global variables through closure variables
+    /// (`get_var 3` names closure variable 3) and declares the globals of a
+    /// script as closure variables instead of `define_var` / `define_func`.
+    /// Rewrite those accesses into the QuickJS 2024 instructions, which
+    /// carry the name: `get_var x`, `put_var x`, `define_func f`.
+    fn globals_by_name(&mut self, f: &Function) {
+        use Op::*;
+        let cv = |k: i32| f.closure_vars.get(k as usize).filter(|c| c.is_global());
+        for k in 0..self.insns.len() {
+            let i = &self.insns[k];
+            let new = match i.op {
+                GetVarUndefV2 => Some(GetVarUndef),
+                GetVarV2 => Some(GetVar),
+                PutVarV2 => Some(PutVar),
+                PutVarInitV2 => Some(PutVarInit),
+                GetVarRef | GetVarRefCheck if cv(i.arg).is_some() => Some(GetVar),
+                PutVarRef | PutVarRefCheck | PutVarRefCheckInit if cv(i.arg).is_some() => {
+                    let c = cv(i.arg).unwrap();
+                    let after_closure = k > 0 && self.insns[k - 1].op == Fclosure;
+                    if c.closure_type == CLOSURE_GLOBAL_DECL && c.var_kind == VAR_GLOBAL_FUNCTION_DECL && after_closure
+                    {
+                        Some(DefineFunc)
+                    } else if i.op == PutVarRefCheckInit {
+                        Some(PutVarInit)
+                    } else {
+                        Some(PutVar)
+                    }
+                }
+                _ => None,
+            };
+            let Some(op) = new else { continue };
+            let Some(c) = f.closure_vars.get(self.insns[k].arg as usize) else { continue };
+            let i = &mut self.insns[k];
+            i.op = op;
+            i.atom = c.name;
+            i.arg = 0;
+            i.arg2 = 0;
+        }
+    }
+}
+
+/// `var_kind` of a script's function declaration in QuickJS 2026.
+pub const VAR_GLOBAL_FUNCTION_DECL: u8 = 10;

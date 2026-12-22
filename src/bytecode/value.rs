@@ -1,7 +1,10 @@
 //! Parser for the QuickJS object serialisation format (`JS_WriteObject`).
 
 use super::jsstring::JsString;
-use super::opcodes::{detect_dialect, Dialect, Fmt, ATOMS_FRIDA, ATOMS_OLD_FRIDA, ATOMS_OLD_VANILLA, ATOMS_VANILLA};
+use super::opcodes::{
+    detect_dialect, Dialect, Era, Fmt, ATOMS_2025_04, ATOMS_2025_09, ATOMS_2026, ATOMS_FRIDA, ATOMS_FRIDA_2020_09,
+    ATOMS_FRIDA_2026, ATOMS_OLD_FRIDA, ATOMS_OLD_VANILLA, ATOMS_VANILLA,
+};
 use super::reader::{rd_u32, wr_u32, PResult, ParseError, Reader};
 
 pub const MAX_ATOMS: usize = 1 << 20;
@@ -27,6 +30,21 @@ pub enum Flavor {
     OldVanilla,
     /// Frida's fork, atom set of 2023-12-09 and earlier.
     OldFrida,
+    /// Stock QuickJS 2025-04-26.
+    Vanilla2025_04,
+    /// Stock QuickJS 2025-09-13.
+    Vanilla2025_09,
+    /// Stock QuickJS 2026-06-04.
+    Vanilla2026,
+    /// Frida's 2026 fork (Frida 17.24 and later).
+    Frida2026,
+    Vanilla2019,
+    Vanilla2020_01,
+    Vanilla2020_04,
+    Vanilla2020_07,
+    Vanilla2020_09,
+    /// Frida's 2020-09 fork (Frida 14.0 to 14.2.17).
+    Frida2020_09,
 }
 
 impl Flavor {
@@ -36,14 +54,69 @@ impl Flavor {
             Flavor::Frida => "frida",
             Flavor::OldVanilla => "vanilla-2023",
             Flavor::OldFrida => "frida-2023",
+            Flavor::Vanilla2025_04 => "vanilla-2025-04",
+            Flavor::Vanilla2025_09 => "vanilla-2025-09",
+            Flavor::Vanilla2026 => "vanilla-2026",
+            Flavor::Frida2026 => "frida-2026",
+            Flavor::Vanilla2019 => Dialect::V2019.name(),
+            Flavor::Vanilla2020_01 => Dialect::V2020_01.name(),
+            Flavor::Vanilla2020_04 => Dialect::V2020_04.name(),
+            Flavor::Vanilla2020_07 => "vanilla-2020-07",
+            Flavor::Vanilla2020_09 => Dialect::V2020_09.name(),
+            Flavor::Frida2020_09 => Dialect::Frida2020_09.name(),
         }
     }
 
-    /// Atom flavour and opcode numberings of the same QuickJS release.
-    pub(crate) fn candidates(self) -> [Dialect; 2] {
+    pub const ALL: [Flavor; 14] = [
+        Flavor::Vanilla,
+        Flavor::Frida,
+        Flavor::OldVanilla,
+        Flavor::OldFrida,
+        Flavor::Vanilla2025_04,
+        Flavor::Vanilla2025_09,
+        Flavor::Vanilla2026,
+        Flavor::Frida2026,
+        Flavor::Vanilla2019,
+        Flavor::Vanilla2020_04,
+        Flavor::Vanilla2020_09,
+        Flavor::Vanilla2020_01,
+        Flavor::Vanilla2020_07,
+        Flavor::Frida2020_09,
+    ];
+
+    pub fn era(self) -> Era {
         match self {
-            Flavor::Vanilla | Flavor::Frida => [Dialect::Vanilla, Dialect::Frida],
-            Flavor::OldVanilla | Flavor::OldFrida => [Dialect::OldVanilla, Dialect::OldFrida],
+            Flavor::OldVanilla | Flavor::OldFrida => Era::Q2023,
+            Flavor::Vanilla2019 => Era::Q2019,
+            Flavor::Vanilla2020_01 | Flavor::Vanilla2020_04 => Era::Q2020_04,
+            Flavor::Vanilla2020_07 | Flavor::Vanilla2020_09 | Flavor::Frida2020_09 => Era::Q2020_09,
+            Flavor::Vanilla | Flavor::Frida => Era::Q2024,
+            Flavor::Vanilla2025_04 => Era::Q2025_04,
+            Flavor::Vanilla2025_09 => Era::Q2025_09,
+            Flavor::Vanilla2026 | Flavor::Frida2026 => Era::Q2026,
+        }
+    }
+
+    /// Frida's atom set (one extra built-in atom).
+    pub fn is_frida(self) -> bool {
+        matches!(self, Flavor::Frida | Flavor::OldFrida | Flavor::Frida2020_09 | Flavor::Frida2026)
+    }
+
+    /// Atom flavour and opcode numberings of the same QuickJS release.
+    pub(crate) fn candidates(self) -> &'static [Dialect] {
+        match self {
+            Flavor::Vanilla | Flavor::Frida => &[Dialect::Vanilla, Dialect::Frida],
+            Flavor::OldVanilla | Flavor::OldFrida => &[Dialect::OldVanilla, Dialect::OldFrida],
+            Flavor::Vanilla2019 => &[Dialect::V2019],
+            // January still had get_super_ctor. July gained the errors
+            // atom before September changed the typeof opcodes.
+            Flavor::Vanilla2020_01 => &[Dialect::V2020_01],
+            Flavor::Vanilla2020_04 | Flavor::Vanilla2020_07 => &[Dialect::V2020_04],
+            Flavor::Vanilla2020_09 => &[Dialect::V2020_09],
+            Flavor::Frida2020_09 => &[Dialect::V2020_09, Dialect::Frida2020_09],
+            Flavor::Vanilla2025_04 => &[Dialect::V2025_04],
+            Flavor::Vanilla2025_09 => &[Dialect::V2025_09],
+            Flavor::Vanilla2026 | Flavor::Frida2026 => &[Dialect::V2026, Dialect::Frida2026],
         }
     }
 
@@ -53,12 +126,20 @@ impl Flavor {
             Flavor::Frida => &ATOMS_FRIDA,
             Flavor::OldVanilla => &ATOMS_OLD_VANILLA,
             Flavor::OldFrida => &ATOMS_OLD_FRIDA,
+            Flavor::Vanilla2019 => &super::tables::ATOMS_2019,
+            Flavor::Vanilla2020_01 | Flavor::Vanilla2020_04 => &super::tables::ATOMS_2020_04,
+            Flavor::Vanilla2020_07 | Flavor::Vanilla2020_09 => &super::tables::ATOMS_2020_09,
+            Flavor::Frida2020_09 => &ATOMS_FRIDA_2020_09,
+            Flavor::Vanilla2025_04 => &ATOMS_2025_04,
+            Flavor::Vanilla2025_09 => &ATOMS_2025_09,
+            Flavor::Vanilla2026 => &ATOMS_2026,
+            Flavor::Frida2026 => &ATOMS_FRIDA_2026,
         }
     }
 
     /// A QuickJS 2023-12-09 (or earlier) atom set.
     pub fn is_old(self) -> bool {
-        matches!(self, Flavor::OldVanilla | Flavor::OldFrida)
+        self.era() <= Era::Q2023
     }
 
     /// `JS_ATOM_END` of the runtime: the first user atom index.
@@ -132,11 +213,6 @@ impl AtomTable {
             }),
         }
     }
-
-    /// True when the atom resolves to a real name.
-    pub fn is_valid(&self, atom: u32) -> bool {
-        !matches!(self.resolve(atom), AtomRef::Invalid(_))
-    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -159,6 +235,7 @@ pub struct FuncFlags {
 #[derive(Clone, Debug)]
 pub struct VarDef {
     pub name: u32,
+    /// Block scope depth (QuickJS 2026 keeps only whether it is not 0).
     pub scope_level: i32,
     pub scope_next: i32,
     pub var_kind: u8,
@@ -171,6 +248,8 @@ pub struct VarDef {
 pub struct ClosureVar {
     pub name: u32,
     pub var_idx: i32,
+    /// What the variable refers to: one of the `CLOSURE_*` values.
+    pub closure_type: u8,
     pub is_local: bool,
     pub is_arg: bool,
     pub is_const: bool,
@@ -178,11 +257,39 @@ pub struct ClosureVar {
     pub var_kind: u8,
 }
 
+/// `ClosureVar::closure_type`: a local variable of the parent function.
+pub const CLOSURE_LOCAL: u8 = 0;
+/// An argument of the parent function.
+pub const CLOSURE_ARG: u8 = 1;
+/// A closure variable of the parent function.
+pub const CLOSURE_REF: u8 = 2;
+/// QuickJS 2026: a global variable reached through the parent's closure.
+pub const CLOSURE_GLOBAL_REF: u8 = 3;
+/// QuickJS 2026: a global declaration of a script (`var`, functions).
+pub const CLOSURE_GLOBAL_DECL: u8 = 4;
+/// QuickJS 2026: a global variable used by a script.
+pub const CLOSURE_GLOBAL: u8 = 5;
+/// QuickJS 2026: a module variable definition.
+pub const CLOSURE_MODULE_DECL: u8 = 6;
+/// QuickJS 2026: a module import.
+pub const CLOSURE_MODULE_IMPORT: u8 = 7;
+
+impl ClosureVar {
+    /// A global variable (QuickJS 2026 reaches globals through closure
+    /// variables).
+    pub fn is_global(&self) -> bool {
+        matches!(self.closure_type, CLOSURE_GLOBAL_REF | CLOSURE_GLOBAL_DECL | CLOSURE_GLOBAL)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct DebugInfo {
     pub filename: u32,
+    /// First line (0 when the format does not record it).
     pub line_num: i32,
     pub pc2line: Vec<u8>,
+    /// Source text kept by QuickJS 2025 and later (`debug.source`).
+    pub source: Option<Vec<u8>>,
 }
 
 /// A compiled function (`JSFunctionBytecode`).
@@ -195,6 +302,8 @@ pub struct Function {
     pub var_count: u16,
     pub defined_arg_count: u16,
     pub stack_size: u16,
+    /// QuickJS 2026: captured variables kept on the stack frame.
+    pub var_ref_count: u16,
     /// Arguments first, then the local variables.
     pub vardefs: Vec<VarDef>,
     pub closure_vars: Vec<ClosureVar>,
@@ -297,6 +406,12 @@ pub struct Program {
     pub version: u8,
     /// Bytes of the input taken by the blobs that were read.
     pub size: usize,
+    /// False when no supported release reads the input cleanly: names and
+    /// opcodes are then a best guess and may be wrong.
+    pub consistent: bool,
+    /// Names some function of the program assigns (see the decompiler's
+    /// `written_names`), computed on first use.
+    pub written: std::sync::OnceLock<std::collections::HashSet<String>>,
 }
 
 impl Program {
@@ -346,11 +461,22 @@ const TAG_OBJECT_REFERENCE: u8 = 21;
 
 /// Is `b` a plausible blob header (byte code version byte)?
 pub fn is_version_byte(b: u8) -> bool {
-    matches!(b & 0x3f, 1 | 2)
+    matches!(b & 0x3f, 1 | 2) || b == 4 || b == 5
+}
+
+/// Tag numbering of byte code version 4 and later (`bigfloat` and
+/// `bigdecimal` gone): map onto the older numbering used here.
+fn tag_2025(tag: u8) -> u8 {
+    match tag {
+        11..=19 => tag + 2,
+        20.. => 0,
+        t => t,
+    }
 }
 
 struct Parser<'a> {
     r: Reader<'a>,
+    era: Era,
     atoms: AtomTable,
     blob_atom_count: u32,
     blob_atom_base: u32,
@@ -375,7 +501,10 @@ impl<'a> Parser<'a> {
         if !is_version_byte(version) {
             return self.err("unsupported byte code version");
         }
-        self.r.big_endian = version & 0x40 != 0;
+        if !self.era.accepts_version(version) {
+            return self.err("byte code version of another QuickJS release");
+        }
+        self.r.big_endian = !self.era.is_2025() && version & 0x40 != 0;
         let count = self.r.leb128_usize("atom count", MAX_ATOMS)?;
         if self.atoms.user.len() + count > MAX_ATOMS {
             return self.err("too many atoms");
@@ -492,15 +621,18 @@ impl<'a> Parser<'a> {
             super_allowed: bit(8),
             arguments_allowed: bit(9),
             has_debug: bit(10),
-            backtrace_barrier: bit(11),
-            is_direct_or_indirect_eval: bit(12),
+            // gone in QuickJS 2025: the bits after it move down
+            backtrace_barrier: !self.era.is_2025() && bit(11),
+            is_direct_or_indirect_eval: if self.era.is_2025() { bit(11) } else { bit(12) },
         };
+        let v2026 = self.era == Era::Q2026;
         let js_mode = self.r.u8()?;
         let name = self.atom()?;
         let arg_count = self.leb_u16()?;
         let var_count = self.leb_u16()?;
         let defined_arg_count = self.leb_u16()?;
         let stack_size = self.leb_u16()?;
+        let var_ref_count = if v2026 { self.leb_u16()? } else { 0 };
         let closure_var_count = self.r.leb128_usize("closure variable count", MAX_ITEMS)?;
         let cpool_count = self.r.leb128_usize("constant pool size", MAX_CPOOL)?;
         let byte_code_len = self.r.leb128_usize("byte code length", MAX_BYTECODE_LEN)?;
@@ -509,44 +641,82 @@ impl<'a> Parser<'a> {
         let mut vardefs = Vec::with_capacity(local_count.min(4096));
         for _ in 0..local_count {
             let name = self.atom()?;
-            let scope_level = self.leb_i32()?;
+            let mut scope_level = if v2026 { 0 } else { self.leb_i32()? };
             let scope_next = self.leb_i32()?.wrapping_sub(1);
+            if v2026 {
+                self.leb_u16()?; // var_ref_idx
+            }
             let v8 = self.r.u8()?;
+            if v2026 && v8 & 0x80 != 0 {
+                scope_level = 1; // has_scope
+            }
+            // Before November 2020 bit 4 was is_func_var. The flags
+            // following it therefore occupy bits 5..7 instead of 4..6.
+            let attrs = if self.era < Era::Q2023 { v8 >> 1 } else { v8 };
             vardefs.push(VarDef {
                 name,
                 scope_level,
                 scope_next,
                 var_kind: v8 & 0xf,
-                is_const: v8 & 0x10 != 0,
-                is_lexical: v8 & 0x20 != 0,
-                is_captured: v8 & 0x40 != 0,
+                is_const: attrs & 0x10 != 0,
+                is_lexical: attrs & 0x20 != 0,
+                is_captured: attrs & 0x40 != 0,
             });
         }
         let mut closure_vars = Vec::with_capacity(closure_var_count.min(4096));
         for _ in 0..closure_var_count {
             let name = self.atom()?;
             let var_idx = self.leb_i32()?;
-            let v8 = self.r.u8()?;
-            closure_vars.push(ClosureVar {
-                name,
-                var_idx,
-                is_local: v8 & 1 != 0,
-                is_arg: v8 & 2 != 0,
-                is_const: v8 & 4 != 0,
-                is_lexical: v8 & 8 != 0,
-                var_kind: v8 >> 4,
+            closure_vars.push(if v2026 {
+                let v = self.r.u16()?;
+                let closure_type = (v & 7) as u8;
+                ClosureVar {
+                    name,
+                    var_idx,
+                    closure_type,
+                    is_local: closure_type <= CLOSURE_ARG,
+                    is_arg: closure_type == CLOSURE_ARG,
+                    is_const: v & 8 != 0,
+                    is_lexical: v & 0x10 != 0,
+                    var_kind: ((v >> 5) & 0xf) as u8,
+                }
+            } else {
+                let v8 = self.r.u8()?;
+                let (is_local, is_arg) = (v8 & 1 != 0, v8 & 2 != 0);
+                ClosureVar {
+                    name,
+                    var_idx,
+                    closure_type: if !is_local {
+                        CLOSURE_REF
+                    } else if is_arg {
+                        CLOSURE_ARG
+                    } else {
+                        CLOSURE_LOCAL
+                    },
+                    is_local,
+                    is_arg,
+                    is_const: v8 & 4 != 0,
+                    is_lexical: v8 & 8 != 0,
+                    var_kind: v8 >> 4,
+                }
             });
         }
         let mut bytecode = self.r.bytes(byte_code_len)?.to_vec();
-        let dialect = self.dialect.unwrap_or_else(|| detect_dialect(&bytecode, self.r.big_endian));
+        let dialect = self.dialect.unwrap_or_else(|| detect_dialect(self.era, &bytecode, self.r.big_endian));
         self.patch_bytecode_atoms(&mut bytecode, dialect);
 
         let debug = if flags.has_debug {
             let filename = self.atom()?;
-            let line_num = self.leb_i32()?;
+            let line_num = if self.era.is_2025() { 0 } else { self.leb_i32()? };
             let n = self.r.leb128_usize("pc2line length", MAX_BYTECODE_LEN)?;
             let pc2line = self.r.bytes(n)?.to_vec();
-            Some(DebugInfo { filename, line_num, pc2line })
+            let source = if self.era.is_2025() {
+                let n = self.r.leb128_usize("source length", MAX_BYTECODE_LEN)?;
+                Some(self.r.bytes(n)?.to_vec()).filter(|s| !s.is_empty())
+            } else {
+                None
+            };
+            Some(DebugInfo { filename, line_num, pc2line, source })
         } else {
             None
         };
@@ -559,6 +729,7 @@ impl<'a> Parser<'a> {
             var_count,
             defined_arg_count,
             stack_size,
+            var_ref_count,
             vardefs,
             closure_vars,
             bytecode,
@@ -583,8 +754,13 @@ impl<'a> Parser<'a> {
         let name = self.atom()?;
         let n = self.r.leb128_usize("module count", MAX_ITEMS)?;
         let mut req_modules = Vec::new();
+        let attributes = self.era >= Era::Q2025_09;
         for _ in 0..n {
             req_modules.push(self.atom()?);
+            if attributes {
+                // import attributes (`with { type: "json" }`)
+                self.value()?;
+            }
         }
         let n = self.r.leb128_usize("export count", MAX_ITEMS)?;
         let mut exports = Vec::new();
@@ -604,11 +780,21 @@ impl<'a> Parser<'a> {
         let mut imports = Vec::new();
         for _ in 0..n {
             let var_idx = self.leb_i32()?;
+            if attributes {
+                self.r.u8()?; // is_star: the namespace (`import * as`)
+            }
             let import_name = self.atom()?;
             let req_module_idx = self.leb_i32()?;
             imports.push(ImportEntry { var_idx, import_name, req_module_idx });
         }
-        let has_tla = self.r.u8()? != 0;
+        // QuickJS 2021 wrote the body immediately after the imports.
+        // Later releases insert a boolean (0/1), distinct from the function tag.
+        let has_tla =
+            if self.era < Era::Q2023 || (self.era == Era::Q2023 && self.r.peek_u8() == Some(TAG_FUNCTION_BYTECODE)) {
+                false
+            } else {
+                self.r.u8()? != 0
+            };
         let func = match self.value()? {
             Value::Function(f) => f,
             _ => return self.err("module body is not a function"),
@@ -666,8 +852,44 @@ impl<'a> Parser<'a> {
         v
     }
 
+    /// A BigInt of QuickJS 2025 and later: two's complement, little endian.
+    fn bigint_2025(&mut self) -> PResult<Value> {
+        let len = self.r.leb128_usize("big number length", MAX_STRING_LEN)?;
+        let raw = self.r.bytes(len)?;
+        let neg = raw.last().is_some_and(|&b| b & 0x80 != 0);
+        let digits = if neg {
+            let mut mag = raw.to_vec();
+            let mut carry = true;
+            for b in mag.iter_mut() {
+                *b = !*b;
+                if carry {
+                    let (v, c) = b.overflowing_add(1);
+                    *b = v;
+                    carry = c;
+                }
+            }
+            format!("-{}", bignum_to_decimal(&mag, 0))
+        } else {
+            bignum_to_decimal(raw, 0)
+        };
+        Ok(Value::BigNum { kind: BigKind::Int, digits })
+    }
+
     fn value_inner(&mut self) -> PResult<Value> {
         let tag = self.r.u8()?;
+        let tag = match self.era {
+            // BigDecimal was inserted before template objects in 2020.
+            Era::Q2019 => match tag {
+                12..=14 => tag + 1,
+                15.. => return self.err("invalid QuickJS 2019 value tag"),
+                _ => tag,
+            },
+            era if era.is_2025() => tag_2025(tag),
+            _ => tag,
+        };
+        if tag == TAG_BIG_INT && self.era.is_2025() {
+            return self.bigint_2025();
+        }
         Ok(match tag {
             TAG_NULL => Value::Null,
             TAG_UNDEFINED => Value::Undefined,
@@ -719,7 +941,16 @@ impl<'a> Parser<'a> {
             }
             TAG_ARRAY_BUFFER | TAG_SHARED_ARRAY_BUFFER => {
                 let n = self.r.leb128_usize("array buffer length", MAX_BYTECODE_LEN)?;
-                let data = self.r.bytes(n)?.to_vec();
+                if self.era == Era::Q2026 {
+                    self.r.leb128()?; // max_byte_length (resizable buffers)
+                }
+                let data = if tag == TAG_SHARED_ARRAY_BUFFER && self.era.is_2025() {
+                    // only the address of the shared memory is written
+                    self.r.u64()?;
+                    vec![0; n.min(1 << 20)]
+                } else {
+                    self.r.bytes(n)?.to_vec()
+                };
                 self.add_obj_ref()?;
                 if tag == TAG_ARRAY_BUFFER {
                     Value::ArrayBuffer(data)
@@ -845,9 +1076,7 @@ fn propagate_frida(f: &mut Function) -> bool {
 }
 
 fn set_frida(f: &mut Function) {
-    if !f.dialect.is_frida() {
-        f.dialect = if f.dialect.is_old() { Dialect::OldFrida } else { Dialect::Frida };
-    }
+    f.dialect = f.dialect.frida_variant();
     for v in &mut f.cpool {
         if let Value::Function(c) = v {
             set_frida(c);
@@ -869,6 +1098,7 @@ fn parse_with_first(
 ) -> PResult<Program> {
     let mut p = Parser {
         r: Reader::new(buf),
+        era: flavor.era(),
         atoms: AtomTable { user: Vec::new(), first_atom, flavor },
         blob_atom_count: 0,
         blob_atom_base: 0,
@@ -926,7 +1156,16 @@ fn parse_with_first(
             set_frida(f);
         }
     }
-    Ok(Program { atoms: p.atoms, values, big_endian: p.r.big_endian, obj_refs: p.obj_refs, version, size })
+    Ok(Program {
+        atoms: p.atoms,
+        values,
+        big_endian: p.r.big_endian,
+        obj_refs: p.obj_refs,
+        version,
+        size,
+        consistent: strict && dialect.is_some(),
+        written: Default::default(),
+    })
 }
 
 /// Parse every blob of a byte code file.  The built-in atom flavour is
@@ -946,16 +1185,55 @@ pub fn parse_program(buf: &[u8], force: Option<Flavor>) -> PResult<Program> {
 
 const PARSER_STACK: usize = 256 * 1024 * 1024;
 
+#[test]
+fn module_with_and_without_top_level_await_field() {
+    for tla in [None, Some(0), Some(1)] {
+        let mut bytes = vec![2, 1, 2, b'm', TAG_MODULE, 0xbe, 3, 0, 0, 0, 0];
+        bytes.extend(tla);
+        bytes.extend([TAG_FUNCTION_BYTECODE, 0, 2, 3, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0x29]);
+        let p = parse_program(&bytes, Some(Flavor::OldFrida)).unwrap();
+        assert!(matches!(&p.values[0], Value::Module(m) if m.has_tla == (tla == Some(1))));
+        assert_eq!(p.size, bytes.len());
+    }
+}
+
+/// The atom flavours to try: `--vanilla` / `--frida` keep the stock or the
+/// Frida tables of every release.
+fn flavors_to_try(force: Option<Flavor>) -> &'static [Flavor] {
+    const VANILLA: [Flavor; 10] = [
+        Flavor::Vanilla,
+        Flavor::OldVanilla,
+        Flavor::Vanilla2025_04,
+        Flavor::Vanilla2025_09,
+        Flavor::Vanilla2026,
+        Flavor::Vanilla2019,
+        Flavor::Vanilla2020_04,
+        Flavor::Vanilla2020_09,
+        Flavor::Vanilla2020_01,
+        Flavor::Vanilla2020_07,
+    ];
+    const FRIDA: [Flavor; 4] = [Flavor::Frida, Flavor::OldFrida, Flavor::Frida2020_09, Flavor::Frida2026];
+    match force {
+        Some(Flavor::Vanilla2019) => &[Flavor::Vanilla2019],
+        Some(Flavor::Vanilla2020_01) => &[Flavor::Vanilla2020_01],
+        Some(Flavor::Vanilla2020_04) => &[Flavor::Vanilla2020_04],
+        Some(Flavor::Vanilla2020_07) => &[Flavor::Vanilla2020_07],
+        Some(Flavor::Vanilla2020_09) => &[Flavor::Vanilla2020_09],
+        Some(f) if f.is_frida() => &FRIDA,
+        Some(_) => &VANILLA,
+        None => &Flavor::ALL,
+    }
+}
+
 fn parse_program_inner(buf: &[u8], force: Option<Flavor>) -> PResult<Program> {
     // A file comes from one runtime: one built-in atom table and one opcode
     // numbering.  Every user atom is referenced at least once, so only the
     // right combination makes the atom references line up exactly (see
     // `parse_with`); stock QuickJS is tried first.
-    let flavors: &[Flavor] = match force {
-        Some(Flavor::Vanilla | Flavor::OldVanilla) => &[Flavor::Vanilla, Flavor::OldVanilla],
-        Some(Flavor::Frida | Flavor::OldFrida) => &[Flavor::Frida, Flavor::OldFrida],
-        None => &[Flavor::Vanilla, Flavor::Frida, Flavor::OldVanilla, Flavor::OldFrida],
-    };
+    let flavors = flavors_to_try(force);
+    if let [fl] = flavors {
+        return parse_with(buf, *fl, Some(fl.candidates()[0]), true);
+    }
     if let Some(p) = parse_consistent(buf, flavors, false) {
         return Ok(p);
     }
@@ -978,17 +1256,22 @@ fn parse_program_inner(buf: &[u8], force: Option<Flavor>) -> PResult<Program> {
 
 /// The best fully consistent reading of `buf` (see `parse_program_inner`).
 fn parse_consistent(buf: &[u8], flavors: &[Flavor], scan: bool) -> Option<Program> {
-    let mut consistent: Vec<Program> = Vec::new();
+    // Retain only the best reading, even for large ambiguous inputs.
+    let mut best = None;
     for &fl in flavors {
+        if !fl.era().accepts_version(*buf.first()?) {
+            continue;
+        }
         for d in fl.candidates() {
-            if let Ok(p) = parse_with_first(buf, fl, fl.first_atom(), Some(d), true, scan) {
-                consistent.push(p);
+            if let Ok(p) = parse_with_first(buf, fl, fl.first_atom(), Some(*d), true, scan) {
+                let score = dialect_score(&p);
+                if best.as_ref().map_or(true, |(s, _)| score > *s) {
+                    best = Some((score, p));
+                }
             }
         }
     }
-    // Several candidates: keep the one whose instructions decode best.
-    let best = (0..consistent.len()).max_by_key(|&k| (dialect_score(&consistent[k]), usize::MAX - k))?;
-    Some(consistent.swap_remove(best))
+    best.map(|(_, p)| p)
 }
 
 /// Cheap structural test for a byte code blob at the start of `b`: version
@@ -1026,7 +1309,11 @@ fn looks_like_blob(b: &[u8]) -> bool {
             return false;
         }
     }
-    matches!(b.get(pos), Some(&(TAG_FUNCTION_BYTECODE | TAG_MODULE)))
+    match b[0] & !0x40 {
+        1 => matches!(b.get(pos), Some(13..=15)),
+        4 | 5 => matches!(b.get(pos), Some(12 | 13)),
+        _ => matches!(b.get(pos), Some(&(TAG_FUNCTION_BYTECODE | TAG_MODULE))),
+    }
 }
 
 /// A byte code program found inside a larger buffer (a memory dump).
@@ -1039,26 +1326,52 @@ pub struct Found {
 /// Only fully consistent readings count, so random data that happens to
 /// parse is rejected.
 pub fn scan_programs(buf: &[u8], force: Option<Flavor>) -> Vec<Found> {
-    let flavors: &[Flavor] = match force {
-        Some(Flavor::Vanilla | Flavor::OldVanilla) => &[Flavor::Vanilla, Flavor::OldVanilla],
-        Some(Flavor::Frida | Flavor::OldFrida) => &[Flavor::Frida, Flavor::OldFrida],
-        None => &[Flavor::Vanilla, Flavor::Frida, Flavor::OldVanilla, Flavor::OldFrida],
-    };
+    scan_inner(buf, force, false)
+}
+
+/// `-c` prefers QBCF wrappers and stops at the first validated program.
+pub fn first_embedded(buf: &[u8], force: Option<Flavor>) -> Option<Found> {
+    scan_inner(buf, force, true).pop()
+}
+
+fn scan_inner(buf: &[u8], force: Option<Flavor>, first_only: bool) -> Vec<Found> {
+    let flavors = flavors_to_try(force);
     let run = || {
-        let mut out = Vec::new();
-        let mut off = 0;
-        while off < buf.len() {
-            if looks_like_blob(&buf[off..]) {
-                if let Some(p) = parse_consistent(&buf[off..], flavors, true) {
-                    if p.size > 0 {
-                        let next = off + p.size;
-                        out.push(Found { offset: off, program: p });
-                        off = next;
-                        continue;
+        let candidate = |offset: usize| {
+            let bytes = buf.get(offset..)?;
+            if !looks_like_blob(bytes) {
+                return None;
+            }
+            let program = parse_consistent(bytes, flavors, true)?;
+            // Tag numbers overlap with template arrays in other releases.
+            match program.values.first()? {
+                Value::Function(_) | Value::Module(_) => Some(Found { offset, program }),
+                _ => None,
+            }
+        };
+        if first_only {
+            for (i, magic) in buf.windows(4).enumerate() {
+                if magic == super::QBCF_MAGIC {
+                    for header in [12, 4, 8, 16, 20, 24] {
+                        if let Some(found) = candidate(i + header) {
+                            return vec![found];
+                        }
                     }
                 }
             }
-            off += 1;
+        }
+        let mut out = Vec::new();
+        let mut off = 0;
+        while off < buf.len() {
+            if let Some(found) = candidate(off) {
+                off += found.program.size;
+                out.push(found);
+                if first_only {
+                    break;
+                }
+            } else {
+                off += 1;
+            }
         }
         out
     };
@@ -1073,8 +1386,16 @@ pub fn scan_programs(buf: &[u8], force: Option<Flavor>) -> Vec<Found> {
 }
 
 /// How cleanly every function decodes under the dialect it was read with.
-fn dialect_score(p: &Program) -> i64 {
-    p.functions().iter().map(|f| super::opcodes::score_walk(f.dialect, &f.bytecode, p.big_endian) as i64).sum()
+fn dialect_score(p: &Program) -> (bool, i64) {
+    // Different releases can share JS_ATOM_END but assign different
+    // indices to built-ins. qjsc names the outer script/module <eval>.
+    let functions = p.functions();
+    let eval = functions.last().is_some_and(|f| p.atoms.flavor.builtin(f.name) == Some("<eval>"));
+    let score = functions
+        .iter()
+        .map(|f| super::opcodes::score_body(f.dialect, &f.bytecode, p.big_endian, Some(f)) as i64)
+        .sum();
+    (eval, score)
 }
 
 #[cfg(test)]
