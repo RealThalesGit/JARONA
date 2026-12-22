@@ -266,6 +266,13 @@ impl<'a> Eng<'a> {
                     && !sval_ids_contains(st, v.id)
                 {
                     out.push(Stmt::Expr(v.e));
+                } else if i > 0
+                    && self.op_at(i - 1) == Some(GetVar)
+                    && matches!(v.e, Expr::Id(_))
+                    && !self.has_own_values(v.id, st)
+                {
+                    // `try { ObjC; } catch (e) { ... }`: throws if missing
+                    out.push(Stmt::Expr(v.e));
                 } else {
                     self.drop_value(v, st, out);
                 }
@@ -458,9 +465,8 @@ impl<'a> Eng<'a> {
                 // `return x` in a derived constructor:
                 //   check_ctor_return; if_false L; drop; <this>; L: return
                 let v = self.pop(st);
-                if let Some(j) = self.match_ctor_return(i) {
+                if self.is_ctor_return(i) {
                     let e = self.val(v);
-                    let _ = j;
                     return self.do_return(Some(e), out);
                 }
                 st.push(v);
@@ -928,11 +934,13 @@ impl<'a> Eng<'a> {
                 self.push(st, new);
             }
             IncLoc | DecLoc => {
+                self.inside |= self.has_own_values(0, st);
                 let n = self.read_var(&self.local(ins.arg));
                 out.push(Stmt::Expr(Expr::Update { inc: ins.op == IncLoc, prefix: false, arg: Box::new(n) }));
             }
             AddLoc => {
                 let v = self.popx(st);
+                self.inside |= self.has_own_values(0, st);
                 let n = self.read_var(&self.local(ins.arg));
                 out.push(Stmt::Expr(Expr::Assign("+", Box::new(Pattern::Target(Box::new(n))), Box::new(v))));
             }
@@ -1011,17 +1019,11 @@ impl<'a> Eng<'a> {
     }
 
     /// `check_ctor_return; if_false L; drop; get_loc_checkthis; L: return`
-    fn match_ctor_return(&self, i: usize) -> Option<usize> {
-        let a = self.insn(i + 1)?;
-        if a.op != Op::IfFalse {
-            return None;
-        }
-        let t = self.idx(a.target?);
-        if self.op_at(t)? == Op::Return {
-            Some(t + 1)
-        } else {
-            None
-        }
+    fn is_ctor_return(&self, i: usize) -> bool {
+        self.insn(i + 1)
+            .filter(|a| a.op == Op::IfFalse)
+            .and_then(|a| a.target)
+            .is_some_and(|t| self.op_at(self.idx(t)) == Some(Op::Return))
     }
 
     pub fn do_return(&mut self, v: Option<Expr>, out: &mut Vec<Stmt>) -> Flow {
@@ -1075,16 +1077,32 @@ impl<'a> Eng<'a> {
             }
             return;
         }
-        // the effect becomes a statement ahead of the pending values:
-        //   `b | (++b, a)`: the pending `b` keeps its old value
-        //   `c + (f(), c)`: `f` may change `c` (or anything but locals)
-        if opaque_effect(&v.e) {
-            self.spill_unstable(v.id, st, out);
-        }
-        for t in written_targets(&v.e) {
-            self.spill_readers(&t, v.id, st, out);
-        }
+        self.inside |= self.has_own_values(v.id, st);
         self.emit_effect(v.e, out);
+    }
+
+    /// Does an expression of this region still wait on the stack?
+    fn has_own_values(&self, id: u32, st: &Stack) -> bool {
+        let base = self.stack_base.min(st.len());
+        self.pure_depth == 0
+            && st[base..].iter().any(|v| {
+                v.id != id
+                    && !matches!(v.e, Expr::Internal(_))
+                    && !self.consumed.contains(&v.id)
+                    && !st[..base].iter().any(|b| b.id == v.id)
+            })
+    }
+
+    /// The effect `e` becomes a statement ahead of the pending values:
+    ///   `b | (++b, a)`: the pending `b` keeps its old value
+    ///   `c + (f(), c)`: `f` may change `c` (or anything but locals)
+    pub fn spill_before(&mut self, e: &Expr, st: &mut Stack, out: &mut Vec<Stmt>) {
+        if opaque_effect(e) {
+            self.spill_unstable(0, st, out);
+        }
+        for t in written_targets(e) {
+            self.spill_readers(&t, 0, st, out);
+        }
     }
 
     // ---------------------------------------------------------- stores --
@@ -1279,7 +1297,7 @@ impl<'a> Eng<'a> {
                 _ => {}
             }
         }
-        if self.pattern_store(Pattern::Target(Box::new(target.clone())), Some((&var, init)), &v, st) {
+        if self.pattern_store(Pattern::Target(Box::new(target.clone())), Some((&var, init)), &v) {
             return;
         }
         // x++ / ++x
@@ -1370,7 +1388,7 @@ impl<'a> Eng<'a> {
             self.loop_bind[slot] = Some(ForBinding { decl: None, pat: Pattern::Target(Box::new(target)) });
             return;
         }
-        if self.pattern_store(Pattern::Target(Box::new(target.clone())), None, &v, st) {
+        if self.pattern_store(Pattern::Target(Box::new(target.clone())), None, &v) {
             return;
         }
         if let Some(m) = self.mk_of(&v.e).cloned() {
@@ -1399,7 +1417,10 @@ impl<'a> Eng<'a> {
                 let id = self.new_id();
                 st[p] = SVal { e: upd, id };
             }
-            None => out.push(Stmt::Expr(upd)),
+            None => {
+                self.inside |= self.has_own_values(0, st);
+                out.push(Stmt::Expr(upd))
+            }
         }
     }
 
@@ -1414,6 +1435,7 @@ impl<'a> Eng<'a> {
             st[pos] = SVal { e, id: nid };
             return;
         }
+        self.inside |= self.has_own_values(id, st);
         out.push(Stmt::Expr(e));
     }
 
@@ -1439,6 +1461,8 @@ impl<'a> Eng<'a> {
             e if e.is_literal() => {}
             Expr::This | Expr::Func(_) | Expr::Unary(..) | Expr::Bin(..) | Expr::Logical(..) | Expr::Cond(..) => {}
             Expr::Array(_) | Expr::Template(..) | Expr::Seq(_) => {}
+            e if e.is_template_object() => {}
+            Expr::Raw(r) if r == TEMPLATE_OBJECT => {}
             _ => ok = false,
         });
         ok
@@ -1528,12 +1552,14 @@ impl<'a> Eng<'a> {
         // compound assignment `x = x op y` -> `x op= y`
         let (op, value) = compound(&target_expr, value);
         // the assignment becomes a statement ahead of the pending values
-        if !as_value {
-            if opaque_effect(&value) {
-                self.spill_unstable(id, st, out);
-            }
-            if let Some(t) = &target_expr {
-                self.spill_readers(t, id, st, out);
+        if !as_value && self.has_own_values(id, st) {
+            if decl.is_none() {
+                self.inside = true;
+            } else {
+                self.spill_before(&value, st, out);
+                if let Some(t) = &target_expr {
+                    self.spill_readers(t, id, st, out);
+                }
             }
         }
         if !as_value {
@@ -1556,6 +1582,7 @@ impl<'a> Eng<'a> {
         // assignment inline, `foo(x = bar())`)
         if is_var
             && self.pure_depth == 0
+            && !self.holding
             && self.stack_is_clean(&rest)
             && !written_targets(&value).iter().any(|t| rest.iter().any(|v| reads(&v.e, t)))
             && (!opaque_effect(&value) || rest.iter().all(|v| matches!(v.e, Expr::Internal(_)) || self.stable(&v.e)))
@@ -1794,8 +1821,7 @@ impl<'a> Eng<'a> {
     }
 
     /// If `v` is a destructuring element, record the store and return true.
-    pub fn pattern_store(&mut self, target: Pattern, var: Option<(&Var, bool)>, v: &SVal, st: &mut Stack) -> bool {
-        let _ = st;
+    pub fn pattern_store(&mut self, target: Pattern, var: Option<(&Var, bool)>, v: &SVal) -> bool {
         let (p, slot, default) = if let Some(x) = self.pattern_parent(&v.e) {
             x
         } else {

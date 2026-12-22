@@ -1123,6 +1123,7 @@ pub fn function_body(eng: &mut Eng, params: &mut [Param], body: &mut Vec<Stmt>) 
     if matches!(eng.role, Role::ClassCtor { .. }) && matches!(body.last(), Some(Stmt::Return(Some(Expr::This)))) {
         body.pop();
     }
+    fold_temporaries(&mut eng.uses_tmp, body);
     strip_tail_return(body);
     walk_blocks_mut(body, &mut |b| {
         continue_to_else(b);
@@ -1131,8 +1132,9 @@ pub fn function_body(eng: &mut Eng, params: &mut [Param], body: &mut Vec<Stmt>) 
         while_to_for(b, &mergeable);
         prefix_updates(b);
         merge_nested_ifs(b);
-        bool_contexts(b);
     });
+    // (the passes of an enclosing block still change the inner ones)
+    walk_blocks_mut(body, &mut |b| bool_contexts(b));
     // locals that are used but never declared
     let used = used_ids(body);
     let param_names: HashSet<String> = params.iter().flat_map(|p| super::exec::pattern_names(&p.pat)).collect();
@@ -1203,23 +1205,116 @@ fn strip_tail_return(body: &mut Vec<Stmt>) {
     }
 }
 
+/// The value of the statement `name = value;`.
+fn stored<'a>(s: &'a Stmt, name: &str) -> Option<&'a Expr> {
+    match s {
+        Stmt::Expr(Expr::Assign("", t, v)) => match &**t {
+            Pattern::Target(x) if is_id(x, name) => Some(v),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn is_id(e: &Expr, name: &str) -> bool {
+    matches!(e, Expr::Id(n) if n == name)
+}
+
+/// How often `name` occurs, assignments included.
+fn uses_of(body: &[Stmt], name: &str) -> usize {
+    let mut uses = 0;
+    visit_stmts(body, &mut |e| uses += usize::from(is_id(e, name)));
+    uses
+}
+
+/// Remove temporaries that hold a value for its next use only:
+///   `t = f(); if (t) { ... } t;` -> `if (f()) { ... }`
+///   `if (a) { t = b; } else { t = c; } return t;` -> `return` in both
+fn fold_temporaries(tmps: &mut Vec<String>, body: &mut Vec<Stmt>) {
+    for _ in 0..4 {
+        let before = tmps.len();
+        tmps.retain(|t| {
+            walk_blocks_mut(body, &mut |b| b.retain(|s| !matches!(s, Stmt::Expr(e) if is_id(e, t))));
+            if unread_tmp(body, t) {
+                return false;
+            }
+            let uses = uses_of(body, t);
+            let mut done = false;
+            walk_blocks_mut(body, &mut |b| done |= use_directly(b, t, uses) || return_directly(b, t, uses));
+            !done
+        });
+        if tmps.len() == before {
+            break;
+        }
+    }
+    walk_blocks_mut(body, &mut |b| {
+        for s in b {
+            if let Stmt::If(_, _, els) = s {
+                if els.as_ref().is_some_and(|e| e.is_empty()) {
+                    *els = None;
+                }
+            }
+        }
+    });
+}
+
+/// `t = e; if (t) ...` with no other use of `t`.
+fn use_directly(b: &mut Vec<Stmt>, t: &str, uses: usize) -> bool {
+    let tests = |c: &Expr| is_id(c, t) || matches!(c, Expr::Unary(UnOp::Not, x) if is_id(x, t));
+    let at = b.windows(2).position(|w| stored(&w[0], t).is_some() && matches!(&w[1], Stmt::If(c, ..) if tests(c)));
+    let Some(k) = at.filter(|_| uses == 2) else { return false };
+    if let (Stmt::Expr(Expr::Assign(_, _, v)), Stmt::If(c, ..)) = (b.remove(k), &mut b[k]) {
+        *c = if is_id(c, t) { *v } else { negate(*v) };
+    }
+    true
+}
+
+/// `return t` after an `if` whose branches end with the assignments to `t`.
+fn return_directly(b: &mut Vec<Stmt>, t: &str, uses: usize) -> bool {
+    fn ends(b: &[Stmt], t: &str) -> Option<usize> {
+        match b.last()? {
+            s if stored(s, t).is_some() => Some(1),
+            Stmt::If(_, x, Some(y)) => Some(ends(x, t)? + ends(y, t)?),
+            s => s.terminates().then_some(0),
+        }
+    }
+    fn rewrite(b: &mut Vec<Stmt>, t: &str) {
+        match b.last_mut() {
+            Some(Stmt::If(_, x, els @ Some(_))) => {
+                rewrite(x, t);
+                let mut y = els.take().unwrap_or_default();
+                rewrite(&mut y, t);
+                if block_names(&y).is_empty() {
+                    b.extend(y);
+                } else {
+                    *els = Some(y);
+                }
+            }
+            Some(s) if stored(s, t).is_some() => {
+                if let Stmt::Expr(Expr::Assign(_, _, v)) = std::mem::replace(s, Stmt::Return(None)) {
+                    *s = Stmt::Return(Some(*v));
+                }
+            }
+            _ => {}
+        }
+    }
+    let [before @ .., Stmt::Return(Some(e))] = b.as_slice() else { return false };
+    if !is_id(e, t) || !matches!(before.last(), Some(Stmt::If(..))) || ends(before, t) != Some(uses - 1) {
+        return false;
+    }
+    b.pop();
+    rewrite(b, t);
+    true
+}
+
 /// Is the temporary `name` only ever assigned?  Then its assignments
 /// become plain expression statements.
 fn unread_tmp(body: &mut Vec<Stmt>, name: &str) -> bool {
-    let is_store = |s: &Stmt| {
-        matches!(s, Stmt::Expr(Expr::Assign(op, t, _))
-            if op.is_empty() && matches!(&**t, Pattern::Target(x) if matches!(&**x, Expr::Id(n) if n == name)))
-    };
-    let mut uses = 0usize;
-    visit_stmts(body, &mut |e| {
-        if matches!(e, Expr::Id(n) if n == name) {
-            uses += 1;
-        }
-    });
+    let is_store = |s: &Stmt| stored(s, name).is_some();
     let mut stores = 0usize;
     let mut count = |b: &mut Vec<Stmt>| stores += b.iter().filter(|s| is_store(s)).count();
     walk_blocks_mut(body, &mut count);
-    if uses != stores {
+    if uses_of(body, name) != stores {
         return false;
     }
     let mut rewrite = |b: &mut Vec<Stmt>| {

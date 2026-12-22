@@ -316,14 +316,22 @@ impl Expr {
             Expr::Bin(BinOp::StrictEq | BinOp::StrictNeq, a, b) => a.is_pure() && b.is_pure(),
             Expr::Template(_, es) => es.iter().all(|e| e.is_pure()),
             Expr::Array(items) => items.iter().all(|e| e.as_ref().map_or(true, |e| e.is_pure())),
-            _ => false,
+            e => e.is_template_object(),
         }
+    }
+
+    /// The constant a tagged template passes to its function.
+    pub fn is_template_object(&self) -> bool {
+        matches!(self, Expr::Tagged(f, ..) if **f == Expr::Raw(TEMPLATE_OBJECT.into()))
     }
 
     pub fn is_literal(&self) -> bool {
         matches!(self, Expr::Undefined | Expr::Null | Expr::Bool(_) | Expr::Num(_) | Expr::BigInt(_) | Expr::Str(_))
     }
 }
+
+/// Stands for the function of a tagged template that is not called yet.
+pub const TEMPLATE_OBJECT: &str = "/*template*/";
 
 /// Logical negation with the usual simplifications.  Relational operators
 /// are not inverted (NaN makes `!(a < b)` differ from `a >= b`).

@@ -168,16 +168,34 @@ impl<'a> Eng<'a> {
         let mut st = st;
         let mut i = start;
         let mut guard = 0usize;
+        let mut held: Vec<Held> = Vec::new();
 
         loop {
             guard += 1;
             self.steps += 1;
             if i >= end || guard > 200_000 || self.steps > MAX_STEPS {
+                while held.last().is_some_and(|h| st.len() > h.height) {
+                    if !self.join_held(&mut held, &mut st) {
+                        break;
+                    }
+                }
+                self.flush_held(&mut held, &mut st, out);
                 break Some(st);
             }
             self.cur = i;
+            self.settle_held(i, end, &mut held, &mut st, out);
             let pending = self.impure_entries(&st, &inherited);
             let mark = out.len();
+            self.inside = false;
+            self.holding = !held.is_empty();
+            self.tested = match (self.code.insns[i].is_cond_jump(), i.checked_sub(1).and_then(|p| self.op_at(p))) {
+                (true, Some(Op::Dup)) => st.last().map(|v| v.id),
+                (true, Some(Op::IsUndefinedOrNull)) if i > 1 && self.op_at(i - 2) == Some(Op::Dup) => {
+                    st.iter().rev().nth(1).map(|v| v.id)
+                }
+                _ => None,
+            };
+            let tested = self.tested;
             // loops
             if !self.active_loops.contains(&i) {
                 if let Some(b) = self.find_backedge(i, end) {
@@ -202,7 +220,12 @@ impl<'a> Eng<'a> {
                 Some(f) => f,
                 None => self.step(i, end, &mut st, out),
             };
-            self.spill(&pending, mark, &mut st, out);
+            self.tested = tested;
+            if !self.hold(&pending, mark, &mut held, &mut st, out) {
+                let before = out.len();
+                self.flush_held(&mut held, &mut st, out);
+                self.spill(&pending, mark + out.len() - before, &mut st, out);
+            }
             match flow {
                 Flow::Next => i += 1,
                 Flow::Goto(n) => {
@@ -244,21 +267,107 @@ impl<'a> Eng<'a> {
         if pending.is_empty() || out.len() <= mark {
             return;
         }
-        // statements of the decompiler's own markers (counters of spread
-        // arguments, ...) are folded away later and do not count
-        let real = out[mark..].iter().any(|s| match s {
-            Stmt::Expr(e) => {
-                let mut internal = false;
-                super::passes::visit_expr(e, &mut |x| internal |= matches!(x, Expr::Internal(_)));
-                !internal && !e.is_pure()
-            }
-            // `var x;` ahead of an inline assignment does nothing
-            Stmt::Decl(_, ds) => ds.iter().any(|(_, init)| init.is_some()),
-            _ => true,
-        });
-        if real {
+        if has_effects(&out[mark..]) {
             self.spill_at(pending, mark, st, out);
         }
+    }
+
+    /// Statements emitted (at `mark` and after) in the middle of an
+    /// expression, `f(a(), (b(), c))`: hold their effects for a comma
+    /// expression.  Returns false if they stay statements.
+    fn hold(
+        &mut self,
+        pending: &[u32],
+        mark: usize,
+        held: &mut Vec<Held>,
+        st: &mut Stack,
+        out: &mut Vec<Stmt>,
+    ) -> bool {
+        if out.len() <= mark || !has_effects(&out[mark..]) {
+            return true;
+        }
+        let pending: Vec<u32> = pending.iter().copied().filter(|id| st.iter().any(|v| v.id == *id)).collect();
+        let last = held.last().map(|h| h.height);
+        let plain = |s: &Stmt| match s {
+            Stmt::Expr(_) => true,
+            Stmt::Decl(_, ds) => ds.iter().all(|(_, init)| init.is_none()),
+            _ => false,
+        };
+        if !(self.inside || !pending.is_empty() || !held.is_empty())
+            || last.is_some_and(|h| st.len() < h)
+            || !out[mark..].iter().all(plain)
+        {
+            return false;
+        }
+        let mut effects = Vec::new();
+        for s in out.split_off(mark) {
+            match s {
+                Stmt::Expr(e) => effects.push(e),
+                s => out.push(s),
+            }
+        }
+        match held.last_mut() {
+            Some(h) if h.height == st.len() => h.effects.extend(effects),
+            _ => held.push(Held { height: st.len(), at: mark, effects, pending }),
+        }
+        true
+    }
+
+    /// Before instruction `i`: a held effect joins the value that follows it
+    /// once that value is complete, when `i` also takes what lies below.
+    fn settle_held(&mut self, i: usize, end: usize, held: &mut Vec<Held>, st: &mut Stack, out: &mut Vec<Stmt>) {
+        if held.is_empty() {
+            return;
+        }
+        let ins = &self.code.insns[i];
+        // a folded condition leaves a jump to the next instruction
+        let control = ins.target.is_some_and(|t| t != self.code.pc_of(i + 1)) && !ins.is_cond_jump();
+        let leaves = ins.leaves();
+        if control || (!self.active_loops.contains(&i) && self.find_backedge(i, end).is_some()) {
+            return self.flush_held(held, st, out);
+        }
+        let rest = st.len().saturating_sub(stack_effect(ins).0 as usize);
+        while held.last().is_some_and(|h| rest < h.height) {
+            if !self.join_held(held, st) {
+                return self.flush_held(held, st, out);
+            }
+        }
+        if leaves {
+            self.flush_held(held, st, out);
+        }
+    }
+
+    /// `(effects, value)` for the last held effects, if there is a value.
+    fn join_held(&mut self, held: &mut Vec<Held>, st: &mut Stack) -> bool {
+        let Some(v) = held.last().and_then(|h| st.get(h.height)).cloned() else { return false };
+        let e = self.materialize(v.e);
+        if matches!(e, Expr::Internal(_)) {
+            return false;
+        }
+        let Some(h) = held.pop() else { return false };
+        let mut items = h.effects;
+        match e {
+            Expr::Seq(xs) => items.extend(xs),
+            e => items.push(e),
+        }
+        st[h.height] = self.sv(Expr::Seq(items));
+        true
+    }
+
+    /// Emit held effects as statements after all.
+    fn flush_held(&mut self, held: &mut Vec<Held>, st: &mut Stack, out: &mut Vec<Stmt>) {
+        let Some(at) = held.first().map(|h| h.at) else { return };
+        let after = out.split_off(at.min(out.len()));
+        for h in held.drain(..) {
+            self.spill_all(&h.pending, st, out);
+            let later = st.split_off(h.height.min(st.len()));
+            for e in h.effects {
+                self.spill_before(&e, st, out);
+                out.push(Stmt::Expr(e));
+            }
+            st.extend(later);
+        }
+        out.extend(after);
     }
 
     fn spill_all(&mut self, pending: &[u32], st: &mut Stack, out: &mut Vec<Stmt>) {
@@ -275,6 +384,14 @@ impl<'a> Eng<'a> {
             }
             let tmp = self.new_tmp();
             let e = self.materialize(v.e);
+            // `if (v) ...; use(v)`: test the temporary
+            if self.tested == Some(id) {
+                if let Some(Stmt::If(c, ..)) = out.get_mut(at) {
+                    let not = negate(e.clone());
+                    replace_expr(c, &e, &Expr::id(&tmp));
+                    replace_expr(c, &not, &negate(Expr::id(&tmp)));
+                }
+            }
             out.insert(at, assign_stmt(&tmp, e));
             at += 1;
             for x in st.iter_mut().filter(|x| x.id == id) {
@@ -441,8 +558,8 @@ impl<'a> Eng<'a> {
         let before = &self.code.insns[ai - 1];
         if before.leaves() {
             // X ends the function: `goto D` led to that instruction
-            let s1 = self.region_nested(ai, k, st.clone(), out)?;
-            self.region_nested(i + 1, ai, s1, out);
+            let s1 = self.region(ai, k, st.clone(), out)?;
+            self.region(i + 1, ai, s1, out);
             return Some(Flow::Stop);
         }
         if before.op != Op::Goto {
@@ -452,8 +569,8 @@ impl<'a> Eng<'a> {
         if d < self.pc(k + 1) && !self.jump_stmt_peek(d) {
             return None;
         }
-        let s1 = self.region_nested(ai, k, st.clone(), out)?;
-        let s2 = self.region_nested(i + 1, ai - 1, s1, out)?;
+        let s1 = self.region(ai, k, st.clone(), out)?;
+        let s2 = self.region(i + 1, ai - 1, s1, out)?;
         *st = s2;
         Some(self.after_relocated(d, k + 1, end, out))
     }
@@ -483,12 +600,6 @@ impl<'a> Eng<'a> {
             out.push(g);
         }
         Flow::Stop
-    }
-
-    /// Run a sub-region whose code is not part of a loop header search of
-    /// the enclosing region.
-    fn region_nested(&mut self, start: usize, end: usize, st: Stack, out: &mut Vec<Stmt>) -> Option<Stack> {
-        self.region(start, end, st, out)
     }
 
     // ---------------------------------------------------- conditionals --
@@ -690,6 +801,11 @@ impl<'a> Eng<'a> {
                 return f;
             }
         }
+        if let Some(v) = self.returned_logical(i, end, &c, st) {
+            st.pop();
+            self.push(st, v);
+            return Flow::Goto(end);
+        }
         self.consumed.insert(c.id);
         // In `(a ? b : (c && d)) ? x : y`, QuickJS threads the short
         // circuit in the last arm straight to y. Rejoin at the shared
@@ -871,6 +987,48 @@ impl<'a> Eng<'a> {
         }
     }
 
+    /// `return t ? (a && b) : c`: the short circuit goes to the shared
+    /// `return`, the right-hand side has one of its own:
+    ///   a; dup; if_false R; drop; b; return; (c) R: return
+    fn returned_logical(&mut self, i: usize, end: usize, c: &SVal, st: &Stack) -> Option<Expr> {
+        let ins = self.code.insns[i].clone();
+        let t = ins.target?;
+        let nullish = i > 1 && self.op_at(i - 1) == Some(Op::IsUndefinedOrNull);
+        if end < i + 4
+            || self.op_at(if nullish { i - 2 } else { i - 1 }) != Some(Op::Dup)
+            || self.op_at(i + 1) != Some(Op::Drop)
+            || self.op_at(end - 1) != Some(Op::Return)
+            || t < self.pc(end)
+            || !self.is_region_exit(t, end)
+            || self.op_at(self.idx(t)) != Some(Op::Return)
+        {
+            return None;
+        }
+        let v = st.last()?.clone();
+        let op = match (&c.e, ins.op) {
+            (Expr::Bin(BinOp::Eq, x, n), Op::IfFalse) if nullish && **n == Expr::Null && **x == v.e => LogOp::Nullish,
+            _ if nullish || v.id != c.id => return None,
+            (_, Op::IfFalse) => LogOp::And,
+            _ => LogOp::Or,
+        };
+        let base = st[..st.len() - 1].to_vec();
+        let snap = self.save();
+        self.exits.push((end - 1, t));
+        let rhs = self.try_pure(i + 2, end - 1, &base);
+        self.exits.pop();
+        match rhs {
+            Some(mut s) if s.len() == base.len() + 1 && same_ids(&s[..base.len()], &base) => {
+                let rhs = self.materialize(s.pop()?.e);
+                let lhs = self.materialize(v.e);
+                Some(logical_or_assign(op, lhs, rhs))
+            }
+            _ => {
+                self.restore(snap);
+                None
+            }
+        }
+    }
+
     /// See `cond_jump`: the join point of a then branch [j, tix) that does
     /// not fall through, entered at `i`.
     fn then_join(&self, i: usize, j: usize, tix: usize, end: usize) -> Option<(usize, u32)> {
@@ -944,6 +1102,7 @@ impl<'a> Eng<'a> {
         self.ctxs.iter().any(|c| {
             c.break_pc.is_some_and(|b| self.same_target(b, t))
                 || (c.is_loop && c.cont_pc.is_some_and(|b| self.same_target(b, t)))
+                || (c.is_loop && c.head_pc.is_some_and(|b| self.same_target(b, t)))
         })
     }
 
@@ -1127,7 +1286,7 @@ impl<'a> Eng<'a> {
         // the value tested is on top of the stack
         let v = st.pop()?;
         let mut s1 = st.clone();
-        let s1r = self.region_nested(a + 1, k, s1.clone(), out)?;
+        let s1r = self.region(a + 1, k, s1.clone(), out)?;
         s1 = s1r;
         let init = s1.pop()?;
         let init_e = self.materialize(init.e);
@@ -1147,10 +1306,10 @@ impl<'a> Eng<'a> {
         s2.push(nv);
         if ends {
             // X ends the function: `goto D` led to that instruction
-            self.region_nested(i + 1, a, s2, out);
+            self.region(i + 1, a, s2, out);
             return Some(Flow::Stop);
         }
-        let s3 = self.region_nested(i + 1, a - 1, s2, out)?;
+        let s3 = self.region(i + 1, a - 1, s2, out)?;
         *st = s3;
         Some(self.after_relocated(d, k + 1, end, out))
     }
@@ -1235,26 +1394,14 @@ impl<'a> Eng<'a> {
         let mut after = if back.op == Op::Goto { self.loop_handlers_end(h, b) } else { b + 1 };
         // code after the back jump that only the loop reaches, followed by
         // the loop exit (`switch (...) {...} break;` of flattened code)
-        let tail = if back.op == Op::Goto && !open && after == b + 1 {
-            // A switch whose cases all continue the loop still has a
-            // no-match path dropping the discriminant after the backedge.
-            if after < end
-                && self.op_at(after) == Some(Op::Drop)
-                && self.depth[after] == self.depth[h] + 1
-                && !self.jump_srcs[after].is_empty()
-                && self.jump_srcs[after].iter().all(|&s| s >= h && s < b)
-            {
-                Some(after + 1)
-            } else {
-                self.loop_tail(h, b)
-            }
-        } else {
+        let tail = if after != b + 1 {
             None
+        } else if let Some(e) = self.switch_past_backedge(h, b, end) {
+            Some(self.body_past_backedge(h, h, b, e, end).unwrap_or(e))
+        } else {
+            let own_exit = if back.op == Op::Goto && !open { self.loop_tail(h, b) } else { None };
+            own_exit.or_else(|| self.body_past_backedge(h, h, b, after, end))
         };
-        let tail = tail.or_else(|| {
-            let own_end = !open && after == b + 1;
-            own_end.then(|| self.body_past_backedge(h, h, b, after, end)).flatten()
-        });
         if let Some(t) = tail {
             after = t;
         }
@@ -1272,8 +1419,18 @@ impl<'a> Eng<'a> {
             self.do_while_loop(h, b, exit_pc, back.op == Op::IfTrue, st, out)
         };
         self.active_loops.pop();
-        let _ = end;
         r.map(|s| (after, s))
+    }
+
+    /// The last back jump `b` continues the loop out of a `switch`: its other
+    /// clauses, or just the `drop` of its value, follow.  Returns the end of
+    /// that switch.
+    fn switch_past_backedge(&self, h: usize, b: usize, end: usize) -> Option<usize> {
+        let d = self.depth[h];
+        let e = (b + 1..=end).find(|&k| k == end || self.depth[k] <= d)?;
+        let own = |k: usize| self.jump_srcs[k].iter().all(|&s| s >= h && s < e);
+        let entered = e > b + 1 && !self.jump_srcs[b + 1].is_empty();
+        (entered && self.code.insns[b].op == Op::Goto && (b + 1..e).all(own)).then_some(e)
     }
 
     /// The loop with header `h` and back jump `b` exits (header condition)
@@ -1328,6 +1485,7 @@ impl<'a> Eng<'a> {
         let own: std::collections::HashSet<i64> =
             insns[body..=b].iter().filter(|x| x.op == Op::SetLocUninitialized).map(|x| i64::from(x.arg)).collect();
         let mut e = from;
+        let mut handlers = 0;
         loop {
             let mut next = e;
             // jumps over the code after the back jump
@@ -1337,16 +1495,17 @@ impl<'a> Eng<'a> {
                     continue;
                 }
                 if x.op == Op::Catch {
-                    if self.idx(t) >= e {
-                        return None;
-                    }
+                    handlers = handlers.max(self.idx(t));
                     continue;
                 }
-                if self.idx(t) <= e
-                    || (e < insns.len() && self.same_target(self.pc(e), t))
-                    || self.jump_stmt_peek(t)
-                    || self.lands_on_return(t)
-                {
+                if self.idx(t) <= e || (e < insns.len() && self.same_target(self.pc(e), t)) || self.lands_on_return(t) {
+                    continue;
+                }
+                // the exit of a loop that ends the body of another one leads
+                // to the next round of that one (unless another `break`
+                // shows where this one ends)
+                let breaks = e < insns.len() && self.jump_srcs[e].iter().any(|&s| s >= h && s < e);
+                if self.jump_stmt_peek(t) && (breaks || !self.is_region_exit(t, end) || end - e > 64) {
                     continue;
                 }
                 let ti = if self.is_region_exit(t, end) { end } else { self.idx(t) };
@@ -1360,7 +1519,7 @@ impl<'a> Eng<'a> {
             }
             // uses of the variables the body declares
             for k in e..end {
-                if self.jump_srcs[k].iter().any(|&s| s < h || s >= k) {
+                if self.jump_srcs[k].iter().any(|&s| s < h || s >= end) {
                     break;
                 }
                 let x = &insns[k];
@@ -1368,7 +1527,11 @@ impl<'a> Eng<'a> {
                     x.op,
                     Op::GetLoc | Op::GetLocCheck | Op::PutLoc | Op::PutLocCheck | Op::SetLoc | Op::SetLocCheck
                 );
-                if uses && own.contains(&i64::from(x.arg)) {
+                let var = match x.op {
+                    Op::MakeLocRef => Some(i64::from(x.arg2)),
+                    _ => uses.then_some(i64::from(x.arg)),
+                };
+                if var.is_some_and(|v| own.contains(&v)) {
                     let stop = (k..end).find(|&q| insns[q].leaves() || self.depth.get(q + 1) == self.depth.get(h));
                     next = next.max(stop.map_or(end, |q| q + 1));
                 }
@@ -1379,7 +1542,7 @@ impl<'a> Eng<'a> {
             e = next;
         }
         let closed = (b + 1..e).all(|k| self.jump_srcs[k].iter().all(|&s| s >= h && s < e));
-        (e > from && e <= end && closed).then_some(e)
+        (e > from && e <= end && e > handlers && closed).then_some(e)
     }
 
     /// `for (...; ; UPDATE) BODY`: without a test, the update stays before
@@ -1582,11 +1745,11 @@ impl<'a> Eng<'a> {
     /// Is `u` just the exit of a nested loop that ends right before it
     /// (`for (...) { for (...) {} X; }`)?  Every jump to it comes from
     /// inside that loop: it is no `continue` target.
-    fn nested_loop_exit(&self, u: usize) -> bool {
+    fn nested_loop_exit(&self, h: usize, u: usize) -> bool {
         let Some(prev) = u.checked_sub(1).map(|p| &self.code.insns[p]) else { return false };
         let Some(t) = prev.target.filter(|&t| prev.op == Op::Goto && t < prev.pc) else { return false };
         let h2 = self.idx(t);
-        !self.jump_srcs[u].is_empty() && self.jump_srcs[u].iter().all(|&s| s >= h2 && s < u)
+        h2 >= h && !self.jump_srcs[u].is_empty() && self.jump_srcs[u].iter().all(|&s| s >= h2 && s < u)
     }
 
     /// Find a for-loop update region [u, b).
@@ -1600,7 +1763,7 @@ impl<'a> Eng<'a> {
         for k in body_start..b {
             if let Some(t) = self.code.insns[k].target {
                 let ti = self.idx(t);
-                if ti > body_start && ti < b && t > self.code.insns[k].pc && !self.nested_loop_exit(ti) {
+                if ti > body_start && ti < b && t > self.code.insns[k].pc && !self.nested_loop_exit(h, ti) {
                     cands.push(ti);
                 }
             }
@@ -1886,7 +2049,8 @@ impl<'a> Eng<'a> {
             let entered = self.jump_srcs[t].iter().any(|&j| j >= h && j < t);
             let straight =
                 (t..c).all(|k| self.code.insns[k].target.is_none() && (k == t || self.jump_srcs[k].is_empty()));
-            if !entered || !straight {
+            let continues = self.jump_srcs[c].iter().any(|&j| j >= h && j < t);
+            if !entered || !straight || continues {
                 break;
             }
             let snap = self.save();
@@ -2198,7 +2362,7 @@ impl<'a> Eng<'a> {
             Op::ArrayFrom if ins.arg == 0 => self.array_rest(i, st),
             Op::GetVarRef | Op::GetVarRefCheck | Op::GetLoc | Op::GetLocCheck => self.fields_init_call(i),
             Op::Dup => self.switch_op(i, end, st, out),
-            Op::PushThis if i == 0 && self.role == Role::Module => self.module_prologue(end, st, out),
+            Op::PushThis if i == 0 && self.role == Role::Module => self.module_prologue(st, out),
             Op::CallMethod => self.static_init_call(&ins, st),
             _ => None,
         }
@@ -2227,14 +2391,13 @@ impl<'a> Eng<'a> {
     }
 
     /// `push_this; if_false L; <hoisted definitions>; return_undef; L:`
-    fn module_prologue(&mut self, end: usize, st: &mut Stack, out: &mut Vec<Stmt>) -> Option<Flow> {
+    fn module_prologue(&mut self, st: &mut Stack, out: &mut Vec<Stmt>) -> Option<Flow> {
         let x = self.insn(1)?.clone();
         if x.op != Op::IfFalse {
             return None;
         }
         let l = self.idx(x.target?);
         let _ = self.region(2, l, st.clone(), out);
-        let _ = end;
         Some(Flow::Goto(l))
     }
 
@@ -2782,6 +2945,32 @@ impl<'a> Eng<'a> {
         self.exits.pop();
         r
     }
+}
+
+/// Effects of an expression statement found inside an expression.
+struct Held {
+    /// Position on the stack of the value that follows.
+    height: usize,
+    /// Where they would stand as statements.
+    at: usize,
+    effects: Vec<Expr>,
+    /// Values below, evaluated before them.
+    pending: Vec<u32>,
+}
+
+/// Do these statements do anything?  Those of the decompiler's own markers
+/// (counters of spread arguments, ...) are folded away later.
+fn has_effects(stmts: &[Stmt]) -> bool {
+    stmts.iter().any(|s| match s {
+        Stmt::Expr(e) => {
+            let mut internal = false;
+            super::passes::visit_expr(e, &mut |x| internal |= matches!(x, Expr::Internal(_)));
+            !internal && !e.is_pure()
+        }
+        // `var x;` ahead of an inline assignment does nothing
+        Stmt::Decl(_, ds) => ds.iter().any(|(_, init)| init.is_some()),
+        _ => true,
+    })
 }
 
 /// Label only breaks owned by this loop. Nested switches and loops own theirs.

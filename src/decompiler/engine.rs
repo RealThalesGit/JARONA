@@ -159,6 +159,12 @@ pub struct Eng<'a> {
     /// Stack depth on entry to the region being decompiled: the values
     /// below it belong to an enclosing region.
     pub stack_base: usize,
+    /// The last instruction left an effect in the middle of an expression.
+    pub inside: bool,
+    /// Effects wait for the value that follows them in an expression.
+    pub holding: bool,
+    /// The value tested by this conditional jump and kept on the stack.
+    pub tested: Option<u32>,
     /// `cond_chain` may take operands with statements (`a || (x(), b)`).
     pub seq_operands: bool,
     /// Targets of the unstructured jumps emitted so far.
@@ -206,6 +212,7 @@ impl<'a> Eng<'a> {
         rewrite_delete_optional(&mut code);
         rewrite_value_tests(&mut code);
         rewrite_moved_sources(&mut code);
+        rewrite_yields(&mut code);
         let n = code.insns.len();
         let mut jump_srcs = vec![Vec::new(); n + 1];
         let mut uninitialized = HashSet::new();
@@ -254,6 +261,9 @@ impl<'a> Eng<'a> {
             active_loops: Vec::new(),
             pure_depth: 0,
             stack_base: 0,
+            inside: false,
+            holding: false,
+            tested: None,
             seq_operands: false,
             gotos: Vec::new(),
             declared: vec![false; f.vardefs.len()],
@@ -737,7 +747,7 @@ impl<'a> Eng<'a> {
                 let cooked: Vec<Expr> = items.iter().map(|x| self.value_expr(x)).collect();
                 // Represented as an array; the call site turns it into a
                 // tagged template.
-                Expr::Tagged(Box::new(Expr::Raw("/*template*/".into())), raw_strs, cooked)
+                Expr::Tagged(Box::new(Expr::Raw(TEMPLATE_OBJECT.into())), raw_strs, cooked)
             }
             Value::Object(props) => Expr::Object(
                 props
@@ -865,7 +875,41 @@ fn rewrite_moved_sources(code: &mut Code) {
         code.insns[x..=at].rotate_left(a - x);
         // `goto X` now leads to the next instruction
         code.insns.remove(x + (at - a));
+        // and so does `goto A`
+        let (skip, next) = (code.insns[x - 1].pc, code.insns[x].pc);
+        if code.insns[x - 1].op == Op::Goto && code.insns[x - 1].target == Some(next) {
+            for i in &mut code.insns {
+                i.target = i.target.map(|t| if t == skip { next } else { t });
+            }
+            code.insns.remove(x - 1);
+        }
         k = x;
+    }
+}
+
+/// `c ? (yield a) : b`: the jump over the code for `return()` goes on to the
+/// end of the conditional.  Leave that code out:
+///   `yield; if_false J; ...; return_async` -> `yield; drop; goto J`
+fn rewrite_yields(code: &mut Code) {
+    for i in 0..code.insns.len().saturating_sub(2) {
+        let test = &code.insns[i + 1];
+        if !matches!(code.insns[i].op, Op::Yield | Op::YieldStar) || test.op != Op::IfFalse {
+            continue;
+        }
+        let Some(t) = test.target else { continue };
+        let Some(r) = (i + 2..code.insns.len()).find(|&k| code.insns[k].op == Op::ReturnAsync) else { continue };
+        if t <= code.pc_of(r + 1) {
+            continue;
+        }
+        code.insns[i + 1].op = Op::Drop;
+        for x in &mut code.insns[i + 1..=r] {
+            x.target = None;
+        }
+        for x in &mut code.insns[i + 2..r] {
+            x.op = Op::Nop;
+        }
+        code.insns[r].op = Op::Goto;
+        code.insns[r].target = Some(t);
     }
 }
 
