@@ -183,6 +183,8 @@ impl<'a> Eng<'a> {
                 break Some(st);
             }
             self.cur = i;
+            // (the value of a `for of` round is taken off first)
+            self.stack_base = self.stack_base.min(st.len());
             self.settle_held(i, end, &mut held, &mut st, out);
             let pending = self.impure_entries(&st, &inherited);
             let mark = out.len();
@@ -931,7 +933,12 @@ impl<'a> Eng<'a> {
                 let gotos = |k: usize| {
                     self.jump_srcs[k].iter().any(|&s| s >= j && s + 1 < tix && self.code.insns[s].op == Op::Goto)
                 };
-                if (a..b).any(gotos) {
+                // `if (c) { ...; if (d) continue; } y();`: the inner test goes
+                // on to `y`, past a jump that leaves the round
+                let last = self.code.insns[tix - 1].target;
+                let goes_on = last.is_some_and(|t| self.jump_stmt_peek(t))
+                    && self.jump_srcs[a].iter().any(|&s| s >= j && s + 1 < tix && self.code.insns[s].is_cond_jump());
+                if goes_on || (a..b).any(gotos) {
                     else_range = None;
                 }
             }
@@ -1482,8 +1489,6 @@ impl<'a> Eng<'a> {
     /// body from `body` on ends, if that is later than `from`.
     fn body_past_backedge(&self, h: usize, body: usize, b: usize, from: usize, end: usize) -> Option<usize> {
         let insns = &self.code.insns;
-        let own: std::collections::HashSet<i64> =
-            insns[body..=b].iter().filter(|x| x.op == Op::SetLocUninitialized).map(|x| i64::from(x.arg)).collect();
         let mut e = from;
         let mut handlers = 0;
         loop {
@@ -1518,6 +1523,11 @@ impl<'a> Eng<'a> {
                 }
             }
             // uses of the variables the body declares
+            let own: std::collections::HashSet<i64> = insns[body..e.max(b + 1)]
+                .iter()
+                .filter(|x| x.op == Op::SetLocUninitialized)
+                .map(|x| i64::from(x.arg))
+                .collect();
             for k in e..end {
                 if self.jump_srcs[k].iter().any(|&s| s < h || s >= end) {
                     break;
@@ -1535,6 +1545,10 @@ impl<'a> Eng<'a> {
                     let stop = (k..end).find(|&q| insns[q].leaves() || self.depth.get(q + 1) == self.depth.get(h));
                     next = next.max(stop.map_or(end, |q| q + 1));
                 }
+            }
+            // `return a ??= v`: still in the middle of an expression
+            if next == e && e > from && e < end && self.depth[e] > self.depth[h] {
+                next = (e..end).find(|&q| insns[q].leaves() || self.depth[q + 1] == self.depth[h]).map_or(e, |q| q + 1);
             }
             if next == e {
                 break;
@@ -2204,7 +2218,7 @@ impl<'a> Eng<'a> {
                         || (t..c).any(|k| {
                             let x = &self.code.insns[k];
                             x.is_cond_jump()
-                                && x.target == Some(exit_pc)
+                                && x.target.is_some_and(|t| self.same_target(t, exit_pc))
                                 && self.self_contained(t, k)
                                 && self.self_contained(k + 1, b)
                         })))
@@ -2226,6 +2240,16 @@ impl<'a> Eng<'a> {
             && self.code.insns[b].op != Op::Goto
         {
             self.warn("loop condition not recovered");
+        }
+        // `if (!a) break; ... while (b)` in the condition itself: `a && b`
+        let (mut cond, mut cond_stmts) = (cond, cond_stmts);
+        while let (Some(_), Some(Stmt::If(_, then, None))) = (&cond, cond_stmts.last()) {
+            if !matches!(then[..], [Stmt::Break(None)]) {
+                break;
+            }
+            if let (Some(b), Some(Stmt::If(a, ..))) = (cond.take(), cond_stmts.pop()) {
+                cond = Some(Expr::Logical(LogOp::And, Box::new(negate_cond(a)), Box::new(b)));
+            }
         }
         // variables declared in the body cannot be used in the condition
         let body_decls: Vec<String> = (0..self.declared.len())

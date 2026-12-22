@@ -600,14 +600,19 @@ impl<'a> Eng<'a> {
 
     // --------------------------------------------------- stack depths --
 
+    /// Values on the stack before each instruction (-1: not reached).
+    ///
+    /// `nip_catch` (a `return` out of `try` or `for of`) also discards what
+    /// lies above the catch offset, such as the value of a `switch`: keep
+    /// track of where those offsets are.
     fn compute_depth(&self) -> Vec<i32> {
         let n = self.code.insns.len();
         let mut depth = vec![-1i32; n + 1];
         if n == 0 {
             return depth;
         }
-        let mut work = vec![(0usize, 0i32)];
-        while let Some((i, d)) = work.pop() {
+        let mut work = vec![(0usize, 0i32, Vec::<i32>::new())];
+        while let Some((i, d, mut catches)) = work.pop() {
             if i > n || depth[i] != -1 {
                 continue;
             }
@@ -617,7 +622,19 @@ impl<'a> Eng<'a> {
             }
             let ins = &self.code.insns[i];
             let (pop, push) = stack_effect(ins);
-            let after = (d - pop).max(0) + push;
+            let mut after = (d - pop).max(0) + push;
+            while catches.last().is_some_and(|&c| c >= d) {
+                catches.pop();
+            }
+            match (ins.op, catches.last_mut()) {
+                (Op::NipCatch, Some(c)) => after = *c + 1,
+                // iter next catch ... ret -> ret iter next catch
+                (Op::IteratorCloseReturn, Some(c)) => {
+                    *c += 1;
+                    after = *c + 1;
+                }
+                _ => {}
+            }
             if let Some(t) = ins.target {
                 let ti = self.code.index_of(t);
                 let td = match ins.op {
@@ -628,7 +645,7 @@ impl<'a> Eng<'a> {
                     Op::WithGetVar | Op::WithGetRef | Op::WithGetRefUndef | Op::WithMakeRef => after,
                     _ => after,
                 };
-                work.push((ti, td.max(0)));
+                work.push((ti, td.max(0), catches.clone()));
             }
             let falls = !matches!(
                 ins.op,
@@ -643,7 +660,10 @@ impl<'a> Eng<'a> {
                     | Op::TailCallMethod
             );
             if falls {
-                work.push((i + 1, after));
+                if matches!(ins.op, Op::Catch | Op::ForOfStart | Op::ForAwaitOfStart) {
+                    catches.push(after - 1);
+                }
+                work.push((i + 1, after, catches));
             }
         }
         depth
