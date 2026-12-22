@@ -18,7 +18,7 @@ def check(seed):
     with tempfile.TemporaryDirectory(dir=output) as tmp:
         cwd = Path(tmp)
         source = cwd / "input.js"
-        source.write_text(generator(seed).program())
+        source.write_text(directive + generator(seed).program())
         stage = "original"
         try:
             def run(*cmd):
@@ -30,7 +30,7 @@ def check(seed):
                 status = "original_error"
             else:
                 stage = "compile"
-                compiled = run(qjsc, "-c", "-o", "input.c", source.name)
+                compiled = run(qjsc, *strip_option, "-c", "-o", "input.c", source.name)
                 if compiled.returncode:
                     status = "compile_error"
                 else:
@@ -65,10 +65,19 @@ if __name__ == "__main__":
     parser.add_argument("--binary", type=Path, default=Path("target/release/jarona-decompile"))
     parser.add_argument("--count", type=int, default=7200)
     parser.add_argument("--jobs", type=int, default=4)
+    parser.add_argument("--strip", action="store_true", help="compile without debug information")
     args = parser.parse_args()
     generator = runpy.run_path(str(args.generator))["G"]
     qjs, qjsc = (args.quickjs.resolve() / tool for tool in ("qjs", "qjsc"))
     binary = args.binary.resolve()
+    directive, strip_option = "", []
+    if args.strip:
+        # QuickJS 2025 replaced the directive by an option of qjsc
+        usage = subprocess.run([qjsc, "-h"], capture_output=True, text=True)
+        if "\n-s " in usage.stdout + usage.stderr:
+            strip_option = ["-s"]
+        else:
+            directive = '"use strip";'
     Path("target").mkdir(exist_ok=True)
     output = Path(tempfile.mkdtemp(prefix="roundtrip-", dir="target")).resolve()
     print(output, flush=True)

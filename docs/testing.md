@@ -12,6 +12,11 @@ QJS_DIR=/path/to/quickjs cargo test --test behaviour
 # 7,200 deterministic programs (seeds 0..7199), using the release binary.
 # Saves results.json and failing examples under target/roundtrip-*/.
 python3 tests/roundtrip.py tests/generate_program.py /path/to/quickjs
+# The same in the style of bundled scripts: classes, generators, async,
+# destructuring, closures (--strip: without debug information).
+python3 tests/roundtrip.py tests/generate_modern.py /path/to/quickjs [--strip]
+# Shrink a failing example to a few lines.
+python3 tests/reduce.py target/roundtrip-xxxx/123/input.js /path/to/quickjs
 QJS_DIR=/path/to/quickjs sh tests/run-behaviour.sh   # every fixture
 QJS_DIR=/path/to/quickjs sh tests/run-modules.sh     # multi-module projects
 QJS_DIR=/path/to/quickjs sh tests/run-sanitize.sh    # binding sanitization

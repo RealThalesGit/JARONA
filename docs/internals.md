@@ -83,6 +83,8 @@ tests/
 ├── scan.rs              programs found inside a memory dump
 ├── compat/              byte code of other QuickJS and Frida releases
 ├── roundtrip.py         round trip of random programs
+├── generate_*.py       generators of those programs
+├── reduce.py            shrinks a failing program
 ├── run-heap.sh          --heap against live qjs processes (64/32-bit)
 ├── run-versions.sh      round trip through several QuickJS releases
 └── *.sh                 the shell test runners
