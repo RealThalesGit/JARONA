@@ -56,3 +56,36 @@ pub fn parse_qjsc_c_source(buf: &[u8]) -> Option<Vec<u8>> {
 pub fn find_embedded_payload(buf: &[u8]) -> Option<usize> {
     value::first_embedded(buf, None).map(|found| found.offset)
 }
+
+/// Is `file` a function dumped by Duktape 2.x, the engine of Frida before
+/// 14.0?  The marker is followed by big-endian counts (instructions,
+/// constants, functions), the registers and arguments (16 bits each) and
+/// the first and last line.
+pub fn is_duktape(file: &[u8]) -> bool {
+    let u32_at = |k: usize| file.get(k..k + 4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize);
+    let (Some(code), Some(consts), Some(funcs), Some(first), Some(last)) =
+        (u32_at(1), u32_at(5), u32_at(9), u32_at(17), u32_at(21))
+    else {
+        return false;
+    };
+    file[0] == 0xbf
+        && code > 0
+        && code <= file.len() / 4
+        && consts <= file.len() / 5
+        && funcs <= file.len() / 29
+        && first <= last
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn duktape_is_recognised() {
+        let mut f = vec![0xbf, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 11, 0, 0, 0, 0, 0, 1, 0, 0, 0, 9];
+        f.resize(80, 0);
+        assert!(super::is_duktape(&f));
+        assert!(!super::is_duktape(&f[..20]));
+        f[1] = 0xff;
+        assert!(!super::is_duktape(&f));
+        assert!(!super::is_duktape(b""));
+    }
+}

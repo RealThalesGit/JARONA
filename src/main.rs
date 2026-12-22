@@ -140,6 +140,12 @@ fn run(cli: Cli) -> Result<(), String> {
     if cli.scan {
         return scan(&cli, &file, force);
     }
+    if !cli.heap && bytecode::is_duktape(&file) {
+        return Err(format!(
+            "{}: this is Duktape byte code (Frida before 14.0), not QuickJS: it is not supported",
+            path.display()
+        ));
+    }
     if cli.heap {
         return heap(&cli, file);
     }

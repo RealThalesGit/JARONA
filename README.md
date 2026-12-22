@@ -89,7 +89,8 @@ cargo build --release --locked
 | 16.2.2 to 17.23 | 2024 |
 | 17.24 and later | 2026 |
 
-QuickJS-NG is a different format and is not supported. If a file fits no
+QuickJS-NG is a different format and is not supported. Neither is Duktape,
+which Frida used before 14.0; JARONA recognises it and says so. If a file fits no
 known release, JARONA prints a warning.
 
 ## Documentation
