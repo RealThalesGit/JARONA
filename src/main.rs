@@ -7,6 +7,7 @@ use std::process::ExitCode;
 
 use clap::Parser;
 
+use jarona::bytecode::heap::{is_frida_runtime, Image};
 use jarona::bytecode::{self, Flavor};
 use jarona::{decompiler, disasm};
 
@@ -154,11 +155,11 @@ fn run(cli: Cli) -> Result<(), String> {
     let mut added = None;
     if cli.runtime {
         let Ok(prog) = bytecode::value::parse_program(&file, force) else {
-            let img = runtime(&cli, &file, None)?;
-            return report_heap(&cli, &img);
+            let images = runtime(&cli, &file, None)?;
+            return report_heap(&cli, &images);
         };
         added = Some(match runtime(&cli, &file, Some(prog.atoms.flavor)) {
-            Ok(img) => memory_only(&cli, &img, &bytecode::heap::fingerprints(&prog)),
+            Ok(images) => memory_only(&cli, &images, &bytecode::heap::fingerprints(&prog)),
             Err(e) => {
                 eprintln!("warning: {e}\nwarning: nothing was read from memory: the output holds only the file");
                 String::new()
@@ -303,12 +304,6 @@ fn scan(cli: &Cli, file: &[u8], force: Option<Flavor>) -> Result<(), String> {
     Ok(())
 }
 
-/// Frida's own runtime scripts, loaded into every script's runtime.
-fn is_frida_runtime(file: &str) -> bool {
-    let f = file.trim_start_matches('/');
-    f.starts_with('_') || f.starts_with("frida/")
-}
-
 /// tools/frida-dump.js itself (recognised by its log message; each
 /// Frida script has a runtime, so an atom table of its own).
 fn is_dump_script(prog: &bytecode::value::Program) -> bool {
@@ -323,14 +318,14 @@ fn heap(cli: &Cli, file: Vec<u8>) -> Result<(), String> {
         PathBuf::from(p)
     });
     let map = std::fs::read_to_string(&map_path).map_err(|e| format!("{}: {e}", map_path.display()))?;
-    let img = bytecode::heap::Image::from_dump(file, &map).map_err(|e| format!("{}: {e}", map_path.display()))?;
-    report_heap(cli, &img)
+    let img = Image::from_dump(file, &map).map_err(|e| format!("{}: {e}", map_path.display()))?;
+    report_heap(cli, &[img])
 }
 
 /// `--runtime`: load the script in a Frida runtime, then read its memory.
 /// The release follows `flavor`, the script's atom set; source text (`None`)
 /// runs anywhere.
-fn runtime(cli: &Cli, file: &[u8], flavor: Option<Flavor>) -> Result<bytecode::heap::Image, String> {
+fn runtime(cli: &Cli, file: &[u8], flavor: Option<Flavor>) -> Result<Vec<Image>, String> {
     let local_gadget = cli.gadget.as_ref().is_some_and(|g| std::path::Path::new(g).is_file());
     if flavor.is_none() && !local_gadget {
         if file.first().is_some_and(|&b| b < 9) {
@@ -367,26 +362,25 @@ fn runtime(cli: &Cli, file: &[u8], flavor: Option<Flavor>) -> Result<bytecode::h
     if console.len() > 40 {
         eprintln!("[script] ... ({} more lines)", console.len() - 40);
     }
-    Ok(run.image)
+    Ok(run.images)
 }
 
-fn no_runtime(img: &bytecode::heap::Image) -> String {
+fn no_runtime(images: &[Image]) -> String {
     let what = "no QuickJS runtime this tool knows in the memory read";
-    if img.note.is_empty() {
-        what.into()
-    } else {
-        format!("{what}: {}", img.note)
+    match images.last() {
+        Some(img) if !img.note.is_empty() => format!("{what}: {}", img.note),
+        _ => what.into(),
     }
 }
 
 /// The code in memory that a script's file does not hold: what it
 /// decrypted, downloaded or evaluated.
-fn memory_only(cli: &Cli, img: &bytecode::heap::Image, known: &HashSet<u64>) -> String {
-    let scan = bytecode::heap::recover_unknown(img, known);
+fn memory_only(cli: &Cli, images: &[Image], known: &HashSet<u64>) -> String {
+    let scan = bytecode::heap::recover_all(images, known);
     let empty = scan.runtimes == 0;
     let (out, shown) = heap_text(cli, scan, true);
     if empty {
-        eprintln!("warning: {}", no_runtime(img));
+        eprintln!("warning: {}", no_runtime(images));
         eprintln!("warning: nothing was read from memory: the output holds only the file");
         return String::new();
     }
@@ -398,10 +392,14 @@ fn memory_only(cli: &Cli, img: &bytecode::heap::Image, known: &HashSet<u64>) -> 
 }
 
 /// Print the scripts recovered from a memory image (`--heap`, `--runtime`).
-fn report_heap(cli: &Cli, img: &bytecode::heap::Image) -> Result<(), String> {
-    let scan = bytecode::heap::recover(img);
+fn report_heap(cli: &Cli, images: &[Image]) -> Result<(), String> {
+    let scan = bytecode::heap::recover_all(images, &HashSet::new());
     if scan.runtimes == 0 {
-        return Err(no_runtime(img));
+        return Err(no_runtime(images));
+    }
+    let lost = |p: &bytecode::heap::Recovered| !p.complete && !is_frida_runtime(&p.file);
+    if cli.runtime && !scan.programs.iter().any(|p| p.complete) && scan.programs.iter().any(lost) {
+        eprintln!("info: the top level ended before it could be read: running this again may catch it");
     }
     let (out, shown) = heap_text(cli, scan, false);
     write_output(cli, &out)?;

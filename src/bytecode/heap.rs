@@ -19,8 +19,8 @@ use std::hash::{Hash, Hasher};
 use super::jsstring::JsString;
 use super::opcodes::{score_walk, Dialect, Era, Fmt};
 use super::value::{
-    AtomTable, ClosureVar, DebugInfo, Flavor, FuncFlags, Function, Program, Value, VarDef, ATOM_TAG_INT, CLOSURE_ARG,
-    CLOSURE_LOCAL, CLOSURE_REF, MAX_BYTECODE_LEN, MAX_CPOOL, MAX_STRING_LEN,
+    AtomTable, ClosureVar, DebugInfo, Flavor, FuncFlags, Function, Module, Program, Value, VarDef, ATOM_TAG_INT,
+    CLOSURE_ARG, CLOSURE_LOCAL, CLOSURE_REF, MAX_BYTECODE_LEN, MAX_CPOOL, MAX_STRING_LEN,
 };
 
 /// One mapped range of the image.
@@ -33,6 +33,7 @@ struct Seg {
 }
 
 /// A memory image: the bytes of a dump plus the address of each range.
+#[derive(Clone)]
 pub struct Image {
     data: Vec<u8>,
     segs: Vec<Seg>,
@@ -83,7 +84,7 @@ impl Image {
     }
 
     /// Bytes of memory held.
-    #[cfg(unix)]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     pub(crate) fn len(&self) -> usize {
         self.data.len()
     }
@@ -345,7 +346,28 @@ struct Reader<'a> {
     runtimes: HashMap<u64, Option<Runtime>>,
 }
 
-impl Reader<'_> {
+impl<'a> Reader<'a> {
+    fn new(img: &'a Image, q2026: bool, msvc: bool) -> Reader<'a> {
+        Reader { img, l: Layout::new(img.ptr, q2026, msvc), runtimes: HashMap::new() }
+    }
+
+    /// Every function object of the image, by address.
+    fn functions(&mut self) -> HashMap<u64, RawFunc> {
+        let mut raw = HashMap::new();
+        let img = self.img;
+        for s in img.segs.iter().filter(|s| s.writable) {
+            let mut off = 0;
+            while off + self.l.size <= s.len {
+                let a = s.addr + off;
+                if let Some(f) = self.probe(a).and_then(|rt| self.read_func(a, rt)) {
+                    raw.insert(a, f);
+                }
+                off += 8;
+            }
+        }
+        raw
+    }
+
     /// The runtime of a context, if its atom array is recognised.
     fn runtime(&mut self, rt: u64) -> Option<&Runtime> {
         if !self.runtimes.contains_key(&rt) {
@@ -918,10 +940,91 @@ fn synthetic_root(funcs: Vec<(u64, Function)>, atoms: &mut AtomTable, d: Dialect
     }
 }
 
-/// Find every function object in `img` and rebuild one program per script.
-///
-/// The layouts tried: QuickJS 2024 and earlier, then 2026, each as built by
+/// The layouts to try: QuickJS 2024 and earlier, then 2026, each as built by
 /// GCC/Clang (Linux, Android, macOS) and by MSVC (the Windows gadgets).
+const LAYOUTS: [(bool, bool); 4] = [(false, false), (true, false), (false, true), (true, true)];
+
+/// Is `file` part of Frida's own runtime?
+pub fn is_frida_runtime(file: &str) -> bool {
+    let f = file.trim_start_matches('/');
+    f.starts_with('_') || f.starts_with("frida/")
+}
+
+/// Is `f`, called `name`, the top level of a script or module?  Stripped
+/// ones have no name, but unlike functions no parameter list either.
+fn is_top_level(f: &Function, name: &str) -> bool {
+    let unnamed = || name.is_empty() && !f.flags.has_simple_parameter_list && !f.flags.has_prototype;
+    f.arg_count == 0 && (name == "<eval>" || unnamed())
+}
+
+/// A module's top level starts with `if (this) return;` to only create its
+/// functions first, and owns its variables.
+fn is_module(f: &Function) -> bool {
+    let is = |pc: usize, names: &[&str]| f.bytecode.get(pc).is_some_and(|&b| names.contains(&f.dialect.info(b).name));
+    is(0, &["push_this"]) && is(1, &["if_false", "if_false8"]) && f.closure_vars.iter().any(|v| v.is_local)
+}
+
+/// The code of scripts (not Frida's own) in an image.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TopLevels {
+    /// A QuickJS runtime is running.
+    pub started: bool,
+    pub functions: usize,
+    /// Top levels not freed yet, by a hash of their byte code.
+    pub live: HashSet<u64>,
+}
+
+pub fn top_levels(img: &Image) -> TopLevels {
+    let mut found = TopLevels::default();
+    for (q2026, msvc) in LAYOUTS {
+        let mut r = Reader::new(img, q2026, msvc);
+        let raw = r.functions();
+        if raw.is_empty() {
+            continue;
+        }
+        found.started = true;
+        for f in raw.values() {
+            let Some(runtime) = r.runtimes.get(&f.rt).and_then(|x| x.as_ref()) else { continue };
+            let (array, table) = (runtime.atom_array, runtime.flavor.table());
+            let text = |atom: u32| match table.get(atom as usize) {
+                Some(s) => s.to_string(),
+                None => r.atom_entry(array, atom).map_or(String::new(), |s| s.to_string_lossy()),
+            };
+            if f.func.debug.as_ref().is_some_and(|d| is_frida_runtime(&text(d.filename))) {
+                continue;
+            }
+            found.functions += 1;
+            if is_top_level(&f.func, &text(f.func.name)) {
+                let mut h = DefaultHasher::new();
+                f.func.bytecode.hash(&mut h);
+                found.live.insert(h.finish());
+            }
+        }
+        break;
+    }
+    found
+}
+
+/// Rebuild the scripts of several images of one process, without the
+/// functions identified by `known` and without repeating any.
+pub fn recover_all(images: &[Image], known: &HashSet<u64>) -> Scan {
+    let mut known = known.clone();
+    let mut all = Scan { ptr: 4, functions: 0, runtimes: 0, programs: Vec::new() };
+    for img in images {
+        let scan = recover_unknown(img, &known);
+        for p in &scan.programs {
+            known.extend(fingerprints(&p.program));
+        }
+        (all.ptr, all.functions, all.runtimes) = (scan.ptr, all.functions.max(scan.functions), scan.runtimes);
+        all.programs.extend(scan.programs);
+    }
+    // Frida's runtime is in every image, each time with less left
+    let mut frida = false;
+    all.programs.retain(|p| !is_frida_runtime(&p.file) || !std::mem::replace(&mut frida, true));
+    all
+}
+
+/// Find every function object in `img` and rebuild one program per script.
 pub fn recover(img: &Image) -> Scan {
     recover_unknown(img, &HashSet::new())
 }
@@ -929,7 +1032,7 @@ pub fn recover(img: &Image) -> Scan {
 /// [`recover`], without the functions identified by `known`.
 pub fn recover_unknown(img: &Image, known: &HashSet<u64>) -> Scan {
     let mut last = None;
-    for (q2026, msvc) in [(false, false), (true, false), (false, true), (true, true)] {
+    for (q2026, msvc) in LAYOUTS {
         let scan = recover_with(img, q2026, msvc, known);
         if scan.functions > 0 {
             return scan;
@@ -940,20 +1043,8 @@ pub fn recover_unknown(img: &Image, known: &HashSet<u64>) -> Scan {
 }
 
 fn recover_with(img: &Image, q2026: bool, msvc: bool, known: &HashSet<u64>) -> Scan {
-    let mut r = Reader { img, l: Layout::new(img.ptr, q2026, msvc), runtimes: HashMap::new() };
-    let mut raw: HashMap<u64, RawFunc> = HashMap::new();
-    for s in img.segs.iter().filter(|s| s.writable) {
-        let mut off = 0;
-        while off + r.l.size <= s.len {
-            let a = s.addr + off;
-            if let Some(rt) = r.probe(a) {
-                if let Some(f) = r.read_func(a, rt) {
-                    raw.insert(a, f);
-                }
-            }
-            off += 8;
-        }
-    }
+    let mut r = Reader::new(img, q2026, msvc);
+    let mut raw = r.functions();
     let found: HashSet<u64> = raw.keys().copied().collect();
     let functions = found.len();
     let referenced: HashSet<u64> =
@@ -1021,44 +1112,57 @@ fn recover_with(img: &Image, q2026: bool, msvc: bool, known: &HashSet<u64>) -> S
             if built.is_empty() {
                 continue;
             }
-            let mut atoms = base_atoms.clone();
-            let addr = built[0].0;
-            let is_top = |f: &Function| atoms.text(f.name) == "<eval>" && f.arg_count == 0;
-            let complete = built.len() == 1 && is_top(&built[0].1);
-            let mut root = if complete {
-                built.pop().unwrap().1
-            } else {
-                // the top level (if alive) first
-                built.sort_by_key(|(a, f)| (!is_top(f), *a));
-                synthetic_root(built, &mut atoms, dialect)
-            };
-            set_dialect(&mut root, dialect);
-            fix_var_kinds(&mut root, shift);
-            let mut n = 0;
-            number(&mut root, &mut n);
-            let names = if complete { Vec::new() } else { atoms.user[base_atoms.user.len()..].to_vec() };
-            programs.push(Recovered {
-                names: names.iter().map(|n| n.to_string_lossy()).collect(),
-                file: if fname == 0 { String::new() } else { base_atoms.text(fname) },
-                addr,
-                complete,
-                program: Program {
-                    atoms,
-                    values: vec![Value::Function(Box::new(root))],
-                    big_endian: false,
-                    obj_refs: 0,
-                    version: match flavor.era() {
-                        Era::Q2023 => 1,
-                        Era::Q2020_09 | Era::Q2024 => 2,
-                        Era::Q2025_04 => 4,
-                        _ => 5,
+            // each live top level is a program of its own; so are, together,
+            // the functions that lost theirs
+            let is_top = |f: &Function| is_top_level(f, &base_atoms.text(f.name));
+            let (tops, rest): (Vec<_>, Vec<_>) = built.into_iter().partition(|(_, f)| is_top(f));
+            let groups = tops.into_iter().map(|t| (true, vec![t])).chain((!rest.is_empty()).then_some((false, rest)));
+            for (complete, mut built) in groups {
+                let mut atoms = base_atoms.clone();
+                let addr = built[0].0;
+                let mut root =
+                    if complete { built.pop().unwrap().1 } else { synthetic_root(built, &mut atoms, dialect) };
+                set_dialect(&mut root, dialect);
+                fix_var_kinds(&mut root, shift);
+                let mut n = 0;
+                number(&mut root, &mut n);
+                let value = if complete && is_module(&root) {
+                    Value::Module(Box::new(Module {
+                        name: fname,
+                        req_modules: Vec::new(),
+                        exports: Vec::new(),
+                        star_exports: Vec::new(),
+                        imports: Vec::new(),
+                        has_tla: root.flags.func_kind != 0,
+                        func: Box::new(root),
+                    }))
+                } else {
+                    Value::Function(Box::new(root))
+                };
+                let names = if complete { Vec::new() } else { atoms.user[base_atoms.user.len()..].to_vec() };
+                programs.push(Recovered {
+                    names: names.iter().map(|n| n.to_string_lossy()).collect(),
+                    file: if fname == 0 { String::new() } else { base_atoms.text(fname) },
+                    addr,
+                    complete,
+                    program: Program {
+                        atoms,
+                        values: vec![value],
+                        big_endian: false,
+                        obj_refs: 0,
+                        version: match flavor.era() {
+                            Era::Q2023 => 1,
+                            Era::Q2020_09 | Era::Q2024 => 2,
+                            Era::Q2025_04 => 4,
+                            _ => 5,
+                        },
+                        size: 0,
+                        consistent: true,
+                        written: Default::default(),
                     },
-                    size: 0,
-                    consistent: true,
-                    written: Default::default(),
-                },
-                lost_values: lost,
-            });
+                    lost_values: std::mem::take(&mut lost),
+                });
+            }
         }
     }
     Scan { ptr: img.ptr, functions, runtimes: r.runtimes.values().filter(|x| x.is_some()).count(), programs }
@@ -1205,6 +1309,7 @@ mod tests {
             // the same function read from a file is not reported again
             let known = fingerprints(&r.program);
             assert!(recover_unknown(&img, &known).programs.is_empty());
+            assert_eq!(recover_all(&[img.clone(), img], &HashSet::new()).programs.len(), 1);
         }
     }
 

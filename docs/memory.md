@@ -35,7 +35,13 @@ var late_7fd7b592c340 = function(q) {
 
 If the script has no hidden code, or the gadget cannot run it, the output
 is the same as without `--runtime`, and a message on stderr says so. For
-JavaScript source, only the functions alive in memory are printed.
+JavaScript source, and for files only a modified gadget can read, what is
+in memory is printed.
+
+QuickJS frees the top level of a script as soon as it has run. On Linux and
+Android, JARONA therefore pauses the process many times while the script
+starts and keeps the images that hold a live top level. If the output says
+`top level freed`, the script was faster: run the command again.
 
 - The Frida gadget of the script's release is downloaded once from
   github.com/frida (with curl or wget) and unpacked by JARONA itself (no
@@ -62,9 +68,10 @@ JavaScript source, only the functions alive in memory are printed.
   | Android / Termux (arm64, arm, x86_64, x86) | the same, Android gadget | none: Android apps cannot make namespaces, so `--allow-network` is required | `/proc/<pid>/mem` |
   | Windows (x86_64, x86, arm64) | `jarona-decompile` itself loads the gadget DLL | AppContainer without capabilities (no network, no access to your files) | `ReadProcessMemory` |
 
-  The Windows and Android paths are compile-checked, and the Windows
-  gadget's memory layout (MSVC) is tested against QuickJS built with the
-  same layout, but they have not been run on those systems yet.
+  The Android path has been run in Termux on an ARM64 device with an ARM32
+  gadget. The Windows path is only compile-checked: its memory layout
+  (MSVC) is tested against QuickJS built with the same layout, but it has
+  not been run on Windows yet.
 - On a PC the game is not there (no Java, no game library), so scripts
   that wait for it keep less code alive than on a phone. Use
   `tools/jarona-frida.py` on a device for those.

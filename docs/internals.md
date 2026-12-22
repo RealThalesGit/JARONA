@@ -36,6 +36,11 @@
 - String literals and property keys are never renamed.
 - Locals that would shadow a global used in the same scope get a `$N`
   suffix.
+- Scripts compiled without debug information have no names for locals and
+  parameters: they become `_v7_0` and `_arg7_0` (function 7). What QuickJS
+  names itself (`this`, `new.target`, `arguments`, private `#names`, class
+  names) and which variables are `let` or `const` is recovered from the
+  instructions.
 
 ## Project structure
 
@@ -45,6 +50,7 @@ src/
 ├── lib.rs
 ├── disasm.rs            text / JSON disassembly, hex dump, statistics
 ├── runtime.rs           --runtime: run a script in a sandboxed Frida gadget
+├── runtime/early.rs     reads the memory while the script starts (Linux, Android)
 ├── runtime/win.rs       --runtime on Windows: gadget host, AppContainer
 ├── xz.rs                .xz (LZMA2) decoder for the downloaded gadgets
 ├── bytecode/
@@ -62,6 +68,7 @@ src/
     ├── control.rs       regions, conditionals, loops, switch, try, idioms
     ├── func.rs          per-function driver, closures, classes
     ├── passes.rs        parameter recovery and clean-up passes
+    ├── stripped.rs      variables of functions without debug information
     ├── rename.rs        renaming of a variable
     ├── ast.rs           JavaScript syntax tree
     ├── printer.rs       JavaScript printer

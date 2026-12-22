@@ -373,7 +373,7 @@ pub(super) fn host_and_read(
     gadget: &Path,
     script: &Path,
     opts: &Options,
-) -> Result<(Result<Image, String>, String), String> {
+) -> Result<(Result<Vec<Image>, String>, String), String> {
     let container = if opts.allow_network { None } else { Some(Container::new()?) };
     let parent = container.as_ref().map_or_else(std::env::temp_dir, |c| c.folder.clone());
     let tmp = TempDir::new(&parent)?;
@@ -400,7 +400,7 @@ pub(super) fn host_and_read(
             unsafe { GetExitCodeProcess(child.0.process, &mut code) };
             Err(format!("the runtime ended early (exit code {code})"))
         } else {
-            read_process(child.0.process)
+            read_process(child.0.process).map(|image| vec![image])
         }
     };
     drop(child);

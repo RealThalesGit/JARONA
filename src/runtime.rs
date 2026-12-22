@@ -20,6 +20,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
+mod early;
 #[cfg(windows)]
 mod win;
 #[cfg(windows)]
@@ -46,7 +48,9 @@ pub struct Options {
 }
 
 pub struct Run {
-    pub image: Image,
+    /// The memory read after `wait`, preceded by those read while a top
+    /// level was alive.
+    pub images: Vec<Image>,
     /// What the script printed.
     pub console: String,
     /// The gadget used (release or file).
@@ -205,7 +209,7 @@ fn stage(dir: &Path, gadget: &Path, script: &Path, link: bool, config_name: Opti
 
 /// Read every readable-writable range of process `pid` (a child of ours)
 /// into a memory image.
-#[cfg(unix)]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn read_process(pid: u32) -> Result<Image, String> {
     use std::io::{Read, Seek, SeekFrom};
     let maps = std::fs::read_to_string(format!("/proc/{pid}/maps")).map_err(|e| format!("/proc/{pid}/maps: {e}"))?;
@@ -239,7 +243,7 @@ fn read_process(pid: u32) -> Result<Image, String> {
 }
 
 /// Is `host` tools/jarona-host.c, in a version that loads the gadget?
-#[cfg(unix)]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn loads_gadget(host: &Path) -> bool {
     let small = std::fs::metadata(host).is_ok_and(|m| m.len() < 1 << 24);
     let mark = b"JARONA_GADGET";
@@ -247,7 +251,7 @@ fn loads_gadget(host: &Path) -> bool {
 }
 
 /// Why process `pid` may hold no script: is the gadget there, did it start?
-#[cfg(unix)]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn describe(pid: u32, lib: &Path, size: usize) -> String {
     let maps = std::fs::read_to_string(format!("/proc/{pid}/maps")).unwrap_or_default();
     let name = lib.file_name().and_then(|n| n.to_str()).unwrap_or("");
@@ -281,7 +285,7 @@ fn describe(pid: u32, lib: &Path, size: usize) -> String {
 
 /// What process `pid` wrote to Android's log, where the gadget reports
 /// errors and `console.log` goes (an app may read its own entries).
-#[cfg(unix)]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn logcat(pid: u32) -> String {
     let out = Command::new("/system/bin/logcat")
         .args(["-d", "-v", "brief", "-t", "200", &format!("--pid={pid}")])
@@ -293,7 +297,7 @@ fn logcat(pid: u32) -> String {
     text.lines().filter(|l| !l.starts_with("---------")).fold(String::new(), |s, l| s + l + "\n")
 }
 
-#[cfg(unix)]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn elf_target(path: &Path) -> Result<(u8, u16), String> {
     use std::io::Read;
     let mut h = [0; 20];
@@ -304,7 +308,7 @@ fn elf_target(path: &Path) -> Result<(u8, u16), String> {
     Ok((h[4], u16::from_le_bytes([h[18], h[19]])))
 }
 
-#[cfg(unix)]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn target_name((class, machine): (u8, u16)) -> String {
     let arch = match machine {
         3 => "x86",
@@ -316,7 +320,7 @@ fn target_name((class, machine): (u8, u16)) -> String {
     format!("{arch} ({}-bit)", class * 32)
 }
 
-#[cfg(unix)]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn runtime_host(explicit: Option<&Path>, android: bool, prefix: Option<&Path>) -> PathBuf {
     if let Some(host) = explicit {
         return host.to_owned();
@@ -336,8 +340,8 @@ fn runtime_host(explicit: Option<&Path>, android: bool, prefix: Option<&Path>) -
 
 /// Linux and Android: `LD_PRELOAD` the gadget into `sleep`, read its
 /// memory after `wait`.  Returns the image and what the process printed.
-#[cfg(unix)]
-fn host_and_read(gadget: &Path, script: &Path, opts: &Options) -> Result<(Result<Image, String>, String), String> {
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn host_and_read(gadget: &Path, script: &Path, opts: &Options) -> Result<(Result<Vec<Image>, String>, String), String> {
     let prefix = std::env::var_os("PREFIX");
     let host = runtime_host(opts.host.as_deref(), cfg!(target_os = "android"), prefix.as_deref().map(Path::new));
     let target = elf_target(gadget)?;
@@ -386,14 +390,16 @@ fn host_and_read(gadget: &Path, script: &Path, opts: &Options) -> Result<(Result
     cmd.env("LANG", "C.UTF-8").env("LC_ALL", "C.UTF-8").env("CHARSET", "UTF-8");
     cmd.arg("1000000");
     cmd.stdin(Stdio::null()).stdout(console.try_clone().map_err(|e| e.to_string())?).stderr(console);
+    let watch = early::Watch::new(&tmp.0.join("agent.js"));
     let mut child = cmd.spawn().map_err(|e| format!("cannot start {}: {e}", Path::new(cmd.get_program()).display()))?;
 
-    std::thread::sleep(opts.wait);
+    let mut images = early::run(child.id(), watch.as_ref(), opts.wait);
     let result = match child.try_wait() {
         Ok(Some(status)) => Err(format!("the runtime ended early ({status})")),
         _ => read_process(child.id()).map(|mut image| {
             image.note = describe(child.id(), &lib, image.len());
-            image
+            images.push(image);
+            images
         }),
     };
     let log = if cfg!(target_os = "android") { logcat(child.id()) } else { String::new() };
@@ -403,19 +409,19 @@ fn host_and_read(gadget: &Path, script: &Path, opts: &Options) -> Result<(Result
 }
 
 #[cfg(windows)]
-fn host_and_read(gadget: &Path, script: &Path, opts: &Options) -> Result<(Result<Image, String>, String), String> {
+fn host_and_read(gadget: &Path, script: &Path, opts: &Options) -> Result<(Result<Vec<Image>, String>, String), String> {
     win::host_and_read(gadget, script, opts)
 }
 
-#[cfg(not(any(unix, windows)))]
-fn host_and_read(_: &Path, _: &Path, _: &Options) -> Result<(Result<Image, String>, String), String> {
+#[cfg(not(any(target_os = "linux", target_os = "android", windows)))]
+fn host_and_read(_: &Path, _: &Path, _: &Options) -> Result<(Result<Vec<Image>, String>, String), String> {
     Err("--runtime is not supported on this system".into())
 }
 
 /// The architecture the gadget must have: that of `--runtime-host`, which
 /// may be a 32-bit program on a 64-bit system, or else this program's.
 fn host_arch(opts: &Options) -> Result<&'static str, String> {
-    #[cfg(unix)]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     if let Some(host) = &opts.host {
         let target = elf_target(host)?;
         return match target.1 {
@@ -457,7 +463,7 @@ pub fn run(script: &Path, flavor: Option<Flavor>, opts: &Options) -> Result<Run,
     };
     let (result, console) = host_and_read(&lib, script, opts)?;
     match result {
-        Ok(image) => Ok(Run { image, console, gadget }),
+        Ok(images) => Ok(Run { images, console, gadget }),
         Err(e) if console.trim().is_empty() => Err(e),
         Err(e) => Err(format!("{e}; output:\n{}", console.trim_end())),
     }
