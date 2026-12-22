@@ -205,6 +205,7 @@ impl<'a> Eng<'a> {
         let mut code = Code::of(f, prog.big_endian);
         rewrite_delete_optional(&mut code);
         rewrite_value_tests(&mut code);
+        rewrite_moved_sources(&mut code);
         let n = code.insns.len();
         let mut jump_srcs = vec![Vec::new(); n + 1];
         let mut uninitialized = HashSet::new();
@@ -478,7 +479,14 @@ impl<'a> Eng<'a> {
 
     pub fn var_name(&self, v: &Var) -> String {
         match v {
-            Var::Local(i) => self.env.vardef_names.get(*i).cloned().unwrap_or_else(|| format!("_loc{i}")),
+            Var::Local(i) => self.env.vardef_names.get(*i).cloned().unwrap_or_else(|| {
+                // as `params` names them
+                if *i < self.arg_count() {
+                    format!("_arg{i}")
+                } else {
+                    format!("_loc{i}")
+                }
+            }),
             Var::Closure(i) => self.env.closure_names.get(*i).cloned().unwrap_or_else(|| format!("_ref{i}")),
             Var::Global(a) => self.global_name(*a),
         }
@@ -772,6 +780,74 @@ impl<'a> Eng<'a> {
         let n = format!("_t{}", self.tmp_count);
         self.uses_tmp.push(n.clone());
         n
+    }
+}
+
+/// `[x] = v` compiles to `goto A; X: ASSIGN; goto D; A: v; goto X; D:`.
+/// When a branch leads there, its jump goes straight to A and the first goto
+/// is gone if nothing else reached it (`if (c) return; [x] = v;`): the
+/// assignment then lies before the target of the branch.  Put the code back
+/// in the order it runs in, A before X.
+fn rewrite_moved_sources(code: &mut Code) {
+    let ends = |op: Op| matches!(op, Op::Goto | Op::Return | Op::ReturnUndef | Op::ReturnAsync | Op::Throw);
+    let mut k = 0;
+    // each round removes one instruction
+    while k < code.insns.len() {
+        let at = k;
+        k += 1;
+        let ins = &code.insns[at];
+        let Some(x_pc) = ins.target.filter(|&t| ins.op == Op::Goto && t < ins.pc) else { continue };
+        let x = code.index_of(x_pc);
+        let mut head = code.insns[x..at].iter().map(|i| i.op);
+        let first = match head.next() {
+            Some(Op::Dup) => head.next(),
+            op => op,
+        };
+        if !matches!(first, Some(Op::ForOfStart | Op::ToObject)) || x == 0 || !ends(code.insns[x - 1].op) {
+            continue;
+        }
+        // where jumps from outside lead: only to A
+        let (from, to) = (x_pc, code.insns[at].pc);
+        let mut entries = code
+            .insns
+            .iter()
+            .enumerate()
+            .filter(|(s, _)| *s < x || *s > at)
+            .filter_map(|(s, i)| i.target.filter(|t| (from..=to).contains(t)).map(|t| (s, t)));
+        let Some((s0, a_pc)) = entries.next() else { continue };
+        let mut others = s0 != x - 1;
+        if !entries.all(|(s, t)| {
+            others |= s != x - 1;
+            t == a_pc
+        }) || !others
+            || a_pc == x_pc
+        {
+            continue;
+        }
+        let a = code.index_of(a_pc);
+        if a >= at || !ends(code.insns[a - 1].op) {
+            continue;
+        }
+        let (assign_len, source_len) = (a_pc - x_pc, code.pc_of(at + 1) - a_pc);
+        let moved = |pc: u32| {
+            if (x_pc..a_pc).contains(&pc) {
+                pc + source_len
+            } else if (a_pc..=to).contains(&pc) {
+                pc - assign_len
+            } else {
+                pc
+            }
+        };
+        for i in &mut code.insns {
+            i.target = i.target.map(moved);
+        }
+        for i in &mut code.insns[x..=at] {
+            i.pc = moved(i.pc);
+        }
+        code.insns[x..=at].rotate_left(a - x);
+        // `goto X` now leads to the next instruction
+        code.insns.remove(x + (at - a));
+        k = x;
     }
 }
 

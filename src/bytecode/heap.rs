@@ -1218,7 +1218,9 @@ mod tests {
             let prog = &mut scan.programs[0].program;
             crate::decompiler::restore_stripped_slots(prog);
             let js = crate::decompiler::decompile_program(prog);
-            assert!(js.contains(" * 1.5;"), "{js}");
+            let (_, args) = js.split_once("= function(").unwrap();
+            let (a, b) = args.split_once(")").unwrap().0.split_once(", ").unwrap();
+            assert!(js.contains(&format!("return ({a} + {b}) * 1.5;")), "{js}");
         }
     }
 

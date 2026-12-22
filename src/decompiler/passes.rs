@@ -201,6 +201,10 @@ fn visit_class(c: &ClassDef, f: &mut dyn FnMut(&Expr)) {
 }
 
 fn visit_binding(b: &ForBinding, f: &mut dyn FnMut(&Expr)) {
+    if b.decl.is_none() {
+        // `for (x of y)` writes a variable that exists
+        f(&Expr::Assign("", Box::new(b.pat.clone()), Box::new(Expr::Undefined)));
+    }
     visit_pat(&b.pat, f);
 }
 
@@ -505,6 +509,39 @@ fn recover_params(eng: &Eng, params: &mut [Param], body: &mut Vec<Stmt>) {
     prologue_params(eng, params, body);
 }
 
+/// Does `p` assign nothing but variables listed in `names`?
+fn binds_only(p: &Pattern, names: &[String]) -> bool {
+    let rest_ok = |r: &Option<Box<Pattern>>| r.as_ref().map_or(true, |r| binds_only(r, names));
+    match p {
+        Pattern::Target(t) => matches!(&**t, Expr::Id(n) if names.contains(n)),
+        Pattern::Array(els, rest) => els.iter().flatten().all(|e| binds_only(&e.pat, names)) && rest_ok(rest),
+        Pattern::Object(props, rest) => props.iter().all(|(_, e)| binds_only(&e.pat, names)) && rest_ok(rest),
+    }
+}
+
+/// Visit the defaults of `params` and `body`, except for its statement `skip`.
+fn visit_others(params: &[Param], body: &[Stmt], skip: usize, f: &mut dyn FnMut(&Expr)) {
+    params.iter().filter_map(|p| p.default.as_ref()).for_each(|d| visit_expr(d, f));
+    visit_stmts(&body[..skip], f);
+    visit_stmts(&body[skip + 1..], f);
+}
+
+fn mentions(params: &[Param], body: &[Stmt], skip: usize, name: &str) -> bool {
+    let mut found = false;
+    visit_others(params, body, skip, &mut |e| found |= matches!(e, Expr::Id(n) if n == name));
+    found
+}
+
+fn is_written(params: &[Param], body: &[Stmt], skip: usize, name: &str) -> bool {
+    let mut found = false;
+    visit_others(params, body, skip, &mut |e| match e {
+        Expr::Update { arg, .. } => found |= matches!(&**arg, Expr::Id(n) if n == name),
+        Expr::Assign(_, p, _) => found |= super::exec::pattern_names(p).iter().any(|n| n == name),
+        _ => {}
+    });
+    found
+}
+
 fn prologue_params(eng: &Eng, params: &mut [Param], body: &mut Vec<Stmt>) {
     let names: Vec<String> = params.iter().map(|p| single_target(&p.pat).unwrap_or("").to_string()).collect();
     let k = 0;
@@ -567,6 +604,37 @@ fn prologue_params(eng: &Eng, params: &mut [Param], body: &mut Vec<Stmt>) {
         }
         if !arg.starts_with("_arg") {
             break;
+        }
+        // a parameter binds variables of its function, not globals or properties
+        if !binds_only(&target, &eng.env.vardef_names) {
+            break;
+        }
+        // Without names, the target may be a copy (see `param_copies`) or a
+        // plain local, and the body still use the parameter.
+        let copy = single_target(&target).map(str::to_string);
+        if arg.starts_with(&format!("_arg{}_", eng.f.index)) && mentions(params, body, k, &arg) {
+            let Some(copy) = copy else { break };
+            if eng.f.flags.has_simple_parameter_list
+                || is_written(params, body, k, &copy)
+                || is_written(params, body, k, &arg)
+            {
+                break;
+            }
+            // two names for one value
+            body.remove(k);
+            super::rename::rename(body, &copy, &arg);
+            for p in params.iter_mut() {
+                if let Some(d) = p.default.take() {
+                    let mut s = [Stmt::Expr(d)];
+                    super::rename::rename(&mut s, &copy, &arg);
+                    let [Stmt::Expr(d)] = s else { unreachable!() };
+                    p.default = Some(d);
+                }
+            }
+            if default.is_some() {
+                params[i].default = default;
+            }
+            continue;
         }
         params[i].pat = target;
         if default.is_some() {

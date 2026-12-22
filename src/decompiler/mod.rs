@@ -77,7 +77,8 @@ pub fn restore_stripped_slots(prog: &mut Program) {
             }
         }
     }
-    let mut budget = prog.size.min(1 << 18);
+    // a file bounds what it can ask for; code read from memory has no size
+    let mut budget = if prog.size == 0 { 1 << 18 } else { prog.size.min(1 << 18) };
     for v in &mut prog.values {
         match v {
             Value::Module(m) => restore(&mut m.func, &mut budget),

@@ -464,6 +464,12 @@ impl<'a> Eng<'a> {
             x.op == Op::Goto && x.target == Some(back_pc)
         })?;
         let before = &self.code.insns[ai - 1];
+        if matches!(before.op, Op::Return | Op::ReturnUndef | Op::ReturnAsync | Op::Throw) {
+            // X ends the function: `goto D` led to that instruction
+            let s1 = self.region_nested(ai, k, st.clone(), out)?;
+            self.region_nested(i + 1, ai, s1, out);
+            return Some(Flow::Stop);
+        }
         if before.op != Op::Goto {
             return None;
         }
