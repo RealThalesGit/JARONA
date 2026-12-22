@@ -64,6 +64,7 @@ if __name__ == "__main__":
     parser.add_argument("quickjs", type=Path)
     parser.add_argument("--binary", type=Path, default=Path("target/release/jarona-decompile"))
     parser.add_argument("--count", type=int, default=7200)
+    parser.add_argument("--first", type=int, default=0, help="first seed")
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--strip", action="store_true", help="compile without debug information")
     args = parser.parse_args()
@@ -82,7 +83,7 @@ if __name__ == "__main__":
     output = Path(tempfile.mkdtemp(prefix="roundtrip-", dir="target")).resolve()
     print(output, flush=True)
     with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
-        results = dict(pool.map(check, range(args.count)))
+        results = dict(pool.map(check, range(args.first, args.first + args.count)))
     (output / "results.json").write_text(json.dumps(results, indent=2))
     print(Counter(results.values()))
     failed = any(status != "passed" for status in results.values())

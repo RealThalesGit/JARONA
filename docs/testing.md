@@ -15,6 +15,7 @@ python3 tests/roundtrip.py tests/generate_program.py /path/to/quickjs
 # The same in the style of bundled scripts: classes, generators, async,
 # destructuring, closures (--strip: without debug information).
 python3 tests/roundtrip.py tests/generate_modern.py /path/to/quickjs [--strip]
+# --first 100000 --count 5000: other seeds.
 # Shrink a failing example to a few lines.
 python3 tests/reduce.py target/roundtrip-xxxx/123/input.js /path/to/quickjs
 QJS_DIR=/path/to/quickjs sh tests/run-behaviour.sh   # every fixture

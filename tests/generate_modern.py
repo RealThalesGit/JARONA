@@ -49,6 +49,8 @@ class G:
         if d > 2 or self.p(.35):
             return self.atom()
         e = lambda: self.expr(d + 1)
+        if self.p(.25):
+            return self.rare(e)
         k = self.r.randrange(17)
         if k < 4:
             return '(%s %s %s)' % (e(), self.ch('+', '-', '*', '&', '|'), e())
@@ -76,6 +78,44 @@ class G:
             return '(yield %s)' % e()
         v = self.target()
         return self.ch('(%s++)' % v, '(--%s)' % v, '(%s = %s)' % (v, e()), '(%s += %s)' % (v, e()))
+
+    def rare(self, e):
+        k = self.r.randrange(16)
+        v = self.target()
+        if k == 0:
+            return '(%s %s %s)' % (v, self.ch('??=', '||=', '&&='), e())
+        if k == 1:
+            return '(o.%s %s %s)' % (self.ch('x', 'n', 'in.y'), self.ch('??=', '||=', '&&=', '+=', '='), e())
+        if k == 2:
+            return self.ch('o.f?.(%s)', 'o?.["x"]?.[%s]', 'o.no?.(%s).z', 'str?.(%s)') % e()
+        if k == 3:
+            return 'tag`a${%s}b${%s}`' % (e(), e())
+        if k == 4:
+            return '(delete o.%s, "x" in o, %s)' % (self.ch('n', 'zz'), e())
+        if k == 5:
+            return '({ get g() { return %s; }, set g(v) { }, ["m" + 1](q) { return q; } }).g' % self.var()
+        if k == 6:
+            return 'String(BigInt.asIntN(8, %dn) ** 2n)' % self.r.randrange(999)
+        if k == 7:
+            return '(/%s/%s.test(%s))' % (self.ch('a+', '[/]', '\\d'), self.ch('', 'g', 'i'), e())
+        if k == 8:
+            return '(void %s, %s)' % (e(), e())
+        if k == 9:
+            return 'Math.max(...[%s, 2], %s)' % (e(), e())
+        if k == 10:
+            return '(typeof %s)' % self.ch('nowhere', e())
+        if k == 11:
+            # (neither `await` nor the outer `yield` in there)
+            kind, self.kind = self.kind, None
+            x, self.kind = e(), kind
+            return '(function* () { const r = yield* [1, %s]; return r; })().next().value' % x
+        if k == 12:
+            return '(function () { return arguments.length + %s; })(%s)' % (self.ch('1', '(new.target ? 1 : 2)'), e())
+        if k == 13:
+            return '(arr[%s %% 3] = %s)' % (self.r.randrange(9), e())
+        if k == 14:
+            return '(%s ** 2 >>> 1)' % self.ch('a', '3', '(-b)')
+        return '(arr.%s(%s), arr.length)' % (self.ch('includes', 'indexOf', 'concat'), e())
 
     def cond(self, d=1):
         e = lambda: self.expr(d + 1)
@@ -248,6 +288,8 @@ class G:
     def stmt(self, d):
         if d > 3:
             return 'out.push(str(%s));' % self.expr()
+        if self.p(.12):
+            return self.rare_stmt(d)
         k = self.r.randrange(20)
         if k < 5:
             return self.decl()
@@ -297,6 +339,43 @@ class G:
             return 'switch ((%s) | 0) {\n%s\n}' % (self.expr(), '\n'.join(cs))
         return '%s;' % self.expr()
 
+    def rare_stmt(self, d):
+        k = self.r.randrange(9)
+        if k == 0:
+            l = self.new('B')
+            s = self.block(d + 1)
+            s.insert(self.r.randrange(len(s) + 1), 'if (%s) break %s;' % (self.cond(), l))
+            return '%s: {\n%s\n}' % (l, '\n'.join(s))
+        if k == 1:
+            v = self.new('h')
+            return 'if (%s) { var %s = %s; }\nout.push(str(%s));' % (self.cond(), v, self.expr(), v)
+        if k == 2:
+            return 'if (%s) throw new Error(str(%s));' % (self.cond(), self.expr(1))
+        if k == 3 and self.kind == 'async':
+            i = self.new('i')
+            self.const.append(i)
+            s = self.block(d + 1)
+            self.const.pop()
+            return 'for await (const %s of [later(1), %s]) {\nout.push(str(%s));\n%s\n}' % (
+                i, self.expr(), i, '\n'.join(s))
+        if k == 4:
+            n = self.new('S')
+            return ('class %s { static #c = %s; static { this.k = %s.#c; } static get c() { return %s.#c; } '
+                    'static has(x) { return #c in x; } }\nout.push(str([%s.k, %s.c, %s.has(%s), %s.has({})]));'
+                    % (n, self.r.randrange(9), n, n, n, n, n, n, n))
+        if k == 5:
+            x, y = self.new('i'), self.new('i')
+            return 'for (const [%s, { length: %s }] of Object.entries({ p: "ab", q: [1] })) {\nout.push(%s + %s);\n}' % (
+                x, y, x, y)
+        if k == 6:
+            v = self.new('t')
+            return 'const %s = { a: %s, f() { return super.toString === {}.toString && this.a; } };\nout.push(str(%s.f()));' % (
+                v, self.expr(1), v)
+        if k == 7:
+            return 'if (%s) %s\nelse if (%s) %s\nelse %s' % (
+                self.cond(), 'out.push(1);', self.cond(), 'out.push(2);', 'out.push(3);')
+        return ';'
+
     def program(self):
         kind = self.ch('plain', 'plain', 'async')
         self.kind = kind
@@ -305,6 +384,7 @@ class G:
 var o = { x: 1, in: { y: 4 }, s: "q" };
 var arr = [3, 4, 5], out = [], fs = [];
 function str(x) { return typeof x === "object" && x ? JSON.stringify(x) : String(x); }
+function tag(s, ...x) { return s.raw.join("_") + x.length; }
 function later(x) { return new Promise(r => r(x)); }
 function take(g) { const r = []; for (const x of g) { r.push(str(x)); if (r.length > 5) break; } return r; }
 %sfunction main() {
