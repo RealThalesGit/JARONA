@@ -5,7 +5,7 @@ use super::ast::*;
 /// Replace every reference to (and declaration of) `from` by `to`.  The
 /// caller makes sure that no nested scope declares either name for a
 /// variable of its own.
-pub fn rename(body: &mut [Stmt], from: &str, to: &str) {
+pub(super) fn rename(body: &mut [Stmt], from: &str, to: &str) {
     Rename { from, to }.stmts(body);
 }
 

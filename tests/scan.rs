@@ -3,8 +3,8 @@
 
 use std::path::PathBuf;
 
-use jarona::bytecode::value::scan_programs;
-use jarona::bytecode::{find_embedded_payload, Flavor};
+use jarona::bytecode::value::{first_embedded, scan_programs};
+use jarona::bytecode::Flavor;
 
 fn read(rel: &str) -> Vec<u8> {
     std::fs::read(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(rel)).unwrap()
@@ -50,12 +50,12 @@ fn validates_candidates_and_prefers_wrapped_programs() {
     dump.extend([0xff; 32]);
     let raw = dump.len();
     dump.extend(read("tests/compat/quickjs-2019-12-21.bin"));
-    assert_eq!(find_embedded_payload(&dump), Some(raw));
+    assert_eq!(first_embedded(&dump, None).map(|p| p.offset), Some(raw));
     dump.extend_from_slice(b"QBCF");
     dump.extend([0; 8]);
     let wrapped = dump.len();
     dump.extend(read("tests/compat/quickjs-2025-09-13.bin"));
-    assert_eq!(find_embedded_payload(&dump), Some(wrapped));
+    assert_eq!(first_embedded(&dump, None).map(|p| p.offset), Some(wrapped));
     let found = scan_programs(&dump, None);
     assert_eq!(found.iter().map(|p| p.offset).collect::<Vec<_>>(), [raw, wrapped]);
     assert_eq!(found[0].program.atoms.flavor, Flavor::Vanilla2019);

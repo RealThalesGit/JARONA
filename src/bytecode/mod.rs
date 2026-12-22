@@ -50,13 +50,6 @@ pub fn parse_qjsc_c_source(buf: &[u8]) -> Option<Vec<u8>> {
     (!out.is_empty()).then_some(out)
 }
 
-/// Locate a byte code payload inside an arbitrary binary: first look for a
-/// "QBCF" header, then for a version, atom table and function/module tag. Returns
-/// the payload offset.
-pub fn find_embedded_payload(buf: &[u8]) -> Option<usize> {
-    value::first_embedded(buf, None).map(|found| found.offset)
-}
-
 /// Is `file` a function dumped by Duktape 2.x, the engine of Frida before
 /// 14.0?  The marker is followed by big-endian counts (instructions,
 /// constants, functions), the registers and arguments (16 bits each) and

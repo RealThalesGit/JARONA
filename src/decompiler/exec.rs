@@ -1434,7 +1434,7 @@ impl<'a> Eng<'a> {
                 }
                 // or a name nothing in the program assigns
                 let base = n.split('$').next().unwrap_or(n);
-                ok &= local || !super::engine::written_names(self.prog).contains(base);
+                ok &= local || !written_names(self.prog).contains(base);
             }
             e if e.is_literal() => {}
             Expr::This | Expr::Func(_) | Expr::Unary(..) | Expr::Bin(..) | Expr::Logical(..) | Expr::Cond(..) => {}
