@@ -1,0 +1,143 @@
+
+  ; ===== Function #1: function dec =====
+  ;   args=1  vars=9  defined_args=1  stack_size=7
+  ;   closure_vars=0  cpool=0  bytecode_len=185  locals=10
+  ;   js_mode=0x00  func_kind=0  has_prototype=1  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=43_obfuscator_base64.js  line=3  pc2line_len=11
+  ; ----- Locals / Args (10) -----
+  ;   [ 0] I                    scope=0 next=0 kind=0 
+  ;   [ 1] J                    scope=0 next=-1 kind=0 
+  ;   [ 2] v                    scope=0 next=0 kind=0 
+  ;   [ 3] W                    scope=0 next=1 kind=0 
+  ;   [ 4] E                    scope=0 next=2 kind=0 
+  ;   [ 5] r                    scope=0 next=3 kind=0 
+  ;   [ 6] D                    scope=0 next=4 kind=0 
+  ;   [ 7] A                    scope=0 next=5 kind=0 
+  ;   [ 8] s                    scope=0 next=6 kind=0 
+  ;   [ 9] O                    scope=0 next=7 kind=0 
+  ; ----- Bytecode (185 bytes) -----
+  [0x0000] push_atom_value          abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+/=    ; stack -0 +1
+  [0x0005] put_loc0                    ; stack -1 +0
+  [0x0006] push_empty_string           ; stack -0 +1
+  [0x0007] put_loc1                    ; stack -1 +0
+  [0x0008] push_empty_string           ; stack -0 +1
+  [0x0009] put_loc2                    ; stack -1 +0
+  [0x000A] push_0                      ; stack -0 +1
+  [0x000B] put_loc3                    ; stack -1 +0
+  [0x000C] push_0                      ; stack -0 +1
+  [0x000D] put_loc8                 6    ; stack -1 +0
+  [0x000F] get_arg0                    ; stack -0 +1
+  [0x0010] get_field2               charAt    ; stack -1 +2
+  [0x0015] get_loc8                 6    ; stack -0 +1
+  [0x0017] post_inc                    ; stack -1 +2
+  [0x0018] put_loc8                 6    ; stack -1 +0
+  [0x001A] call_method              nargs=1    ; stack -2 +1
+  [0x001D] set_loc8                 5    ; stack -1 +1
+  [0x001F] if_false8                -> 0x0070    ; stack -1 +0
+  [0x0021] get_loc0                    ; stack -0 +1
+  [0x0022] get_field2               indexOf    ; stack -1 +2
+  [0x0027] get_loc8                 5    ; stack -0 +1
+  [0x0029] call_method              nargs=1    ; stack -2 +1
+  [0x002C] put_loc8                 5    ; stack -1 +0
+  [0x002E] get_loc8                 5    ; stack -0 +1
+  [0x0030] not                         ; stack -1 +1
+  [0x0031] if_false8                -> 0x006C    ; stack -1 +0
+  [0x0033] get_loc3                    ; stack -0 +1
+  [0x0034] push_4                      ; stack -0 +1
+  [0x0035] mod                         ; stack -2 +1
+  [0x0036] if_false8                -> 0x0042    ; stack -1 +0
+  [0x0038] get_loc8                 4    ; stack -0 +1
+  [0x003A] push_i8                  64    ; stack -0 +1
+  [0x003C] mul                         ; stack -2 +1
+  [0x003D] get_loc8                 5    ; stack -0 +1
+  [0x003F] add                         ; stack -2 +1
+  [0x0040] goto8                    -> 0x0044    ; stack -0 +0
+  [0x0042] get_loc8                 5    ; stack -0 +1
+  [0x0044] put_loc8                 4    ; stack -1 +0
+  [0x0046] get_loc3                    ; stack -0 +1
+  [0x0047] post_inc                    ; stack -1 +2
+  [0x0048] put_loc3                    ; stack -1 +0
+  [0x0049] push_4                      ; stack -0 +1
+  [0x004A] mod                         ; stack -2 +1
+  [0x004B] if_false8                -> 0x006C    ; stack -1 +0
+  [0x004D] get_loc1                    ; stack -0 +1
+  [0x004E] get_var                  String    ; stack -0 +1
+  [0x0053] get_field2               fromCharCode    ; stack -1 +2
+  [0x0058] push_i16                 255    ; stack -0 +1
+  [0x005B] get_loc8                 4    ; stack -0 +1
+  [0x005D] push_i8                  -2    ; stack -0 +1
+  [0x005F] get_loc3                    ; stack -0 +1
+  [0x0060] mul                         ; stack -2 +1
+  [0x0061] push_6                      ; stack -0 +1
+  [0x0062] and                         ; stack -2 +1
+  [0x0063] sar                         ; stack -2 +1
+  [0x0064] and                         ; stack -2 +1
+  [0x0065] call_method              nargs=1    ; stack -2 +1
+  [0x0068] add                         ; stack -2 +1
+  [0x0069] set_loc1                    ; stack -1 +1
+  [0x006A] goto8                    -> 0x006D    ; stack -0 +0
+  [0x006C] push_0                      ; stack -0 +1
+  [0x006D] drop                        ; stack -1 +0
+  [0x006E] goto8                    -> 0x000F    ; stack -0 +0
+  [0x0070] push_0                      ; stack -0 +1
+  [0x0071] put_loc8                 7    ; stack -1 +0
+  [0x0073] get_loc1                    ; stack -0 +1
+  [0x0074] get_length                  ; stack -1 +1
+  [0x0075] put_loc8                 8    ; stack -1 +0
+  [0x0077] get_loc8                 7    ; stack -0 +1
+  [0x0079] get_loc8                 8    ; stack -0 +1
+  [0x007B] lt                          ; stack -2 +1
+  [0x007C] if_false8                -> 0x00B0    ; stack -1 +0
+  [0x007E] get_loc2                    ; stack -0 +1
+  [0x007F] push_atom_value          %    ; stack -0 +1
+  [0x0084] push_atom_value          00    ; stack -0 +1
+  [0x0089] get_loc1                    ; stack -0 +1
+  [0x008A] get_field2               charCodeAt    ; stack -1 +2
+  [0x008F] get_loc8                 7    ; stack -0 +1
+  [0x0091] call_method              nargs=1    ; stack -2 +1
+  [0x0094] get_field2               toString    ; stack -1 +2
+  [0x0099] push_i8                  16    ; stack -0 +1
+  [0x009B] call_method              nargs=1    ; stack -2 +1
+  [0x009E] add                         ; stack -2 +1
+  [0x009F] get_field2               slice    ; stack -1 +2
+  [0x00A4] push_i8                  -2    ; stack -0 +1
+  [0x00A6] call_method              nargs=1    ; stack -2 +1
+  [0x00A9] add                         ; stack -2 +1
+  [0x00AA] add                         ; stack -2 +1
+  [0x00AB] put_loc2                    ; stack -1 +0
+  [0x00AC] inc_loc                  7    ; stack -0 +0
+  [0x00AE] goto8                    -> 0x0077    ; stack -0 +0
+  [0x00B0] get_var                  decodeURIComponent    ; stack -0 +1
+  [0x00B5] get_loc2                    ; stack -0 +1
+  [0x00B6] tail_call                nargs=1    ; stack -1 +0
+  ; ===== End Function #1 =====
+
+
+  ; ===== Function #2: function <eval> =====
+  ;   args=0  vars=1  defined_args=0  stack_size=5
+  ;   closure_vars=0  cpool=1  bytecode_len=51  locals=1
+  ;   js_mode=0x00  func_kind=0  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=43_obfuscator_base64.js  line=1  pc2line_len=4
+  ; ----- Locals / Args (1) -----
+  ;   [ 0] <ret>                scope=0 next=-1 kind=0 
+  ; ----- Constant Pool (1 entries) -----
+  ;   c[0] _function_1
+  ; ----- Bytecode (51 bytes) -----
+  [0x0000] check_define_var         dec 64    ; stack -0 +0
+  [0x0006] fclosure8                c[0]    ; stack -0 +1
+  [0x0008] define_func              dec 0    ; stack -1 +0
+  [0x000E] get_var                  console    ; stack -0 +1
+  [0x0013] get_field2               log    ; stack -1 +2
+  [0x0018] get_var                  dec    ; stack -0 +1
+  [0x001D] push_atom_value          AgvSBg8GD29YBgq    ; stack -0 +1
+  [0x0022] call1                       ; stack -1 +1
+  [0x0023] get_var                  dec    ; stack -0 +1
+  [0x0028] push_atom_value          sKfst05b    ; stack -0 +1
+  [0x002D] call1                       ; stack -1 +1
+  [0x002E] call_method              nargs=2    ; stack -2 +1
+  [0x0031] set_loc0                    ; stack -1 +1
+  [0x0032] return                      ; stack -1 +0
+  ; ===== End Function #2 =====
+

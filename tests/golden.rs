@@ -84,6 +84,127 @@ fn quickjs_2023_is_detected() {
 }
 
 #[test]
+fn frida_2020_is_detected() {
+    use jarona::bytecode::Flavor;
+    let bytes = std::fs::read(root().join("tests/compat/frida-14.bin")).unwrap();
+    for selection in [None, Some(Flavor::Frida)] {
+        let p = parse_program(&bytes, selection).unwrap();
+        assert_eq!(p.atoms.flavor, Flavor::Frida2020_09);
+        let js = decompiler::decompile_program(&p);
+        // defaults and an `if` in the source compile alike: `length` differs
+        for snippet in ["join(a, b = 2, ...rest)", "checked(a, b) {", "(a = 1, b, c = a + 1) =>"] {
+            assert!(js.contains(snippet), "missing {snippet} in {js}");
+        }
+    }
+}
+
+/// The compilers of Frida 15.1.17 and 16.0 write the same bytes here.
+#[test]
+fn frida_15_and_16_are_detected() {
+    let bytes = std::fs::read(root().join("tests/compat/frida-15.bin")).unwrap();
+    let p = parse_program(&bytes, None).unwrap();
+    assert!(p.consistent);
+    assert_eq!(p.atoms.flavor, jarona::bytecode::Flavor::OldFrida);
+}
+
+/// Reading with the wrong tables must not pass for a clean result.
+#[test]
+fn mismatched_tables_are_reported() {
+    use jarona::bytecode::Flavor;
+    let bytes = std::fs::read(root().join("tests/compat/frida-15.bin")).unwrap();
+    if let Ok(p) = parse_program(&bytes, Some(Flavor::Vanilla)) {
+        assert!(!p.consistent);
+    }
+    for (name, path) in inputs() {
+        let p = parse_program(&std::fs::read(path).unwrap(), None).unwrap();
+        assert!(p.consistent, "{name}");
+    }
+}
+
+/// `qjsc -c` output is read like the bare byte code extracted from it.
+#[test]
+fn c_source_matches_the_extracted_byte_code() {
+    let mut n = 0;
+    for (name, path) in inputs() {
+        let Ok(source) = std::fs::read(path.with_extension("qjsc")) else { continue };
+        let bytes = jarona::bytecode::parse_qjsc_c_source(&source).unwrap_or_else(|| panic!("{name}"));
+        assert_eq!(bytes, std::fs::read(&path).unwrap(), "{name}");
+        n += 1;
+    }
+    assert!(n > 40, "{n}");
+}
+
+#[test]
+fn early_compilers_keep_loop_bindings_and_safe_global_checks() {
+    use jarona::bytecode::Flavor;
+    for (date, flavor) in [
+        ("2019-12-21", Flavor::Vanilla2019),
+        ("2020-01-19", Flavor::Vanilla2020_01),
+        ("2020-04-12", Flavor::Vanilla2020_04),
+        ("2020-07-05", Flavor::Vanilla2020_07),
+        ("2020-09-06", Flavor::Vanilla2020_09),
+    ] {
+        let bytes = std::fs::read(root().join(format!("tests/compat/quickjs-{date}.bin"))).unwrap();
+        for selection in [None, Some(Flavor::Vanilla), Some(flavor)] {
+            let p = parse_program(&bytes, selection).unwrap();
+            assert_eq!(p.atoms.flavor, flavor, "{date}");
+            let js = decompiler::decompile_program(&p);
+            for snippet in ["yield* xs", "for (let i =", "typeof missingGlobal"] {
+                assert!(js.contains(snippet), "{date}: missing {snippet} in {js}");
+            }
+        }
+    }
+}
+
+#[test]
+fn unnamed_module_bindings_keep_distinct_slots() {
+    use jarona::bytecode::value::Value;
+    let bytes = std::fs::read(root().join("tests/modules/01_imports/main.bin")).unwrap();
+    let mut prog = parse_program(&bytes, None).unwrap();
+    for value in &mut prog.values {
+        let Value::Module(m) = value else { continue };
+        for cv in &mut m.func.closure_vars {
+            cv.name = 0;
+        }
+    }
+    let js = decompiler::decompile_program(&prog);
+    assert!(!js.contains("_builtin_0"), "{js}");
+    let binding = |suffix: &str| js.lines().find_map(|l| l.strip_prefix("const ")?.strip_suffix(suffix)).unwrap();
+    let a = binding(" = 1;");
+    let b = binding(" = 2;");
+    assert_ne!(a, b);
+    assert!(js.contains(&format!("return {a} + {b};")), "{js}");
+    assert!(js.contains(&format!("export {{ {a} as A, {b} as B,")), "{js}");
+}
+
+#[test]
+fn unused_function_requires_a_matching_hoisted_binding() {
+    use jarona::bytecode::value::Value;
+    let bytes = std::fs::read(root().join("tests/fixtures/48_threaded_branches.bin")).unwrap();
+    let mut prog = parse_program(&bytes, None).unwrap();
+    let js = decompiler::decompile_program(&prog);
+    assert_eq!(js.matches("function pick()").count(), 2);
+    assert!(!js.contains("Unreferenced function"));
+
+    // Removing the earlier name must disable the reconstruction, not
+    // introduce a new binding by guessing from the adjacent pool slot.
+    let Value::Function(root) = &mut prog.values[0] else { panic!() };
+    let parent = root
+        .cpool
+        .iter_mut()
+        .find_map(|v| match v {
+            Value::Function(f) if prog.atoms.text(f.name) == "discarded" => Some(f),
+            _ => None,
+        })
+        .unwrap();
+    let Value::Function(earlier) = &mut parent.cpool[1] else { panic!() };
+    earlier.name = 0;
+    let js = decompiler::decompile_program(&prog);
+    assert!(js.contains("Unreferenced function in constant pool [1]"));
+    assert!(js.contains("var pick = function()"));
+}
+
+#[test]
 fn json_is_valid() {
     for (name, path) in inputs() {
         let buf = std::fs::read(&path).unwrap();

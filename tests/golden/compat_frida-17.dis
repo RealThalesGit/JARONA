@@ -1,0 +1,230 @@
+
+  ; ===== Function #1: function decode =====
+  ;   args=1  vars=2  defined_args=1  stack_size=7
+  ;   closure_vars=2  cpool=0  bytecode_len=72  locals=3
+  ;   js_mode=0x01  func_kind=0  has_prototype=1  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=/agent.js  line=0  pc2line_len=50
+  ; ----- Locals / Args (3) -----
+  ;   [ 0] s                    scope=0 next=0 kind=0 
+  ;   [ 1] out                  scope=1 next=-1 kind=0 lexical 
+  ;   [ 2] i                    scope=1 next=0 kind=0 lexical 
+  ; ----- Closure Vars (2) -----
+  ;   [ 0] String               var_idx=5 kind=0 global_ref 
+  ;   [ 1] key                  var_idx=0 kind=0 global_ref const
+  ; ----- Bytecode (72 bytes) -----
+  [0x0000] set_loc_uninitialized    0    ; stack -0 +0
+  [0x0003] push_empty_string           ; stack -0 +1
+  [0x0004] put_loc0                    ; stack -1 +0
+  [0x0005] set_loc_uninitialized    1    ; stack -0 +0
+  [0x0008] push_0                      ; stack -0 +1
+  [0x0009] put_loc1                    ; stack -1 +0
+  [0x000A] get_loc_check            1    ; stack -0 +1
+  [0x000D] get_arg0                    ; stack -0 +1
+  [0x000E] get_length                  ; stack -1 +1
+  [0x000F] lt                          ; stack -2 +1
+  [0x0010] if_false8                -> 0x0044    ; stack -1 +0
+  [0x0012] get_loc_check            0    ; stack -0 +1
+  [0x0015] get_var                  0 (String)    ; stack -0 +1
+  [0x0018] get_field2               fromCharCode    ; stack -1 +2
+  [0x001D] get_arg0                    ; stack -0 +1
+  [0x001E] get_field2               charCodeAt    ; stack -1 +2
+  [0x0023] get_loc_check            1    ; stack -0 +1
+  [0x0026] call_method              nargs=1    ; stack -2 +1
+  [0x0029] get_var                  1 (key)    ; stack -0 +1
+  [0x002C] get_loc_check            1    ; stack -0 +1
+  [0x002F] push_2                      ; stack -0 +1
+  [0x0030] mod                         ; stack -2 +1
+  [0x0031] get_array_el                ; stack -2 +1
+  [0x0032] xor                         ; stack -2 +1
+  [0x0033] call_method              nargs=1    ; stack -2 +1
+  [0x0036] add                         ; stack -2 +1
+  [0x0037] put_loc_check            0    ; stack -1 +0
+  [0x003A] get_loc_check            1    ; stack -0 +1
+  [0x003D] post_inc                    ; stack -1 +2
+  [0x003E] put_loc_check            1    ; stack -1 +0
+  [0x0041] drop                        ; stack -1 +0
+  [0x0042] goto8                    -> 0x000A    ; stack -0 +0
+  [0x0044] get_loc_check            0    ; stack -0 +1
+  [0x0047] return                      ; stack -1 +0
+  ; ===== End Function #1 =====
+
+
+  ; ===== Function #2: function <anonymous> =====
+  ;   args=1  vars=1  defined_args=1  stack_size=4
+  ;   closure_vars=2  cpool=0  bytecode_len=21  locals=2
+  ;   js_mode=0x01  func_kind=0  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=1  arguments_allowed=1
+  ;   filename=/agent.js  line=0  pc2line_len=20
+  ; ----- Locals / Args (2) -----
+  ;   [ 0] x                    scope=0 next=0 kind=0 
+  ;   [ 1] this                 scope=0 next=0 kind=0 
+  ; ----- Closure Vars (2) -----
+  ;   [ 0] #n                   var_idx=2 kind=0 local const
+  ;   [ 1] decode               var_idx=1 kind=10 global_ref 
+  ; ----- Bytecode (21 bytes) -----
+  [0x0000] push_this                   ; stack -0 +1
+  [0x0001] put_loc0                    ; stack -1 +0
+  [0x0002] get_loc0                    ; stack -0 +1
+  [0x0003] dup                         ; stack -1 +2
+  [0x0004] get_var_ref0                ; stack -0 +1
+  [0x0005] get_private_field           ; stack -2 +1
+  [0x0006] post_inc                    ; stack -1 +2
+  [0x0007] perm3                       ; stack -3 +3
+  [0x0008] get_var_ref0                ; stack -0 +1
+  [0x0009] put_private_field           ; stack -3 +0
+  [0x000A] drop                        ; stack -1 +0
+  [0x000B] get_var                  1 (decode)    ; stack -0 +1
+  [0x000E] get_arg0                    ; stack -0 +1
+  [0x000F] call1                       ; stack -1 +1
+  [0x0010] get_loc0                    ; stack -0 +1
+  [0x0011] get_var_ref0                ; stack -0 +1
+  [0x0012] get_private_field           ; stack -2 +1
+  [0x0013] add                         ; stack -2 +1
+  [0x0014] return                      ; stack -1 +0
+  ; ===== End Function #2 =====
+
+
+  ; ===== Function #3: function <anonymous> =====
+  ;   args=0  vars=1  defined_args=0  stack_size=2
+  ;   closure_vars=1  cpool=0  bytecode_len=15  locals=1
+  ;   js_mode=0x01  func_kind=0  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=1  arguments_allowed=0
+  ;   filename=/agent.js  line=0  pc2line_len=2
+  ; ----- Locals / Args (1) -----
+  ;   [ 0] this                 scope=0 next=0 kind=0 
+  ; ----- Closure Vars (1) -----
+  ;   [ 0] <class_fields_init>  var_idx=3 kind=0 local const
+  ; ----- Bytecode (15 bytes) -----
+  [0x0000] push_this                   ; stack -0 +1
+  [0x0001] put_loc0                    ; stack -1 +0
+  [0x0002] check_ctor                  ; stack -0 +0
+  [0x0003] get_var_ref_check        0    ; stack -0 +1
+  [0x0006] dup                         ; stack -1 +2
+  [0x0007] if_false8                -> 0x000E    ; stack -1 +0
+  [0x0009] get_loc0                    ; stack -0 +1
+  [0x000A] swap                        ; stack -2 +2
+  [0x000B] call_method              nargs=0    ; stack -2 +1
+  [0x000E] return_undef                ; stack -0 +0
+  ; ===== End Function #3 =====
+
+
+  ; ===== Function #4: function <anonymous> =====
+  ;   args=0  vars=2  defined_args=0  stack_size=3
+  ;   closure_vars=1  cpool=0  bytecode_len=14  locals=2
+  ;   js_mode=0x01  func_kind=0  has_prototype=0  has_debug=1
+  ;   need_home_object=1  is_derived_ctor=0  super_allowed=1  arguments_allowed=0
+  ;   filename=/agent.js  line=0  pc2line_len=2
+  ; ----- Locals / Args (2) -----
+  ;   [ 0] this                 scope=0 next=0 kind=0 
+  ;   [ 1] <home_object>        scope=0 next=0 kind=0 
+  ; ----- Closure Vars (1) -----
+  ;   [ 0] #n                   var_idx=2 kind=5 local const
+  ; ----- Bytecode (14 bytes) -----
+  [0x0000] special_object           4    ; stack -0 +1
+  [0x0002] put_loc1                    ; stack -1 +0
+  [0x0003] push_this                   ; stack -0 +1
+  [0x0004] put_loc0                    ; stack -1 +0
+  [0x0005] goto8                    -> 0x0007    ; stack -0 +0
+  [0x0007] get_loc0                    ; stack -0 +1
+  [0x0008] get_var_ref_check        0    ; stack -0 +1
+  [0x000B] push_0                      ; stack -0 +1
+  [0x000C] define_private_field        ; stack -3 +1
+  [0x000D] return_undef                ; stack -0 +0
+  ; ===== End Function #4 =====
+
+
+  ; ===== Function #5: function <anonymous> =====
+  ;   args=0  vars=0  defined_args=0  stack_size=3
+  ;   closure_vars=1  cpool=0  bytecode_len=16  locals=0
+  ;   js_mode=0x01  func_kind=0  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=/agent.js  line=0  pc2line_len=8
+  ; ----- Closure Vars (1) -----
+  ;   [ 0] h                    var_idx=3 kind=0 global_ref 
+  ; ----- Bytecode (16 bytes) -----
+  [0x0000] get_var                  0 (h)    ; stack -0 +1
+  [0x0003] get_field2               hit    ; stack -1 +2
+  [0x0008] push_atom_value          ab    ; stack -0 +1
+  [0x000D] tail_call_method         nargs=1    ; stack -2 +0
+  ; ===== End Function #5 =====
+
+
+  ; ===== Function #6: function <eval> =====
+  ;   args=0  vars=4  defined_args=0  stack_size=6
+  ;   closure_vars=8  cpool=5  bytecode_len=128  locals=4
+  ;   js_mode=0x01  func_kind=0  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=/agent.js  line=0  pc2line_len=36
+  ; ----- Locals / Args (4) -----
+  ;   [ 0] <ret>                scope=0 next=-1 kind=0 
+  ;   [ 1] Hook                 scope=1 next=-1 kind=0 const lexical 
+  ;   [ 2] #n                   scope=1 next=1 kind=5 const lexical captured
+  ;   [ 3] <class_fields_init>  scope=1 next=2 kind=0 const lexical captured
+  ; ----- Closure Vars (8) -----
+  ;   [ 0] key                  var_idx=0 kind=0 global_decl const
+  ;   [ 1] decode               var_idx=1 kind=10 global_decl 
+  ;   [ 2] Hook                 var_idx=2 kind=0 global_decl 
+  ;   [ 3] h                    var_idx=3 kind=0 global_decl 
+  ;   [ 4] big                  var_idx=4 kind=0 global_decl 
+  ;   [ 5] String               var_idx=0 kind=0 global 
+  ;   [ 6] setInterval          var_idx=0 kind=0 global 
+  ;   [ 7] console              var_idx=0 kind=0 global 
+  ; ----- Constant Pool (5 entries) -----
+  ;   c[0] _function_1
+  ;   c[1] _function_2
+  ;   c[2] _function_3
+  ;   c[3] _function_4
+  ;   c[4] _function_5
+  ; ----- Bytecode (128 bytes) -----
+  [0x0000] fclosure8                c[0]    ; stack -0 +1
+  [0x0002] put_var_ref1                ; stack -1 +0
+  [0x0003] push_i8                  19    ; stack -0 +1
+  [0x0005] push_i8                  55    ; stack -0 +1
+  [0x0007] array_from               nargs=2    ; stack -0 +1
+  [0x000A] put_var_init             0 (key)    ; stack -1 +0
+  [0x000D] set_loc_uninitialized    1    ; stack -0 +0
+  [0x0010] undefined                   ; stack -0 +1
+  [0x0011] set_loc_uninitialized    3    ; stack -0 +0
+  [0x0014] set_loc_uninitialized    2    ; stack -0 +0
+  [0x0017] push_const8              c[2]    ; stack -0 +1
+  [0x0019] define_class             Hook 0    ; stack -2 +2
+  [0x001F] private_symbol           #n    ; stack -0 +1
+  [0x0024] put_loc2                    ; stack -1 +0
+  [0x0025] fclosure8                c[1]    ; stack -0 +1
+  [0x0027] define_method            hit 0    ; stack -2 +1
+  [0x002D] fclosure8                c[3]    ; stack -0 +1
+  [0x002F] set_home_object             ; stack -2 +2
+  [0x0030] put_loc3                    ; stack -1 +0
+  [0x0031] drop                        ; stack -1 +0
+  [0x0032] set_loc1                    ; stack -1 +1
+  [0x0033] close_loc                3    ; stack -0 +0
+  [0x0036] close_loc                2    ; stack -0 +0
+  [0x0039] put_var_init             2 (Hook)    ; stack -1 +0
+  [0x003C] get_var                  2 (Hook)    ; stack -0 +1
+  [0x003F] dup                         ; stack -1 +2
+  [0x0040] call_constructor         nargs=0    ; stack -2 +1
+  [0x0043] put_var                  3 (h)    ; stack -1 +0
+  [0x0046] push_bigint_i32          2 (0x2)    ; stack -0 +1
+  [0x004B] push_bigint_i32          65 (0x41)    ; stack -0 +1
+  [0x0050] pow                         ; stack -2 +1
+  [0x0051] put_var_init             4 (big)    ; stack -1 +0
+  [0x0054] get_var                  6 (setInterval)    ; stack -0 +1
+  [0x0057] fclosure8                c[4]    ; stack -0 +1
+  [0x0059] push_i16                 300    ; stack -0 +1
+  [0x005C] call2                       ; stack -1 +1
+  [0x005D] put_loc0                    ; stack -1 +0
+  [0x005E] get_var                  7 (console)    ; stack -0 +1
+  [0x0061] get_field2               log    ; stack -1 +2
+  [0x0066] push_atom_value          ready    ; stack -0 +1
+  [0x006B] get_var                  1 (decode)    ; stack -0 +1
+  [0x006E] get_var                  1 (decode)    ; stack -0 +1
+  [0x0071] push_atom_value          hello    ; stack -0 +1
+  [0x0076] call1                       ; stack -1 +1
+  [0x0077] call1                       ; stack -1 +1
+  [0x0078] get_var                  4 (big)    ; stack -0 +1
+  [0x007B] call_method              nargs=3    ; stack -2 +1
+  [0x007E] set_loc0                    ; stack -1 +1
+  [0x007F] return                      ; stack -1 +0
+  ; ===== End Function #6 =====
+

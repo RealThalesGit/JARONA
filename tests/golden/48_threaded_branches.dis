@@ -1,0 +1,241 @@
+
+  ; ===== Function #1: function select =====
+  ;   args=4  vars=0  defined_args=4  stack_size=1
+  ;   closure_vars=0  cpool=0  bytecode_len=25  locals=4
+  ;   js_mode=0x00  func_kind=0  has_prototype=1  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=48_threaded_branches.js  line=1  pc2line_len=1
+  ; ----- Locals / Args (4) -----
+  ;   [ 0] a                    scope=0 next=0 kind=0 
+  ;   [ 1] b                    scope=0 next=0 kind=0 
+  ;   [ 2] c                    scope=0 next=0 kind=0 
+  ;   [ 3] d                    scope=0 next=0 kind=0 
+  ; ----- Bytecode (25 bytes) -----
+  [0x0000] get_arg0                    ; stack -0 +1
+  [0x0001] if_false8                -> 0x0006    ; stack -1 +0
+  [0x0003] get_arg1                    ; stack -0 +1
+  [0x0004] goto8                    -> 0x000B    ; stack -0 +0
+  [0x0006] get_arg2                    ; stack -0 +1
+  [0x0007] if_false8                -> 0x0013    ; stack -1 +0
+  [0x0009] get_arg3                    ; stack -0 +1
+  [0x000A] call0                       ; stack -1 +1
+  [0x000B] if_false8                -> 0x0013    ; stack -1 +0
+  [0x000D] push_atom_value          yes    ; stack -0 +1
+  [0x0012] return                      ; stack -1 +0
+  [0x0013] push_atom_value          no    ; stack -0 +1
+  [0x0018] return                      ; stack -1 +0
+  ; ===== End Function #1 =====
+
+
+  ; ===== Function #2: function loop =====
+  ;   args=2  vars=1  defined_args=2  stack_size=5
+  ;   closure_vars=0  cpool=0  bytecode_len=114  locals=3
+  ;   js_mode=0x00  func_kind=0  has_prototype=1  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=48_threaded_branches.js  line=4  pc2line_len=12
+  ; ----- Locals / Args (3) -----
+  ;   [ 0] test                 scope=0 next=0 kind=0 
+  ;   [ 1] stop                 scope=0 next=0 kind=0 
+  ;   [ 2] i                    scope=2 next=-1 kind=0 lexical 
+  ; ----- Bytecode (114 bytes) -----
+  [0x0000] set_loc_uninitialized    0    ; stack -0 +0
+  [0x0003] push_0                      ; stack -0 +1
+  [0x0004] put_loc0                    ; stack -1 +0
+  [0x0005] get_loc_check            0    ; stack -0 +1
+  [0x0008] push_2                      ; stack -0 +1
+  [0x0009] lt                          ; stack -2 +1
+  [0x000A] if_false8                -> 0x0071    ; stack -1 +0
+  [0x000C] catch                    -> 0x0051    ; stack -0 +1
+  [0x0011] get_arg0                    ; stack -0 +1
+  [0x0012] if_false8                -> 0x002C    ; stack -1 +0
+  [0x0014] get_var                  print    ; stack -0 +1
+  [0x0019] push_atom_value          test    ; stack -0 +1
+  [0x001E] call1                       ; stack -1 +1
+  [0x001F] drop                        ; stack -1 +0
+  [0x0020] get_arg1                    ; stack -0 +1
+  [0x0021] if_false8                -> 0x0038    ; stack -1 +0
+  [0x0023] drop                        ; stack -1 +0
+  [0x0024] undefined                   ; stack -0 +1
+  [0x0025] gosub                    -> 0x0057    ; stack -0 +0
+  [0x002A] drop                        ; stack -1 +0
+  [0x002B] return_undef                ; stack -0 +0
+  [0x002C] get_var                  print    ; stack -0 +1
+  [0x0031] push_atom_value          other    ; stack -0 +1
+  [0x0036] call1                       ; stack -1 +1
+  [0x0037] drop                        ; stack -1 +0
+  [0x0038] get_var                  print    ; stack -0 +1
+  [0x003D] push_atom_value          joined    ; stack -0 +1
+  [0x0042] get_loc_check            0    ; stack -0 +1
+  [0x0045] call2                       ; stack -1 +1
+  [0x0046] drop                        ; stack -1 +0
+  [0x0047] drop                        ; stack -1 +0
+  [0x0048] undefined                   ; stack -0 +1
+  [0x0049] gosub                    -> 0x0057    ; stack -0 +0
+  [0x004E] drop                        ; stack -1 +0
+  [0x004F] goto8                    -> 0x0067    ; stack -0 +0
+  [0x0051] gosub                    -> 0x0057    ; stack -0 +0
+  [0x0056] throw                       ; stack -1 +0
+  [0x0057] get_var                  print    ; stack -0 +1
+  [0x005C] push_atom_value          finally    ; stack -0 +1
+  [0x0061] get_loc_check            0    ; stack -0 +1
+  [0x0064] call2                       ; stack -1 +1
+  [0x0065] drop                        ; stack -1 +0
+  [0x0066] ret                         ; stack -1 +0
+  [0x0067] get_loc_check            0    ; stack -0 +1
+  [0x006A] post_inc                    ; stack -1 +2
+  [0x006B] put_loc_check            0    ; stack -1 +0
+  [0x006E] drop                        ; stack -1 +0
+  [0x006F] goto8                    -> 0x0005    ; stack -0 +0
+  [0x0071] return_undef                ; stack -0 +0
+  ; ===== End Function #2 =====
+
+
+  ; ===== Function #3: function <anonymous> =====
+  ;   args=0  vars=0  defined_args=0  stack_size=2
+  ;   closure_vars=0  cpool=0  bytecode_len=12  locals=0
+  ;   js_mode=0x00  func_kind=0  has_prototype=1  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=48_threaded_branches.js  line=20  pc2line_len=0
+  ; ----- Bytecode (12 bytes) -----
+  [0x0000] get_var                  print    ; stack -0 +1
+  [0x0005] push_atom_value          never called    ; stack -0 +1
+  [0x000A] call1                       ; stack -1 +1
+  [0x000B] return_undef                ; stack -0 +0
+  ; ===== End Function #3 =====
+
+
+  ; ===== Function #4: function pick =====
+  ;   args=0  vars=0  defined_args=0  stack_size=1
+  ;   closure_vars=0  cpool=0  bytecode_len=6  locals=0
+  ;   js_mode=0x00  func_kind=0  has_prototype=1  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=48_threaded_branches.js  line=21  pc2line_len=0
+  ; ----- Bytecode (6 bytes) -----
+  [0x0000] push_atom_value          old    ; stack -0 +1
+  [0x0005] return                      ; stack -1 +0
+  ; ===== End Function #4 =====
+
+
+  ; ===== Function #5: function pick =====
+  ;   args=0  vars=0  defined_args=0  stack_size=1
+  ;   closure_vars=0  cpool=0  bytecode_len=6  locals=0
+  ;   js_mode=0x00  func_kind=0  has_prototype=1  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=48_threaded_branches.js  line=22  pc2line_len=0
+  ; ----- Bytecode (6 bytes) -----
+  [0x0000] push_atom_value          new    ; stack -0 +1
+  [0x0005] return                      ; stack -1 +0
+  ; ===== End Function #5 =====
+
+
+  ; ===== Function #6: function discarded =====
+  ;   args=0  vars=1  defined_args=0  stack_size=1
+  ;   closure_vars=0  cpool=3  bytecode_len=10  locals=1
+  ;   js_mode=0x00  func_kind=0  has_prototype=1  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=48_threaded_branches.js  line=19  pc2line_len=2
+  ; ----- Locals / Args (1) -----
+  ;   [ 0] pick                 scope=0 next=-1 kind=0 
+  ; ----- Constant Pool (3 entries) -----
+  ;   c[5] _function_3
+  ;   c[6] _function_4
+  ;   c[7] _function_5
+  ; ----- Bytecode (10 bytes) -----
+  [0x0000] fclosure8                c[7]    ; stack -0 +1
+  [0x0002] put_loc0                    ; stack -1 +0
+  [0x0003] fclosure8                c[5]    ; stack -0 +1
+  [0x0005] drop                        ; stack -1 +0
+  [0x0006] get_loc0                    ; stack -0 +1
+  [0x0007] tail_call                nargs=0    ; stack -1 +0
+  ; ===== End Function #6 =====
+
+
+  ; ===== Function #7: function <anonymous> =====
+  ;   args=0  vars=0  defined_args=0  stack_size=1
+  ;   closure_vars=0  cpool=0  bytecode_len=2  locals=0
+  ;   js_mode=0x00  func_kind=0  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=48_threaded_branches.js  line=25  pc2line_len=0
+  ; ----- Bytecode (2 bytes) -----
+  [0x0000] push_1                      ; stack -0 +1
+  [0x0001] throw                       ; stack -1 +0
+  ; ===== End Function #7 =====
+
+
+  ; ===== Function #8: function <anonymous> =====
+  ;   args=0  vars=0  defined_args=0  stack_size=1
+  ;   closure_vars=0  cpool=0  bytecode_len=2  locals=0
+  ;   js_mode=0x00  func_kind=0  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=48_threaded_branches.js  line=26  pc2line_len=0
+  ; ----- Bytecode (2 bytes) -----
+  [0x0000] push_1                      ; stack -0 +1
+  [0x0001] return                      ; stack -1 +0
+  ; ===== End Function #8 =====
+
+
+  ; ===== Function #9: function <eval> =====
+  ;   args=0  vars=1  defined_args=0  stack_size=6
+  ;   closure_vars=0  cpool=5  bytecode_len=123  locals=1
+  ;   js_mode=0x00  func_kind=0  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=48_threaded_branches.js  line=1  pc2line_len=9
+  ; ----- Locals / Args (1) -----
+  ;   [ 0] <ret>                scope=0 next=-1 kind=0 
+  ; ----- Constant Pool (5 entries) -----
+  ;   c[0] _function_1
+  ;   c[1] _function_2
+  ;   c[2] _function_6
+  ;   c[3] _function_7
+  ;   c[4] _function_8
+  ; ----- Bytecode (123 bytes) -----
+  [0x0000] check_define_var         select 64    ; stack -0 +0
+  [0x0006] check_define_var         loop 64    ; stack -0 +0
+  [0x000C] check_define_var         discarded 64    ; stack -0 +0
+  [0x0012] fclosure8                c[0]    ; stack -0 +1
+  [0x0014] define_func              select 0    ; stack -1 +0
+  [0x001A] fclosure8                c[1]    ; stack -0 +1
+  [0x001C] define_func              loop 0    ; stack -1 +0
+  [0x0022] fclosure8                c[2]    ; stack -0 +1
+  [0x0024] define_func              discarded 0    ; stack -1 +0
+  [0x002A] get_var                  print    ; stack -0 +1
+  [0x002F] get_var                  select    ; stack -0 +1
+  [0x0034] push_false                  ; stack -0 +1
+  [0x0035] push_true                   ; stack -0 +1
+  [0x0036] push_false                  ; stack -0 +1
+  [0x0037] fclosure8                c[3]    ; stack -0 +1
+  [0x0039] call                     nargs=4    ; stack -1 +1
+  [0x003C] call1                       ; stack -1 +1
+  [0x003D] put_loc0                    ; stack -1 +0
+  [0x003E] get_var                  print    ; stack -0 +1
+  [0x0043] get_var                  select    ; stack -0 +1
+  [0x0048] push_false                  ; stack -0 +1
+  [0x0049] push_false                  ; stack -0 +1
+  [0x004A] push_true                   ; stack -0 +1
+  [0x004B] fclosure8                c[4]    ; stack -0 +1
+  [0x004D] call                     nargs=4    ; stack -1 +1
+  [0x0050] call1                       ; stack -1 +1
+  [0x0051] put_loc0                    ; stack -1 +0
+  [0x0052] get_var                  loop    ; stack -0 +1
+  [0x0057] push_true                   ; stack -0 +1
+  [0x0058] push_false                  ; stack -0 +1
+  [0x0059] call2                       ; stack -1 +1
+  [0x005A] put_loc0                    ; stack -1 +0
+  [0x005B] get_var                  loop    ; stack -0 +1
+  [0x0060] push_true                   ; stack -0 +1
+  [0x0061] push_true                   ; stack -0 +1
+  [0x0062] call2                       ; stack -1 +1
+  [0x0063] put_loc0                    ; stack -1 +0
+  [0x0064] get_var                  loop    ; stack -0 +1
+  [0x0069] push_false                  ; stack -0 +1
+  [0x006A] push_false                  ; stack -0 +1
+  [0x006B] call2                       ; stack -1 +1
+  [0x006C] put_loc0                    ; stack -1 +0
+  [0x006D] get_var                  print    ; stack -0 +1
+  [0x0072] get_var                  discarded    ; stack -0 +1
+  [0x0077] call0                       ; stack -1 +1
+  [0x0078] call1                       ; stack -1 +1
+  [0x0079] set_loc0                    ; stack -1 +1
+  [0x007A] return                      ; stack -1 +0
+  ; ===== End Function #9 =====
+

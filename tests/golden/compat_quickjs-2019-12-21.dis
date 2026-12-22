@@ -1,0 +1,150 @@
+
+  ; ===== Function #1: function* values =====
+  ;   args=1  vars=0  defined_args=1  stack_size=3
+  ;   closure_vars=0  cpool=0  bytecode_len=18  locals=1
+  ;   js_mode=0x00  func_kind=1  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=quickjs-legacy.js  line=2  pc2line_len=3
+  ; ----- Locals / Args (1) -----
+  ;   [ 0] xs                   scope=0 next=0 kind=0 
+  ; ----- Bytecode (18 bytes) -----
+  [0x0000] initial_yield               ; stack -0 +0
+  [0x0001] get_arg0                    ; stack -0 +1
+  [0x0002] for_of_start                ; stack -1 +3
+  [0x0003] drop                        ; stack -1 +0
+  [0x0004] yield_star                  ; stack -2 +2
+  [0x0005] if_false8                -> 0x0008    ; stack -1 +0
+  [0x0007] return_async                ; stack -1 +0
+  [0x0008] drop                        ; stack -1 +0
+  [0x0009] push_i8                  9    ; stack -0 +1
+  [0x000B] yield                       ; stack -1 +2
+  [0x000C] if_false8                -> 0x000F    ; stack -1 +0
+  [0x000E] return_async                ; stack -1 +0
+  [0x000F] drop                        ; stack -1 +0
+  [0x0010] undefined                   ; stack -0 +1
+  [0x0011] return_async                ; stack -1 +0
+  ; ===== End Function #1 =====
+
+
+  ; ===== Function #2: function <anonymous> =====
+  ;   args=0  vars=0  defined_args=0  stack_size=2
+  ;   closure_vars=2  cpool=0  bytecode_len=6  locals=0
+  ;   js_mode=0x00  func_kind=0  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=quickjs-legacy.js  line=9  pc2line_len=0
+  ; ----- Closure Vars (2) -----
+  ;   [ 0] xs                   var_idx=0 kind=0 local arg 
+  ;   [ 1] i                    var_idx=1 kind=0 local 
+  ; ----- Bytecode (6 bytes) -----
+  [0x0000] get_var_ref0                ; stack -0 +1
+  [0x0001] get_var_ref_check        1    ; stack -0 +1
+  [0x0004] get_array_el                ; stack -2 +1
+  [0x0005] return                      ; stack -1 +0
+  ; ===== End Function #2 =====
+
+
+  ; ===== Function #3: function <anonymous> =====
+  ;   args=1  vars=0  defined_args=1  stack_size=1
+  ;   closure_vars=0  cpool=0  bytecode_len=4  locals=1
+  ;   js_mode=0x00  func_kind=0  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=quickjs-legacy.js  line=11  pc2line_len=0
+  ; ----- Locals / Args (1) -----
+  ;   [ 0] read                 scope=0 next=0 kind=0 
+  ; ----- Bytecode (4 bytes) -----
+  [0x0000] get_arg0                    ; stack -0 +1
+  [0x0001] tail_call                nargs=0    ; stack -1 +0
+  ; ===== End Function #3 =====
+
+
+  ; ===== Function #4: function collect =====
+  ;   args=1  vars=2  defined_args=1  stack_size=3
+  ;   closure_vars=0  cpool=2  bytecode_len=66  locals=3
+  ;   js_mode=0x00  func_kind=0  has_prototype=1  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=quickjs-legacy.js  line=6  pc2line_len=5
+  ; ----- Locals / Args (3) -----
+  ;   [ 0] xs                   scope=0 next=0 kind=0 captured
+  ;   [ 1] readers              scope=1 next=-1 kind=0 const lexical 
+  ;   [ 2] i                    scope=2 next=0 kind=0 lexical captured
+  ; ----- Constant Pool (2 entries) -----
+  ;   c[2] _function_2
+  ;   c[3] _function_3
+  ; ----- Bytecode (66 bytes) -----
+  [0x0000] set_loc_uninitialized    0    ; stack -0 +0
+  [0x0003] array_from               nargs=0    ; stack -0 +1
+  [0x0006] put_loc0                    ; stack -1 +0
+  [0x0007] set_loc_uninitialized    1    ; stack -0 +0
+  [0x000A] push_0                      ; stack -0 +1
+  [0x000B] put_loc1                    ; stack -1 +0
+  [0x000C] close_loc                1    ; stack -0 +0
+  [0x000F] get_loc_check            1    ; stack -0 +1
+  [0x0012] get_arg0                    ; stack -0 +1
+  [0x0013] get_length                  ; stack -1 +1
+  [0x0014] lt                          ; stack -2 +1
+  [0x0015] if_false8                -> 0x0032    ; stack -1 +0
+  [0x0017] get_loc_check            0    ; stack -0 +1
+  [0x001A] get_field2               push    ; stack -1 +2
+  [0x001F] fclosure8                c[2]    ; stack -0 +1
+  [0x0021] call_method              nargs=1    ; stack -2 +1
+  [0x0024] drop                        ; stack -1 +0
+  [0x0025] close_loc                1    ; stack -0 +0
+  [0x0028] get_loc_check            1    ; stack -0 +1
+  [0x002B] post_inc                    ; stack -1 +2
+  [0x002C] put_loc_check            1    ; stack -1 +0
+  [0x002F] drop                        ; stack -1 +0
+  [0x0030] goto8                    -> 0x000F    ; stack -0 +0
+  [0x0032] close_loc                1    ; stack -0 +0
+  [0x0035] get_loc_check            0    ; stack -0 +1
+  [0x0038] get_field2               map    ; stack -1 +2
+  [0x003D] fclosure8                c[3]    ; stack -0 +1
+  [0x003F] tail_call_method         nargs=1    ; stack -2 +0
+  ; ===== End Function #4 =====
+
+
+  ; ===== Function #5: function <eval> =====
+  ;   args=0  vars=1  defined_args=0  stack_size=6
+  ;   closure_vars=0  cpool=2  bytecode_len=108  locals=1
+  ;   js_mode=0x00  func_kind=0  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=quickjs-legacy.js  line=1  pc2line_len=5
+  ; ----- Locals / Args (1) -----
+  ;   [ 0] <ret>                scope=0 next=-1 kind=0 
+  ; ----- Constant Pool (2 entries) -----
+  ;   c[0] _function_1
+  ;   c[1] _function_4
+  ; ----- Bytecode (108 bytes) -----
+  [0x0000] check_define_var         values 64    ; stack -0 +0
+  [0x0006] check_define_var         collect 64    ; stack -0 +0
+  [0x000C] check_define_var         data 128    ; stack -0 +0
+  [0x0012] fclosure8                c[0]    ; stack -0 +1
+  [0x0014] define_func              values 0    ; stack -1 +0
+  [0x001A] fclosure8                c[1]    ; stack -0 +1
+  [0x001C] define_func              collect 0    ; stack -1 +0
+  [0x0022] define_var               data 128    ; stack -0 +0
+  [0x0028] get_var                  collect    ; stack -0 +1
+  [0x002D] push_1                      ; stack -0 +1
+  [0x002E] push_2                      ; stack -0 +1
+  [0x002F] push_3                      ; stack -0 +1
+  [0x0030] array_from               nargs=3    ; stack -0 +1
+  [0x0033] call1                       ; stack -1 +1
+  [0x0034] put_var_init             data    ; stack -1 +0
+  [0x0039] get_var                  console    ; stack -0 +1
+  [0x003E] get_field2               log    ; stack -1 +2
+  [0x0043] array_from               nargs=0    ; stack -0 +1
+  [0x0046] push_0                      ; stack -0 +1
+  [0x0047] get_var                  values    ; stack -0 +1
+  [0x004C] get_var                  data    ; stack -0 +1
+  [0x0051] call1                       ; stack -1 +1
+  [0x0052] append                      ; stack -3 +2
+  [0x0053] drop                        ; stack -1 +0
+  [0x0054] get_field2               join    ; stack -1 +2
+  [0x0059] push_atom_value          ,    ; stack -0 +1
+  [0x005E] call_method              nargs=1    ; stack -2 +1
+  [0x0061] get_var_undef            missingGlobal    ; stack -0 +1
+  [0x0066] is_undefined                ; stack -1 +1
+  [0x0067] call_method              nargs=2    ; stack -2 +1
+  [0x006A] set_loc0                    ; stack -1 +1
+  [0x006B] return                      ; stack -1 +0
+  ; ===== End Function #5 =====
+

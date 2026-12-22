@@ -1,0 +1,200 @@
+
+  ; ===== Function #1: function nestedExits =====
+  ;   args=2  vars=1  defined_args=2  stack_size=5
+  ;   closure_vars=0  cpool=0  bytecode_len=97  locals=3
+  ;   js_mode=0x00  func_kind=0  has_prototype=1  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=45_loop_exits.js  line=1  pc2line_len=11
+  ; ----- Locals / Args (3) -----
+  ;   [ 0] n                    scope=0 next=0 kind=0 
+  ;   [ 1] next                 scope=0 next=0 kind=0 
+  ;   [ 2] i                    scope=1 next=-1 kind=0 lexical 
+  ; ----- Bytecode (97 bytes) -----
+  [0x0000] set_loc_uninitialized    0    ; stack -0 +0
+  [0x0003] push_0                      ; stack -0 +1
+  [0x0004] put_loc0                    ; stack -1 +0
+  [0x0005] get_loc_check            0    ; stack -0 +1
+  [0x0008] inc                         ; stack -1 +1
+  [0x0009] dup                         ; stack -1 +2
+  [0x000A] put_loc_check            0    ; stack -1 +0
+  [0x000D] push_3                      ; stack -0 +1
+  [0x000E] gt                          ; stack -2 +1
+  [0x000F] if_true8                 -> 0x005D    ; stack -1 +0
+  [0x0011] catch                    -> 0x0037    ; stack -0 +1
+  [0x0016] get_arg1                    ; stack -0 +1
+  [0x0017] if_false8                -> 0x0023    ; stack -1 +0
+  [0x0019] drop                        ; stack -1 +0
+  [0x001A] undefined                   ; stack -0 +1
+  [0x001B] gosub                    -> 0x003D    ; stack -0 +0
+  [0x0020] drop                        ; stack -1 +0
+  [0x0021] goto8                    -> 0x004F    ; stack -0 +0
+  [0x0023] get_var                  print    ; stack -0 +1
+  [0x0028] get_loc_check            0    ; stack -0 +1
+  [0x002B] call1                       ; stack -1 +1
+  [0x002C] drop                        ; stack -1 +0
+  [0x002D] drop                        ; stack -1 +0
+  [0x002E] undefined                   ; stack -0 +1
+  [0x002F] gosub                    -> 0x003D    ; stack -0 +0
+  [0x0034] drop                        ; stack -1 +0
+  [0x0035] goto8                    -> 0x004D    ; stack -0 +0
+  [0x0037] gosub                    -> 0x003D    ; stack -0 +0
+  [0x003C] throw                       ; stack -1 +0
+  [0x003D] get_var                  print    ; stack -0 +1
+  [0x0042] push_atom_value          finally    ; stack -0 +1
+  [0x0047] get_loc_check            0    ; stack -0 +1
+  [0x004A] call2                       ; stack -1 +1
+  [0x004B] drop                        ; stack -1 +0
+  [0x004C] ret                         ; stack -1 +0
+  [0x004D] goto8                    -> 0x004F    ; stack -0 +0
+  [0x004F] get_arg0                    ; stack -0 +1
+  [0x0050] dup                         ; stack -1 +2
+  [0x0051] is_undefined_or_null        ; stack -1 +1
+  [0x0052] if_false8                -> 0x0056    ; stack -1 +0
+  [0x0054] drop                        ; stack -1 +0
+  [0x0055] push_1                      ; stack -0 +1
+  [0x0056] dup                         ; stack -1 +2
+  [0x0057] if_false8                -> 0x005B    ; stack -1 +0
+  [0x0059] drop                        ; stack -1 +0
+  [0x005A] get_arg1                    ; stack -0 +1
+  [0x005B] if_true8                 -> 0x0005    ; stack -1 +0
+  [0x005D] get_loc_check            0    ; stack -0 +1
+  [0x0060] return                      ; stack -1 +0
+  ; ===== End Function #1 =====
+
+
+  ; ===== Function #2: function stop =====
+  ;   args=1  vars=0  defined_args=1  stack_size=4
+  ;   closure_vars=0  cpool=0  bytecode_len=70  locals=1
+  ;   js_mode=0x00  func_kind=0  has_prototype=1  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=45_loop_exits.js  line=16  pc2line_len=10
+  ; ----- Locals / Args (1) -----
+  ;   [ 0] n                    scope=0 next=0 kind=0 
+  ; ----- Bytecode (70 bytes) -----
+  [0x0000] get_arg0                    ; stack -0 +1
+  [0x0001] post_dec                    ; stack -1 +2
+  [0x0002] put_arg0                    ; stack -1 +0
+  [0x0003] if_false8                -> 0x0026    ; stack -1 +0
+  [0x0005] catch                    -> 0x001C    ; stack -0 +1
+  [0x000A] get_var                  print    ; stack -0 +1
+  [0x000F] get_arg0                    ; stack -0 +1
+  [0x0010] call1                       ; stack -1 +1
+  [0x0011] drop                        ; stack -1 +0
+  [0x0012] drop                        ; stack -1 +0
+  [0x0013] undefined                   ; stack -0 +1
+  [0x0014] gosub                    -> 0x0022    ; stack -0 +0
+  [0x0019] drop                        ; stack -1 +0
+  [0x001A] goto8                    -> 0x0000    ; stack -0 +0
+  [0x001C] gosub                    -> 0x0022    ; stack -0 +0
+  [0x0021] throw                       ; stack -1 +0
+  [0x0022] drop                        ; stack -1 +0
+  [0x0023] drop                        ; stack -1 +0
+  [0x0024] goto8                    -> 0x0026    ; stack -0 +0
+  [0x0026] catch                    -> 0x0033    ; stack -0 +1
+  [0x002B] get_arg0                    ; stack -0 +1
+  [0x002C] nip_catch                   ; stack -2 +1
+  [0x002D] gosub                    -> 0x0039    ; stack -0 +0
+  [0x0032] return                      ; stack -1 +0
+  [0x0033] gosub                    -> 0x0039    ; stack -0 +0
+  [0x0038] throw                       ; stack -1 +0
+  [0x0039] get_var                  print    ; stack -0 +1
+  [0x003E] push_atom_value          done    ; stack -0 +1
+  [0x0043] call1                       ; stack -1 +1
+  [0x0044] drop                        ; stack -1 +0
+  [0x0045] ret                         ; stack -1 +0
+  ; ===== End Function #2 =====
+
+
+  ; ===== Function #3: function evaluate =====
+  ;   args=3  vars=0  defined_args=3  stack_size=4
+  ;   closure_vars=0  cpool=0  bytecode_len=47  locals=3
+  ;   js_mode=0x00  func_kind=0  has_prototype=1  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=45_loop_exits.js  line=31  pc2line_len=3
+  ; ----- Locals / Args (3) -----
+  ;   [ 0] a                    scope=0 next=0 kind=0 
+  ;   [ 1] b                    scope=0 next=0 kind=0 
+  ;   [ 2] c                    scope=0 next=0 kind=0 
+  ; ----- Bytecode (47 bytes) -----
+  [0x0000] get_arg0                    ; stack -0 +1
+  [0x0001] dup                         ; stack -1 +2
+  [0x0002] is_undefined_or_null        ; stack -1 +1
+  [0x0003] if_false8                -> 0x000A    ; stack -1 +0
+  [0x0005] drop                        ; stack -1 +0
+  [0x0006] get_arg1                    ; stack -0 +1
+  [0x0007] if_false8                -> 0x001A    ; stack -1 +0
+  [0x0009] get_arg2                    ; stack -0 +1
+  [0x000A] if_false8                -> 0x001A    ; stack -1 +0
+  [0x000C] get_var                  print    ; stack -0 +1
+  [0x0011] push_atom_value          taken    ; stack -0 +1
+  [0x0016] call1                       ; stack -1 +1
+  [0x0017] drop                        ; stack -1 +0
+  [0x0018] goto8                    -> 0x0026    ; stack -0 +0
+  [0x001A] get_var                  print    ; stack -0 +1
+  [0x001F] push_atom_value          skipped    ; stack -0 +1
+  [0x0024] call1                       ; stack -1 +1
+  [0x0025] drop                        ; stack -1 +0
+  [0x0026] get_arg1                    ; stack -0 +1
+  [0x0027] get_arg2                    ; stack -0 +1
+  [0x0028] get_arg1                    ; stack -0 +1
+  [0x0029] post_inc                    ; stack -1 +2
+  [0x002A] put_arg1                    ; stack -1 +0
+  [0x002B] add                         ; stack -2 +1
+  [0x002C] set_arg2                    ; stack -1 +1
+  [0x002D] or                          ; stack -2 +1
+  [0x002E] return                      ; stack -1 +0
+  ; ===== End Function #3 =====
+
+
+  ; ===== Function #4: function <eval> =====
+  ;   args=0  vars=1  defined_args=0  stack_size=6
+  ;   closure_vars=0  cpool=3  bytecode_len=98  locals=1
+  ;   js_mode=0x00  func_kind=0  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=45_loop_exits.js  line=1  pc2line_len=5
+  ; ----- Locals / Args (1) -----
+  ;   [ 0] <ret>                scope=0 next=-1 kind=0 
+  ; ----- Constant Pool (3 entries) -----
+  ;   c[0] _function_1
+  ;   c[1] _function_2
+  ;   c[2] _function_3
+  ; ----- Bytecode (98 bytes) -----
+  [0x0000] check_define_var         nestedExits 64    ; stack -0 +0
+  [0x0006] check_define_var         stop 64    ; stack -0 +0
+  [0x000C] check_define_var         evaluate 64    ; stack -0 +0
+  [0x0012] fclosure8                c[0]    ; stack -0 +1
+  [0x0014] define_func              nestedExits 0    ; stack -1 +0
+  [0x001A] fclosure8                c[1]    ; stack -0 +1
+  [0x001C] define_func              stop 0    ; stack -1 +0
+  [0x0022] fclosure8                c[2]    ; stack -0 +1
+  [0x0024] define_func              evaluate 0    ; stack -1 +0
+  [0x002A] get_var                  print    ; stack -0 +1
+  [0x002F] get_var                  nestedExits    ; stack -0 +1
+  [0x0034] null                        ; stack -0 +1
+  [0x0035] push_true                   ; stack -0 +1
+  [0x0036] call2                       ; stack -1 +1
+  [0x0037] get_var                  nestedExits    ; stack -0 +1
+  [0x003C] push_0                      ; stack -0 +1
+  [0x003D] push_false                  ; stack -0 +1
+  [0x003E] call2                       ; stack -1 +1
+  [0x003F] get_var                  stop    ; stack -0 +1
+  [0x0044] push_3                      ; stack -0 +1
+  [0x0045] call1                       ; stack -1 +1
+  [0x0046] call3                       ; stack -1 +1
+  [0x0047] put_loc0                    ; stack -1 +0
+  [0x0048] get_var                  print    ; stack -0 +1
+  [0x004D] get_var                  evaluate    ; stack -0 +1
+  [0x0052] push_1                      ; stack -0 +1
+  [0x0053] push_2                      ; stack -0 +1
+  [0x0054] push_2                      ; stack -0 +1
+  [0x0055] call3                       ; stack -1 +1
+  [0x0056] get_var                  evaluate    ; stack -0 +1
+  [0x005B] null                        ; stack -0 +1
+  [0x005C] push_0                      ; stack -0 +1
+  [0x005D] push_2                      ; stack -0 +1
+  [0x005E] call3                       ; stack -1 +1
+  [0x005F] call2                       ; stack -1 +1
+  [0x0060] set_loc0                    ; stack -1 +1
+  [0x0061] return                      ; stack -1 +0
+  ; ===== End Function #4 =====
+

@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 
 use jarona::bytecode::value::scan_programs;
+use jarona::bytecode::{find_embedded_payload, Flavor};
 
 fn read(rel: &str) -> Vec<u8> {
     std::fs::read(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(rel)).unwrap()
@@ -40,6 +41,39 @@ fn finds_embedded_programs() {
     // the 2023 build is still told apart inside a dump
     assert!(found[1].program.functions().iter().all(|f| f.dialect.is_old()));
     assert!(!found[0].program.functions()[0].dialect.is_old());
+}
+
+#[test]
+fn validates_candidates_and_prefers_wrapped_programs() {
+    // A real-looking atom table and function tag followed by invalid flags/data.
+    let mut dump = vec![2, 1, 2, b'x', 14];
+    dump.extend([0xff; 32]);
+    let raw = dump.len();
+    dump.extend(read("tests/compat/quickjs-2019-12-21.bin"));
+    assert_eq!(find_embedded_payload(&dump), Some(raw));
+    dump.extend_from_slice(b"QBCF");
+    dump.extend([0; 8]);
+    let wrapped = dump.len();
+    dump.extend(read("tests/compat/quickjs-2025-09-13.bin"));
+    assert_eq!(find_embedded_payload(&dump), Some(wrapped));
+    let found = scan_programs(&dump, None);
+    assert_eq!(found.iter().map(|p| p.offset).collect::<Vec<_>>(), [raw, wrapped]);
+    assert_eq!(found[0].program.atoms.flavor, Flavor::Vanilla2019);
+    assert_eq!(found[1].program.atoms.flavor, Flavor::Vanilla2025_09);
+}
+
+#[test]
+fn scans_each_compiler_family() {
+    for entry in std::fs::read_dir(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/compat")).unwrap() {
+        let path = entry.unwrap().path();
+        if !path.extension().is_some_and(|ext| ext == "bin") {
+            continue;
+        }
+        let bytes = std::fs::read(&path).unwrap();
+        let found = scan_programs(&bytes, None);
+        assert_eq!(found.len(), 1, "{path:?}");
+        assert_eq!((found[0].offset, found[0].program.size), (0, bytes.len()), "{path:?}");
+    }
 }
 
 #[test]
