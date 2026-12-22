@@ -1,18 +1,13 @@
-# Build artifacts
-*.o
-*.d
-jarona-decompile
-/jarona-host-arm32
-extract_bytecode
-*.a
-*.so
+# Rust
+/target/
+__pycache__/
 
-# Core dumps
-core
-core.*
-*.core
-vgcore.*
-hs_err_pid*
+# Programs built from tools/ and tests/
+/jarona-decompile
+/jarona-host*
+extract_bytecode
+*.o
+*.so
 
 # Test outputs
 tests/fixtures/*.dec.js
@@ -21,19 +16,12 @@ tests/fixtures/*.out
 tests/fixtures/*.json
 tests/modules/*.dec.js
 tests/modules/*.err
-/tmp/
-/var/tmp/
 
-# Editor
+# Core dumps, editors, systems
+core
+core.*
 *.swp
-*.swo
 *~
-.DS_Store
-
-# IDE
 .vscode/
 .idea/
-
-# Rust
-/target/
-__pycache__/
+.DS_Store
