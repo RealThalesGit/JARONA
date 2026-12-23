@@ -1295,15 +1295,15 @@ mod tests {
             let (mem, map) = image(p, q2026, msvc, false);
             let img = Image::from_dump(mem, &map).unwrap();
             assert_eq!(img.ptr, p);
-            let scan = recover(&img);
+            let mut scan = recover(&img);
             assert_eq!(scan.functions, 1, "{p}-byte pointers, 2026: {q2026}, MSVC: {msvc}");
             assert_eq!(scan.programs.len(), 1);
-            let r = &scan.programs[0];
+            let r = &mut scan.programs[0];
             assert_eq!(r.file, "mix.js");
             assert!(!r.complete);
             let flavor = if q2026 { Flavor::Vanilla2026 } else { Flavor::Vanilla };
             assert_eq!(r.program.atoms.flavor, flavor, "{p}-byte pointers, 2026: {q2026}");
-            let js = crate::decompiler::decompile_program(&r.program);
+            let js = crate::decompiler::decompile_program(&mut r.program);
             assert!(js.contains("mix_") && js.contains("= function(a, b) {"), "{js}");
             assert!(js.contains("return (a + b) * 1.5;"), "{js}");
             // the same function read from a file is not reported again
@@ -1321,7 +1321,6 @@ mod tests {
             let mut scan = recover(&Image::from_dump(mem, &map).unwrap());
             assert_eq!(scan.functions, 1, "{p}-byte pointers, 2026: {q2026}");
             let prog = &mut scan.programs[0].program;
-            crate::decompiler::restore_stripped_slots(prog);
             let js = crate::decompiler::decompile_program(prog);
             let (_, args) = js.split_once("= function(").unwrap();
             let (a, b) = args.split_once(")").unwrap().0.split_once(", ").unwrap();

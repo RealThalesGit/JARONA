@@ -215,8 +215,7 @@ fn run(cli: Cli) -> Result<(), String> {
         out.push_str(&serde_json::to_string_pretty(&j).map_err(|e| e.to_string())?);
         out.push('\n');
     } else if cli.decompile {
-        decompiler::restore_stripped_slots(&mut prog);
-        out.push_str(&decompiler::decompile_program(&prog));
+        out.push_str(&decompiler::decompile_program(&mut prog));
     } else {
         out.push_str("; ============================================\n");
         out.push_str(&format!("; JARONA QuickJS Bytecode Decompiler v{}\n", env!("CARGO_PKG_VERSION")));
@@ -279,7 +278,6 @@ fn scan(cli: &Cli, file: &[u8], force: Option<Flavor>) -> Result<(), String> {
             eprint!("{}", disasm::atom_listing(prog));
         }
         if cli.decompile {
-            decompiler::restore_stripped_slots(prog);
             out.push_str(&format!("/* ===== {summary} ===== */\n"));
             out.push_str(&decompiler::decompile_program(prog));
         } else {
@@ -457,7 +455,6 @@ fn heap_text(cli: &Cli, mut scan: bytecode::heap::Scan, added: bool) -> (String,
         }
         if cli.decompile {
             out.push_str(&format!("/* ===== {title}{summary} ===== */\n"));
-            decompiler::restore_stripped_slots(prog);
             let mut js = decompiler::decompile_program(prog);
             if added {
                 // the script may be strict code: declare the names

@@ -67,9 +67,10 @@ fn golden_outputs() {
     let mut failures = Vec::new();
     for (name, path) in inputs() {
         let buf = std::fs::read(&path).unwrap();
-        let prog = parse_program(&buf, None).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let mut prog = parse_program(&buf, None).unwrap_or_else(|e| panic!("{name}: {e}"));
         check(&name, &dir.join(format!("{name}.dis")), &disasm::disasm_text(&prog), &mut failures);
-        let dec = decompiler::decompile_program_checked(&prog).unwrap_or_else(|| panic!("{name}: decompiler panic"));
+        let dec =
+            decompiler::decompile_program_checked(&mut prog).unwrap_or_else(|| panic!("{name}: decompiler panic"));
         check(&name, &dir.join(format!("{name}.dec.js")), &dec, &mut failures);
     }
     assert!(failures.is_empty(), "golden mismatches:\n  {}", failures.join("\n  "));
@@ -88,9 +89,9 @@ fn frida_2020_is_detected() {
     use jarona::bytecode::Flavor;
     let bytes = std::fs::read(root().join("tests/compat/frida-14.bin")).unwrap();
     for selection in [None, Some(Flavor::Frida)] {
-        let p = parse_program(&bytes, selection).unwrap();
+        let mut p = parse_program(&bytes, selection).unwrap();
         assert_eq!(p.atoms.flavor, Flavor::Frida2020_09);
-        let js = decompiler::decompile_program(&p);
+        let js = decompiler::decompile_program(&mut p);
         // defaults and an `if` in the source compile alike: `length` differs
         for snippet in ["join(a, b = 2, ...rest)", "checked(a, b) {", "(a = 1, b, c = a + 1) =>"] {
             assert!(js.contains(snippet), "missing {snippet} in {js}");
@@ -146,9 +147,9 @@ fn early_compilers_keep_loop_bindings_and_safe_global_checks() {
     ] {
         let bytes = std::fs::read(root().join(format!("tests/compat/quickjs-{date}.bin"))).unwrap();
         for selection in [None, Some(Flavor::Vanilla), Some(flavor)] {
-            let p = parse_program(&bytes, selection).unwrap();
+            let mut p = parse_program(&bytes, selection).unwrap();
             assert_eq!(p.atoms.flavor, flavor, "{date}");
-            let js = decompiler::decompile_program(&p);
+            let js = decompiler::decompile_program(&mut p);
             for snippet in ["yield* xs", "for (let i =", "typeof missingGlobal"] {
                 assert!(js.contains(snippet), "{date}: missing {snippet} in {js}");
             }
@@ -167,7 +168,7 @@ fn unnamed_module_bindings_keep_distinct_slots() {
             cv.name = 0;
         }
     }
-    let js = decompiler::decompile_program(&prog);
+    let js = decompiler::decompile_program(&mut prog);
     assert!(!js.contains("_builtin_0"), "{js}");
     let binding = |suffix: &str| js.lines().find_map(|l| l.strip_prefix("const ")?.strip_suffix(suffix)).unwrap();
     let a = binding(" = 1;");
@@ -182,7 +183,7 @@ fn unused_function_requires_a_matching_hoisted_binding() {
     use jarona::bytecode::value::Value;
     let bytes = std::fs::read(root().join("tests/fixtures/48_threaded_branches.bin")).unwrap();
     let mut prog = parse_program(&bytes, None).unwrap();
-    let js = decompiler::decompile_program(&prog);
+    let js = decompiler::decompile_program(&mut prog);
     assert_eq!(js.matches("function pick()").count(), 2);
     assert!(!js.contains("Unreferenced function"));
 
@@ -199,7 +200,7 @@ fn unused_function_requires_a_matching_hoisted_binding() {
         .unwrap();
     let Value::Function(earlier) = &mut parent.cpool[1] else { panic!() };
     earlier.name = 0;
-    let js = decompiler::decompile_program(&prog);
+    let js = decompiler::decompile_program(&mut prog);
     assert!(js.contains("Unreferenced function in constant pool [1]"));
     assert!(js.contains("var pick = function()"));
 }

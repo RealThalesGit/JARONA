@@ -33,19 +33,19 @@ impl Lcg {
 
 /// Run every stage; panics inside the decompiler are reported as failures.
 fn exercise(name: &str, buf: &[u8]) {
-    let Ok(prog) = parse_program(buf, None) else { return };
+    let Ok(mut prog) = parse_program(buf, None) else { return };
     let _ = disasm::disasm_text(&prog);
     let _ = disasm::disasm_json(&prog, name, buf.len(), buf.len());
     let _ = disasm::stats(&prog);
     let _ = disasm::atom_listing(&prog);
-    assert!(decompiler::decompile_program_checked(&prog).is_some(), "decompiler panicked on {name}");
+    assert!(decompiler::decompile_program_checked(&mut prog).is_some(), "decompiler panicked on {name}");
 }
 
 #[test]
 fn original_fixtures_decompile() {
     for (name, buf) in fixtures() {
-        let prog = parse_program(&buf, None).unwrap_or_else(|e| panic!("{name}: {e}"));
-        let out = decompiler::decompile_program_checked(&prog).unwrap_or_else(|| panic!("{name}: panic"));
+        let mut prog = parse_program(&buf, None).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let out = decompiler::decompile_program_checked(&mut prog).unwrap_or_else(|| panic!("{name}: panic"));
         assert!(!out.contains("internal decompiler error"), "{name}");
     }
 }
@@ -114,6 +114,6 @@ fn conditional_jump_as_the_first_instruction() {
         // jump R; drop; undefined; return; R: return
         f.bytecode =
             vec![jump as u8, 7, 0, 0, 0, Op::Drop as u8, Op::Undefined as u8, Op::Return as u8, Op::Return as u8];
-        assert!(decompiler::decompile_program_checked(&prog).is_some());
+        assert!(decompiler::decompile_program_checked(&mut prog).is_some());
     }
 }

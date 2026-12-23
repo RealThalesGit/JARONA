@@ -64,8 +64,8 @@ fn fixtures_behave_the_same() {
             let t = l.trim_start();
             t.starts_with("import ") || t.starts_with("export ")
         });
-        let prog = parse_program(&std::fs::read(&p).unwrap(), None).unwrap();
-        let dec = decompiler::decompile_program(&prog);
+        let mut prog = parse_program(&std::fs::read(&p).unwrap(), None).unwrap();
+        let dec = decompiler::decompile_program(&mut prog);
         let out = tmp.join(format!("{name}.js"));
         std::fs::write(&out, dec).unwrap();
         // run the original from a copy next to it, so error messages that

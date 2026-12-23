@@ -17,7 +17,6 @@ pub mod passes;
 pub mod printer;
 mod rename;
 mod stripped;
-pub use stripped::restore_stripped_slots;
 
 use ast::*;
 use engine::Role;
@@ -27,14 +26,17 @@ use crate::bytecode::value::{Function, Module, Program, Value};
 /// Stack size of the decompiler thread: deeply nested code recurses.
 const DECOMPILER_STACK: usize = 512 << 20;
 
-/// Decompile every blob of a program.
-pub fn decompile_program(prog: &Program) -> String {
+/// Decompile every blob of a program.  Functions without debug information
+/// get a table of variables in `prog`: disassemble it first.
+pub fn decompile_program(prog: &mut Program) -> String {
     decompile_program_checked(prog).unwrap_or_else(|| "/* internal decompiler error */\n".to_string())
 }
 
 /// Like [`decompile_program`], but reports an internal failure (a bug in
 /// the decompiler) as `None` instead of a placeholder.
-pub fn decompile_program_checked(prog: &Program) -> Option<String> {
+pub fn decompile_program_checked(prog: &mut Program) -> Option<String> {
+    stripped::restore_stripped_slots(prog);
+    let prog = &*prog;
     std::thread::scope(|s| {
         match std::thread::Builder::new().stack_size(DECOMPILER_STACK).spawn_scoped(s, || decompile_program_inner(prog))
         {
