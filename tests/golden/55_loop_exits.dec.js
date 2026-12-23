@@ -201,8 +201,7 @@ function g5(v) {
 }
 function g6(v) {
   let s = "";
-  var i = 0;
-  for (;; i += 2) {
+  for (var i = 0;; i += 2) {
     switch (i) {
       case 0:
         continue;

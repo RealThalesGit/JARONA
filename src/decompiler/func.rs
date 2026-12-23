@@ -249,7 +249,7 @@ impl<'a> Eng<'a> {
 
     /// Build the class definition collected for `c`.
     pub fn build_class(&mut self, c: usize) -> ClassDef {
-        let cb = self.classes[c].clone();
+        let cb = ClassBuild::clone(&self.classes[c]);
         let mut members = cb.members.clone();
         let mut fields = Vec::new();
         if let Some(k) = cb.fields_init {

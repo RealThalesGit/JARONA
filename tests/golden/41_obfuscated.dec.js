@@ -94,7 +94,9 @@ function b64(input) {
   let idx = 0;
   while (buffer = input.charAt(idx++)) {
     buffer = chars.indexOf(buffer);
-    ~buffer && (bs = bc % 4 ? bs * 64 + buffer : buffer, bc++ % 4) ? output += String.fromCharCode(255 & bs >> (-2 * bc & 6)) : 0;
+    if (~buffer && (bs = bc % 4 ? bs * 64 + buffer : buffer, bc++ % 4)) {
+      output += String.fromCharCode(255 & bs >> (-2 * bc & 6));
+    }
   }
   return output;
 }

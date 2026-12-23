@@ -450,6 +450,14 @@ pub struct ImportSpec {
 /// `a = 1, b` in a declaration.
 pub type Declarators = Vec<(Pattern, Option<Expr>)>;
 
+/// What a `for (init; ...; ...)` loop starts with.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ForInit {
+    Decl(DeclKind, Declarators),
+    /// `i = 0, n = a.length`
+    Expr(Expr),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Stmt {
     Expr(Expr),
@@ -459,7 +467,7 @@ pub enum Stmt {
     If(Expr, Vec<Stmt>, Option<Vec<Stmt>>),
     While(Expr, Vec<Stmt>),
     DoWhile(Vec<Stmt>, Expr),
-    For(Option<(DeclKind, Declarators)>, Option<Expr>, Option<Expr>, Vec<Stmt>),
+    For(Option<ForInit>, Option<Expr>, Option<Expr>, Vec<Stmt>),
     ForIn(ForBinding, Expr, Vec<Stmt>),
     ForOf(ForBinding, Expr, Vec<Stmt>, bool),
     Break(Option<String>),

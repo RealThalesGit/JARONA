@@ -1,5 +1,7 @@
 //! Semantics of the individual instructions.
 
+use std::rc::Rc;
+
 use super::ast::*;
 use super::engine::*;
 use crate::bytecode::opcodes::Op;
@@ -1226,7 +1228,8 @@ impl<'a> Eng<'a> {
             "<class_fields_init>" => {
                 if let Expr::Func(f) = self.materialize(v.e.clone()) {
                     if let Some(c) = self.current_class(st) {
-                        self.classes[c].fields_init = Some(self.store_func(*f));
+                        let k = self.store_func(*f);
+                        Rc::make_mut(&mut self.classes[c]).fields_init = Some(k);
                     }
                 }
                 if keep {
@@ -1246,7 +1249,7 @@ impl<'a> Eng<'a> {
                     f.style = FuncStyle::Method;
                     f.name = None;
                     let key = PropKey::Private(n.trim_start_matches('#').to_string());
-                    self.classes[c].members.push(ClassMember {
+                    Rc::make_mut(&mut self.classes[c]).members.push(ClassMember {
                         is_static,
                         key,
                         kind: ClassMemberKind::Method(kind, f),
@@ -1686,7 +1689,11 @@ impl<'a> Eng<'a> {
         match self.mk_of(&obj.e).cloned() {
             Some(Mk::ClassProto(c)) | Some(Mk::ClassCtor(c)) => {
                 let is_static = matches!(self.mk_of(&obj.e), Some(Mk::ClassCtor(_)));
-                self.classes[c].members.push(ClassMember { is_static, key, kind: ClassMemberKind::Method(kind, f) });
+                Rc::make_mut(&mut self.classes[c]).members.push(ClassMember {
+                    is_static,
+                    key,
+                    kind: ClassMemberKind::Method(kind, f),
+                });
             }
             _ => {
                 if let Expr::Object(props) = &mut obj.e {
@@ -1736,7 +1743,7 @@ impl<'a> Eng<'a> {
         if let Expr::Func(f) = ctor {
             cb.ctor = Some(self.store_func(*f));
         }
-        self.classes.push(cb);
+        self.classes.push(Rc::new(cb));
         let c = self.classes.len() - 1;
         let ctor_m = self.mk(Mk::ClassCtor(c));
         let proto_m = self.mk(Mk::ClassProto(c));

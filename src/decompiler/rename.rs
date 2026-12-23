@@ -53,8 +53,10 @@ impl Rename<'_> {
                 self.stmts(b);
             }
             Stmt::For(init, c, u, b) => {
-                if let Some((_, ds)) = init {
-                    self.decls(ds);
+                match init {
+                    Some(ForInit::Decl(_, ds)) => self.decls(ds),
+                    Some(ForInit::Expr(e)) => self.expr(e),
+                    None => {}
                 }
                 self.opt(c);
                 self.opt(u);

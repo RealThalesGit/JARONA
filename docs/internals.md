@@ -24,7 +24,10 @@
    loop and `else` exits threaded to the end of the enclosing branch).
 5. **Clean-up.** Parameter defaults, rest parameters and patterns are
    recovered from the function prologue. `while` loops with an update become
-   `for`. Locals that are used but never declared get a declaration.
+   `for`, and take in the assignments that start them. Expressions used as
+   statements, as minifiers write them, become statements (`a && f();` is
+   `if (a) { f(); }`). Branches that never run (`if (false)`) are dropped,
+   unless there is a function in them. Locals that are used but never declared get a declaration.
    Integer arithmetic on literals is folded (`9710 * -1 + 1 * 9117 + 521 * 9`
    becomes `4096`).
 6. **Printing.** The output is valid JavaScript with minimal parentheses.

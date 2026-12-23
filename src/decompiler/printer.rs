@@ -242,8 +242,10 @@ impl Printer {
             }
             Stmt::For(init, test, update, body) => {
                 self.out.push_str("for (");
-                if let Some((k, d)) = init {
-                    self.decl_list(*k, d, true);
+                match init {
+                    Some(ForInit::Decl(k, d)) => self.decl_list(*k, d, true),
+                    Some(ForInit::Expr(e)) => self.expr_noin(e, P_SEQ, true),
+                    None => {}
                 }
                 self.out.push(';');
                 if let Some(t) = test {

@@ -3,6 +3,8 @@
 
 use super::ast::*;
 use super::engine::*;
+use std::rc::Rc;
+
 use super::exec::Flow;
 use crate::bytecode::opcodes::Op;
 
@@ -21,7 +23,7 @@ struct Snapshot {
     declared_globals: std::collections::HashSet<String>,
     consumed: std::collections::HashSet<u32>,
     pats: Vec<PatBuild>,
-    classes: Vec<ClassBuild>,
+    classes: Vec<Rc<ClassBuild>>,
     loop_bind: Vec<Option<ForBinding>>,
     ctxs: Vec<Brk>,
     label_count: u32,
@@ -59,6 +61,7 @@ impl<'a> Eng<'a> {
         self.warnings.truncate(s.warnings);
         self.funcs.truncate(s.funcs);
         self.gotos.truncate(s.gotos);
+        self.pure_array.set(None);
     }
 
     /// Run [start, end) without emitting statements; returns the stack at
@@ -186,7 +189,7 @@ impl<'a> Eng<'a> {
             // (the value of a `for of` round is taken off first)
             self.stack_base = self.stack_base.min(st.len());
             self.settle_held(i, end, &mut held, &mut st, out);
-            let pending = self.impure_entries(&st, &inherited);
+            let mut pending = self.impure_entries(&st, &inherited);
             let mark = out.len();
             self.inside = false;
             self.holding = !held.is_empty();
@@ -198,6 +201,13 @@ impl<'a> Eng<'a> {
                 _ => None,
             };
             let tested = self.tested;
+            // The test took a copy of the value (`x == null` in `x ?? y`),
+            // which counts as used; the one below is still to come.
+            if let Some(v) = st.iter().find(|v| Some(v.id) == tested && !inherited.contains(&v.id)) {
+                if self.pure_depth == 0 && !pending.contains(&v.id) && !v.e.is_pure() {
+                    pending.push(v.id);
+                }
+            }
             // loops
             if !self.active_loops.contains(&i) {
                 if let Some(b) = self.find_backedge(i, end) {
@@ -243,16 +253,32 @@ impl<'a> Eng<'a> {
         }
     }
 
+    /// `v.e.is_pure()`.  An array literal under construction is asked about
+    /// after each element: only the new ones are looked at.
+    fn is_pure(&self, v: &SVal) -> bool {
+        let Expr::Array(items) = &v.e else { return v.e.is_pure() };
+        let seen = match self.pure_array.get() {
+            Some((id, n)) if id == v.id && n <= items.len() => n,
+            _ => 0,
+        };
+        let pure = items[seen..].iter().flatten().all(|e| e.is_pure());
+        if pure {
+            self.pure_array.set(Some((v.id, items.len())));
+        }
+        pure
+    }
+
     /// Values on the stack whose evaluation has side effects.
     fn impure_entries(&self, st: &Stack, inherited: &[u32]) -> Vec<u32> {
         if self.pure_depth > 0 || st.len() <= inherited.len() && st.iter().all(|v| inherited.contains(&v.id)) {
+            self.pure_array.set(None);
             return Vec::new();
         }
         st.iter()
             .filter(|v| {
                 !inherited.contains(&v.id)
                     && !matches!(v.e, Expr::Internal(_))
-                    && !v.e.is_pure()
+                    && !self.is_pure(v)
                     && !self.consumed.contains(&v.id)
             })
             .map(|v| v.id)
@@ -2409,7 +2435,7 @@ impl<'a> Eng<'a> {
         let _this = st.pop().unwrap();
         if let Expr::Func(fd) = f.e {
             let k = self.store_func(*fd);
-            self.classes[c].static_init.push(k);
+            Rc::make_mut(&mut self.classes[c]).static_init.push(k);
         }
         self.push(st, Expr::Undefined);
         Some(Flow::Next)
@@ -2568,9 +2594,6 @@ impl<'a> Eng<'a> {
             }
             // if_false: the body follows
             let body_pc = self.pc(q + 2);
-            for x in tests.iter_mut() {
-                let _ = x;
-            }
             tests.push((ve, body_pc));
             return Some((tests, q + 2, t));
         }
@@ -2596,6 +2619,10 @@ impl<'a> Eng<'a> {
         } else {
             i
         };
+        // (every clause group starts with a copy of the discriminant)
+        if self.op_at(first_group) != Some(Op::Dup) {
+            return None;
+        }
         let snap = self.save();
         let mut k = first_group;
         let fail_target;

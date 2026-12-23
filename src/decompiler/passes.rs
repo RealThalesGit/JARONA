@@ -236,13 +236,17 @@ pub fn visit_stmt(s: &Stmt, f: &mut dyn FnMut(&Expr)) {
             visit_expr(c, f);
         }
         Stmt::For(init, c, u, b) => {
-            if let Some((_, ds)) = init {
-                for (p, v) in ds {
-                    visit_pat(p, f);
-                    if let Some(v) = v {
-                        visit_expr(v, f);
+            match init {
+                Some(ForInit::Decl(_, ds)) => {
+                    for (p, v) in ds {
+                        visit_pat(p, f);
+                        if let Some(v) = v {
+                            visit_expr(v, f);
+                        }
                     }
                 }
+                Some(ForInit::Expr(e)) => visit_expr(e, f),
+                None => {}
             }
             if let Some(c) = c {
                 visit_expr(c, f);
@@ -758,7 +762,7 @@ fn form_for_loops(body: &mut Vec<Stmt>, mergeable: &HashSet<String>) {
                 s => s,
             };
             if let Stmt::For(init, _, update, _) = target {
-                *init = Some((kind, ds));
+                *init = Some(ForInit::Decl(kind, ds));
                 let update: Vec<Stmt> = update.iter().cloned().map(Stmt::Expr).collect();
                 // `let i = 0; for (let k = 9; ...; i++, k--)`
                 let stepped = used_ids(&update);
@@ -781,7 +785,7 @@ fn form_for_loops(body: &mut Vec<Stmt>, mergeable: &HashSet<String>) {
                         Stmt::Labeled(_, s) => &mut **s,
                         s => s,
                     };
-                    if let Stmt::For(Some((_, ds)), ..) = target {
+                    if let Stmt::For(Some(ForInit::Decl(_, ds)), ..) = target {
                         first.append(ds);
                         *ds = first;
                     }
@@ -951,7 +955,7 @@ fn while_to_for(body: &mut Vec<Stmt>, mergeable: &HashSet<String>) {
                             _ => names.iter().all(|n| mergeable.contains(n) && !later.contains(n)),
                         };
                     if ok {
-                        init = Some((*kind, ds.clone()));
+                        init = Some(ForInit::Decl(*kind, ds.clone()));
                     }
                 }
             }
@@ -962,6 +966,239 @@ fn while_to_for(body: &mut Vec<Stmt>, mergeable: &HashSet<String>) {
             body[k] = Stmt::For(init, Some(c), Some(u), b);
         }
         k += 1;
+    }
+}
+
+/// `i = 0; for (; i < n; i++) {}` -> `for (i = 0; i < n; i++) {}`, also
+/// with `var`: neither has a scope of its own, so nothing else changes.
+fn absorb_inits(body: &mut Vec<Stmt>) {
+    /// The most statements to move: more make the loop head hard to read.
+    const MAX_INITS: usize = 3;
+    // valid between the parentheses of `for`: `in` hidden in one of these
+    // would be read as `for (x in y)`
+    let plain = |v: &Expr| {
+        let mut ok = true;
+        visit_expr(v, &mut |e| ok &= !matches!(e, Expr::Func(_) | Expr::Class(_) | Expr::Yield(..)));
+        ok
+    };
+    let mut k = 1;
+    while k < body.len() {
+        let mut target = &body[k];
+        while let Stmt::Labeled(_, s) = target {
+            target = s;
+        }
+        let Stmt::For(None, test, update, _) = target else {
+            k += 1;
+            continue;
+        };
+        let mut tested = HashSet::new();
+        if let Some(c) = test {
+            visit_expr(c, &mut |e| {
+                if let Expr::Id(n) = e {
+                    tested.insert(n.clone());
+                }
+            });
+        }
+        let updates = match update {
+            Some(Expr::Seq(xs)) => xs.as_slice(),
+            Some(u) => std::slice::from_ref(u),
+            None => &[],
+        };
+        let stepped: HashSet<String> = updates.iter().filter_map(stepped_var).map(str::to_string).collect();
+        // the statements before the loop that set its variables, all of one
+        // kind (`var` or plain assignments)
+        let mut first = k;
+        let mut counts = false;
+        while first > 0 && k - first < MAX_INITS {
+            let sets: Vec<(&str, &Expr)> = match &body[first - 1] {
+                Stmt::Expr(Expr::Assign("", p, v)) => single_target(p).map(|n| (n, &**v)).into_iter().collect(),
+                Stmt::Decl(DeclKind::Var, ds) => {
+                    let all: Vec<_> = ds.iter().filter_map(|(p, v)| Some((single_target(p)?, v.as_ref()?))).collect();
+                    if all.len() == ds.len() {
+                        all
+                    } else {
+                        Vec::new()
+                    }
+                }
+                _ => break,
+            };
+            let ours = |n: &str| stepped.contains(n) || tested.contains(n);
+            let same_kind =
+                first == k || std::mem::discriminant(&body[first - 1]) == std::mem::discriminant(&body[k - 1]);
+            if sets.is_empty() || !same_kind || !sets.iter().all(|(n, v)| *n != "let" && ours(n) && plain(v)) {
+                break;
+            }
+            counts |= sets.iter().any(|(n, _)| stepped.contains(*n) || stepped.is_empty());
+            first -= 1;
+        }
+        if !counts {
+            k += 1;
+            continue;
+        }
+        let (mut decls, mut exprs) = (Vec::new(), Vec::new());
+        for s in body.drain(first..k) {
+            match s {
+                Stmt::Decl(_, ds) => decls.extend(ds),
+                Stmt::Expr(e) => exprs.push(e),
+                _ => unreachable!(),
+            }
+        }
+        let start = match exprs.len() {
+            0 => ForInit::Decl(DeclKind::Var, decls),
+            1 => ForInit::Expr(exprs.remove(0)),
+            _ => ForInit::Expr(Expr::Seq(exprs)),
+        };
+        let mut target = &mut body[first];
+        while let Stmt::Labeled(_, s) = target {
+            target = s;
+        }
+        if let Stmt::For(init, ..) = target {
+            *init = Some(start);
+        }
+        k = first + 1;
+    }
+}
+
+// ----------------------------------------------------------- statements --
+
+/// Expressions whose value nobody uses, as minifiers write statements:
+///   `a && f();` -> `if (a) { f(); }`
+///   `a ? f() : g();` -> `if (a) { f(); } else { g(); }`
+///   `!f();` -> `f();`, `f(), g();` -> `f(); g();`
+fn effect_statements(body: &mut Vec<Stmt>) {
+    let splits = |e: &Expr| {
+        matches!(
+            e,
+            Expr::Seq(_) | Expr::Logical(LogOp::And | LogOp::Or, ..) | Expr::Cond(..) | Expr::Unary(UnOp::Not, _)
+        )
+    };
+    if !body.iter().any(|s| matches!(s, Stmt::Expr(e) if splits(e))) {
+        return;
+    }
+    for s in std::mem::take(body) {
+        match s {
+            Stmt::Expr(e) if splits(&e) => push_effect(e, body),
+            s => body.push(s),
+        }
+    }
+}
+
+/// Emit statements with the effects of `e`, whose value is not used.
+fn push_effect(e: Expr, out: &mut Vec<Stmt>) {
+    let branch = |e: Expr| {
+        let mut b = Vec::new();
+        push_effect(e, &mut b);
+        b
+    };
+    let (test, then, els) = match e {
+        e if e.is_literal() => return,
+        Expr::Seq(xs) => return xs.into_iter().for_each(|x| push_effect(x, out)),
+        Expr::Unary(UnOp::Not, x) => return push_effect(*x, out),
+        Expr::Logical(LogOp::And, a, b) => (*a, branch(*b), Vec::new()),
+        Expr::Logical(LogOp::Or, a, b) => (*a, Vec::new(), branch(*b)),
+        Expr::Cond(c, a, b) => (*c, branch(*a), branch(*b)),
+        e => return out.push(Stmt::Expr(e)),
+    };
+    match (then.is_empty(), els.is_empty()) {
+        (true, true) => push_effect(test, out),
+        (true, false) => out.push(Stmt::If(negate(test), els, None)),
+        (false, _) => out.push(Stmt::If(test, then, (!els.is_empty()).then_some(els))),
+    }
+}
+
+/// The value of a test that is always the same.
+fn constant_test(e: &Expr) -> Option<bool> {
+    match e {
+        Expr::Bool(b) => Some(*b),
+        Expr::Num(n) => Some(*n != 0.0 && !n.is_nan()),
+        Expr::Array(v) if v.is_empty() => Some(true),
+        Expr::Unary(UnOp::Not, x) => constant_test(x).map(|b| !b),
+        _ => None,
+    }
+}
+
+/// `if (false) { X } else { Y }` -> `Y`.  The `var`s of X belong to the
+/// whole function: they are added to `vars`.  Code with functions in it
+/// stays: it may be what the reader looks for.
+fn drop_dead_branches(body: &mut Vec<Stmt>, vars: &mut Vec<String>) {
+    let mut k = 0;
+    while k < body.len() {
+        let Stmt::If(c, then, els) = &mut body[k] else {
+            k += 1;
+            continue;
+        };
+        let Some(taken) = constant_test(c) else {
+            k += 1;
+            continue;
+        };
+        let els_body = els.as_deref().unwrap_or(&[]);
+        let (live_is_empty, dead) = if taken { (then.is_empty(), els_body) } else { (els_body.is_empty(), &then[..]) };
+        if has_functions(dead) {
+            k += 1;
+            continue;
+        }
+        var_names(dead, vars);
+        let live = if taken { std::mem::take(then) } else { els.take().unwrap_or_default() };
+        if live_is_empty {
+            body.remove(k);
+        } else {
+            // (`cleanup` removes the braces when nothing is scoped to them)
+            body[k] = Stmt::Block(live);
+            k += 1;
+        }
+    }
+}
+
+fn has_functions(body: &[Stmt]) -> bool {
+    let mut found = false;
+    visit_nested(body, &mut |s| found |= matches!(s, Stmt::Func(_) | Stmt::Class(_)));
+    visit_stmts(body, &mut |e| found |= matches!(e, Expr::Func(_) | Expr::Class(_)));
+    // (`visit_stmts` looks into the methods of objects, not at them)
+    visit_stmts(body, &mut |e| {
+        found |= matches!(e, Expr::Object(ps) if ps.iter().any(|p| matches!(p, Prop::Method(..))))
+    });
+    found
+}
+
+/// The names declared with `var` anywhere in `body`.
+fn var_names(body: &[Stmt], names: &mut Vec<String>) {
+    let mut add = |p: &Pattern| names.extend(super::exec::pattern_names(p));
+    visit_nested(body, &mut |s| match s {
+        Stmt::Decl(DeclKind::Var, ds) | Stmt::For(Some(ForInit::Decl(DeclKind::Var, ds)), ..) => {
+            ds.iter().for_each(|(p, _)| add(p))
+        }
+        Stmt::ForIn(b, ..) | Stmt::ForOf(b, ..) if b.decl == Some(DeclKind::Var) => add(&b.pat),
+        _ => {}
+    });
+}
+
+/// Visit every statement of `body`, nested ones included (not into
+/// functions).
+fn visit_nested(body: &[Stmt], f: &mut dyn FnMut(&Stmt)) {
+    for s in body {
+        f(s);
+        match s {
+            Stmt::If(_, a, b) => {
+                visit_nested(a, f);
+                visit_nested(b.as_deref().unwrap_or(&[]), f);
+            }
+            Stmt::While(_, b)
+            | Stmt::DoWhile(b, _)
+            | Stmt::For(_, _, _, b)
+            | Stmt::ForIn(_, _, b)
+            | Stmt::ForOf(_, _, b, _)
+            | Stmt::Block(b) => visit_nested(b, f),
+            Stmt::Labeled(_, s) => visit_nested(std::slice::from_ref(&**s), f),
+            Stmt::Switch(_, cases) => cases.iter().for_each(|c| visit_nested(&c.body, f)),
+            Stmt::Try(b, c, fin) => {
+                visit_nested(b, f);
+                if let Some((_, cb)) = c {
+                    visit_nested(cb, f);
+                }
+                visit_nested(fin.as_deref().unwrap_or(&[]), f);
+            }
+            _ => {}
+        }
     }
 }
 
@@ -1083,13 +1320,11 @@ fn truthy(e: &mut Expr) {
 fn merge_nested_ifs(body: &mut [Stmt]) {
     for s in body.iter_mut() {
         if let Stmt::If(c, then, None) = s {
-            if then.len() == 1 {
-                if let Stmt::If(c2, t2, None) = &then[0] {
-                    let nc = Expr::Logical(LogOp::And, Box::new(c.clone()), Box::new(c2.clone()));
-                    let nt = t2.clone();
-                    *c = nc;
-                    *then = nt;
-                }
+            if matches!(then[..], [Stmt::If(_, _, None)]) {
+                let Some(Stmt::If(inner, body, _)) = then.pop() else { unreachable!() };
+                let outer = std::mem::replace(c, Expr::Undefined);
+                *c = Expr::Logical(LogOp::And, Box::new(outer), Box::new(inner));
+                *then = body;
             }
         }
     }
@@ -1120,12 +1355,18 @@ pub fn function_body(eng: &mut Eng, params: &mut [Param], body: &mut Vec<Stmt>) 
         body.pop();
     }
     fold_temporaries(&mut eng.uses_tmp, body);
+    let mut vars = Vec::new();
+    walk_blocks_mut(body, &mut |b| {
+        effect_statements(b);
+        drop_dead_branches(b, &mut vars);
+    });
     strip_tail_return(body);
     walk_blocks_mut(body, &mut |b| {
         continue_to_else(b);
         cleanup(b);
         form_for_loops(b, &mergeable);
         while_to_for(b, &mergeable);
+        absorb_inits(b);
         prefix_updates(b);
         merge_nested_ifs(b);
     });
@@ -1167,6 +1408,16 @@ pub fn function_body(eng: &mut Eng, params: &mut [Param], body: &mut Vec<Stmt>) 
     }
     if !decls.is_empty() {
         body.insert(0, Stmt::Decl(DeclKind::Let, decls));
+    }
+    // a `var` of a script makes a global, used or not
+    vars.retain(|n| {
+        (eng.role == Role::Script || used.contains(n)) && !param_names.contains(n) && !declared_somewhere(body, n)
+    });
+    vars.sort_unstable();
+    vars.dedup();
+    if !vars.is_empty() {
+        let bare = vars.into_iter().map(|n| (Pattern::Target(Box::new(Expr::Id(n))), None)).collect();
+        body.insert(0, Stmt::Decl(DeclKind::Var, bare));
     }
 }
 
@@ -1339,7 +1590,7 @@ fn declared_somewhere(body: &[Stmt], name: &str) -> bool {
             Stmt::If(_, a, b) => declared_somewhere(a, name) || b.as_ref().is_some_and(|b| declared_somewhere(b, name)),
             Stmt::While(_, b) | Stmt::DoWhile(b, _) | Stmt::Block(b) => declared_somewhere(b, name),
             Stmt::For(init, _, _, b) => {
-                matches!(init, Some((_, ds)) if in_decl(ds, name)) || declared_somewhere(b, name)
+                matches!(init, Some(ForInit::Decl(_, ds)) if in_decl(ds, name)) || declared_somewhere(b, name)
             }
             Stmt::ForIn(bd, _, b) | Stmt::ForOf(bd, _, b, _) => {
                 (bd.decl.is_some() && super::exec::pattern_names(&bd.pat).iter().any(|n| n == name))

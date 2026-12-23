@@ -11,11 +11,11 @@ function dec(I) {
       break;
     }
     D = J.indexOf(D);
-    ~D && (r = E % 4 ? r * 64 + D : D, E++ % 4) ? v += String.fromCharCode(255 & r >> (-2 * E & 6)) : 0;
+    if (~D && (r = E % 4 ? r * 64 + D : D, E++ % 4)) {
+      v += String.fromCharCode(255 & r >> (-2 * E & 6));
+    }
   }
-  var s = 0;
-  var O = v.length;
-  for (; s < O; s++) {
+  for (var s = 0, O = v.length; s < O; s++) {
     W += "%" + ("00" + v.charCodeAt(s).toString(16)).slice(-2);
   }
   return decodeURIComponent(W);

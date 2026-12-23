@@ -88,8 +88,7 @@ function h4(_arg22_0, _arg22_1) {
   [ob.z, ...arr] = _arg22_0;
 }
 function h5(_arg23_0) {
-  var _v23_0 = 0;
-  for (; _v23_0 < 2; _v23_0++) {
+  for (var _v23_0 = 0; _v23_0 < 2; _v23_0++) {
     [G, ob.q] = _arg23_0;
     if (_v23_0) {
       return [ob.w] = _arg23_0;
@@ -179,7 +178,9 @@ function k9(_arg34_0, _arg34_1) {
   return G;
 }
 function k10(_arg35_0, _arg35_1) {
-  _arg35_1 && ([G] = _arg35_0);
+  if (_arg35_1) {
+    [G] = _arg35_0;
+  }
   if (!_arg35_1) {
     [ob.z] = _arg35_0;
   }

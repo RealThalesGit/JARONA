@@ -82,8 +82,7 @@ function h4(a, c) {
   [ob.z, ...arr] = a;
 }
 function h5(a) {
-  var i = 0;
-  for (; i < 2; i++) {
+  for (var i = 0; i < 2; i++) {
     [G, ob.q] = a;
     if (i) {
       return [ob.w] = a;
@@ -173,7 +172,9 @@ function k9(a, c) {
   return G;
 }
 function k10(a, c) {
-  c && ([G] = a);
+  if (c) {
+    [G] = a;
+  }
   if (!c) {
     [ob.z] = a;
   }

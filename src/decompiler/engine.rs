@@ -4,7 +4,9 @@
 //! entries are expressions.  Statements are produced when a value is
 //! stored or dropped; control flow is rebuilt by `control.rs`.
 
+use std::cell::Cell;
 use std::collections::HashSet;
+use std::rc::Rc;
 
 use super::ast::*;
 use super::names::{is_identifier_name, sanitize};
@@ -165,7 +167,7 @@ pub struct Eng<'a> {
     /// Targets of the unstructured jumps emitted so far.
     pub gotos: Vec<u32>,
     pub declared: Vec<bool>,
-    pub classes: Vec<ClassBuild>,
+    pub classes: Vec<Rc<ClassBuild>>,
     pub pats: Vec<PatBuild>,
     pub loop_bind: Vec<Option<ForBinding>>,
     pub label_count: u32,
@@ -191,6 +193,9 @@ pub struct Eng<'a> {
     /// adversarial input).
     pub rdepth: usize,
     pub steps: u64,
+    /// The array literal last found free of effects: its value id and the
+    /// number of elements looked at (see `Eng::is_pure`).
+    pub(super) pure_array: Cell<Option<(u32, usize)>>,
     /// Method closures bound to a class: value id -> (class, is static).
     pub home_of: std::collections::HashMap<u32, (usize, bool)>,
     /// Checked local reads between the scope entry and the initializer.
@@ -278,6 +283,7 @@ impl<'a> Eng<'a> {
             nest: 0,
             rdepth: 0,
             steps: 0,
+            pure_array: Cell::new(None),
             home_of: std::collections::HashMap::new(),
         };
         e.depth = e.compute_depth();

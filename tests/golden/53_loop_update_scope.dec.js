@@ -28,8 +28,7 @@ function a2() {
 }
 function a3() {
   let u;
-  var i = 0;
-  for (; i < 2; i++) {
+  for (var i = 0; i < 2; i++) {
     let w = i;
     if (i) {
       w = 7;
