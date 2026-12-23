@@ -1,0 +1,67 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+JARONA is a standalone QuickJS bytecode disassembler and decompiler (stock QuickJS 2019-12 to 2026-06 and Frida's fork). The binary is `jarona-decompile`; the library crate is `jarona`. Minimum Rust is 1.74.
+
+## Commands
+
+```bash
+cargo build --release --locked      # the shell and Python test runners use target/release/jarona-decompile
+
+# What the CI lint job checks
+cargo fmt --check
+cargo clippy --all-targets --locked -- -D warnings
+python3 tools/gen_tables.py --check
+
+cargo test --locked                                    # needs only Rust
+cargo test --locked --test golden golden_outputs       # a single test (suites: golden, robustness, scan, behaviour)
+cargo test --locked --lib leb128                       # unit tests by name
+UPDATE_GOLDEN=1 cargo test --test golden               # accept intended output changes, then review the diff
+
+# Try one fixture
+target/release/jarona-decompile -d tests/fixtures/04_classes.bin   # JavaScript (without -d: disassembly)
+```
+
+Tests that run JavaScript need a QuickJS build directory holding `qjs` and `qjsc` (CI uses 2024-01-13). Shell runners need a release build first, or `JARONA_BIN`:
+
+```bash
+QJS_DIR=/path/to/quickjs cargo test --test behaviour   # silently passes as "skipped" without QJS_DIR
+sh tests/run-tests.sh                                  # every output mode, no QuickJS needed
+QJS_DIR=/path/to/quickjs sh tests/run-modules.sh       # also run-sanitize.sh, run-heap.sh
+sh tests/run-versions.sh /path/to/quickjs-A /path/to/quickjs-B     # several releases; STRIP=1 for no debug info
+python3 tests/roundtrip.py tests/generate_modern.py /path/to/quickjs [--strip]   # random programs
+python3 tests/reduce.py target/roundtrip-xxxx/123/input.js /path/to/quickjs      # shrink a failure
+```
+
+See `docs/testing.md` for the rest.
+
+## Architecture
+
+The flow is bytes → `Program` → text. `bytecode::value::parse_program` builds a `Program` (atoms, functions, modules, constants), which goes to `disasm` or `decompiler::decompile_program`.
+
+**Releases (`src/bytecode/`).** Three related notions span `value.rs` and `opcodes.rs`:
+- `Era`: a release family, with its serialisation format and opcode set.
+- `Flavor`: the built-in atom set (this fixes where user atoms start).
+- `Dialect`: the opcode numbering of a function's code.
+
+They are detected per file by checking that atom references line up with the atom table, not by trusting the version byte, which several releases share. `insn.rs` then normalises short opcodes and Frida's numbering into the common `Op`, so the decompiler mostly works on one instruction set. Supporting a release means a vendored header in `tools/`, `gen_tables.py`, these enums and a sample in `tests/compat/`.
+
+**Decompiler (`src/decompiler/`).** One `Eng` (defined in `engine.rs`) handles one function; its `impl` is spread over several files:
+- `engine.rs`: symbolic stack, names and values. A stack entry (`SVal`) has an identity shared by the copies `dup` makes; `&&`/`||`/`??`, assignments used as values and `x++` are recognised through it.
+- `exec.rs`: what each instruction does (`step`), variable stores, destructuring patterns.
+- `control.rs`: turns instruction ranges into statements (`region`): conditionals, loops, `switch`, `try`, and compiler idioms (`idiom`).
+- `func.rs`: drives a function, its closures and classes.
+- `passes.rs`: clean-up on the finished syntax tree (`ast.rs`), such as parameters and `for` loops, before `printer.rs`.
+- `stripped.rs`: rebuilds the variable table of functions without debug information. It modifies the `Program`, so disassemble before decompiling if you need both.
+
+**Scripts in memory.** `process.rs` (`--pid`), `runtime.rs` (`--runtime`, which **executes** the script in a Frida gadget) and memory dumps (`--heap`) all produce a `heap::Image`. `bytecode/heap.rs` finds the QuickJS runtimes in it and rebuilds `Program`s for the same decompiler. `--scan` is separate: it looks for serialised bytecode in any file.
+
+## Things to know
+
+- `src/bytecode/tables.rs` is generated: change `tools/gen_tables.py` or the headers in `tools/`, then run the script.
+- The output must behave like the original program, not just look right. Golden files only show that output changed; use the round-trip tests to show that it is correct.
+- Input is untrusted: keep reads bounds-checked and recursion and work limited. Code that cannot be expressed becomes a comment or warning, not a panic (`tests/robustness.rs`).
+- After editing `tests/fixtures/*.js`, run `QJS_DIR=... sh tests/make-fixtures.sh` and update the golden files. It does not rebuild `tests/compat/*.bin`, which come from other releases.
+- `process.rs` is compiled only for Linux and Android, and `runtime/win.rs` is for Windows. CI also builds Linux arm64, Windows and Android (arm64, arm32, x86_64).
+- To release, set the version in `Cargo.toml` (and `Cargo.lock`) and push the matching tag, such as `v7.1.1`. CI publishes it.
