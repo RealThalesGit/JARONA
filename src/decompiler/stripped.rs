@@ -50,7 +50,7 @@ fn restore(f: &mut Function, atoms: &AtomTable, be: bool, budget: &mut usize) {
         f.vardefs.resize(count, unknown);
     }
     // (QuickJS 2026 keeps the table, without the names)
-    if !f.vardefs.is_empty() && !f.flags.has_debug && f.vardefs.iter().all(|v| v.name == 0) {
+    if !f.unreadable && !f.vardefs.is_empty() && !f.flags.has_debug && f.vardefs.iter().all(|v| v.name == 0) {
         let code = Code::of(f, be);
         name_prologue(f, &code.insns, atoms);
         name_class_parts(f, &code.insns, atoms);

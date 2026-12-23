@@ -492,6 +492,13 @@ fn heap_text(cli: &Cli, mut scan: bytecode::heap::Scan, added: bool) -> (String,
         if r.lost_values > 0 {
             eprintln!("warning: #{n}: {} constant(s) not recovered (objects, big numbers)", r.lost_values);
         }
+        if r.unreadable > 0 {
+            eprintln!(
+                "warning: #{n}: the code of {} of {funcs} function(s) is not readable: the program keeps it encrypted \
+                 or uses a modified QuickJS",
+                r.unreadable
+            );
+        }
         shown += 1;
         if cli.atoms {
             eprint!("{}", disasm::atom_listing(prog));

@@ -56,6 +56,24 @@ projects pass, with QuickJS 2024-01-13, 2025-04-26, 2025-09-13 and
 Frida's fork before 2024 cannot compile three of these programs, which use
 `#x in o`, `static {}` blocks or top-level `await`. They are skipped there.
 
+## Readable and unreadable code
+
+Code read from memory may be encrypted or made for a modified QuickJS. The
+tool then prints a comment instead of the function (`is_code` in
+`src/bytecode/heap.rs`). Three tests cover both mistakes:
+
+- `ordinary_code_is_readable`: no function of the fixtures (QuickJS 2019 to
+  2026, Frida 14 to 17) is taken for unreadable;
+- `protected_code_is_unreadable`: at most 1% of the same functions, encrypted
+  or with the instructions renumbered, are taken for code;
+- `code_of_other_files_is_readable`: the first check on your own `.bin` files:
+
+```sh
+JARONA_READABLE=dir1:dir2 cargo test --lib -- --ignored --nocapture other_files
+```
+
+`tests/run-heap.sh` also fails when a live function is reported unreadable.
+
 ## Comparing a script without running it
 
 `tools/compare_disasm.py` decompiles a script, compiles the result with

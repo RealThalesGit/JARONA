@@ -343,6 +343,8 @@ pub struct Recovered {
     /// Constant pool values that could not be rebuilt (objects, big
     /// numbers): they are replaced by `undefined`.
     pub lost_values: usize,
+    /// Functions whose byte code cannot be read: see [`Function::unreadable`].
+    pub unreadable: usize,
     /// Globals the synthetic top level assigns the functions to.
     pub names: Vec<String>,
 }
@@ -686,6 +688,7 @@ impl<'a> Reader<'a> {
                 cpool,
                 index: 0,
                 dialect: Dialect::Vanilla,
+                unreadable: false,
             },
             rt,
             children,
@@ -784,6 +787,40 @@ fn operand_errors(d: Dialect, f: &Function, atom_ok: &dyn Fn(u32) -> bool) -> us
     errors
 }
 
+/// Does the byte code of `f` read as code with `d`?  Every operand is in
+/// range, no value is taken from an empty stack and the last instruction does
+/// not fall through.  (Atoms do not count: a function can outlive the ones
+/// that a partial dump lost.)
+fn is_code(d: Dialect, f: &Function) -> bool {
+    let (bc, mut pc, mut last) = (&f.bytecode, 0, "");
+    // values on the stack, up to the first jump that is always taken
+    let mut depth = Some(0i32);
+    while pc < bc.len() {
+        let info = d.info(bc[pc]);
+        last = info.name;
+        if let Some(n) = depth {
+            if n < i32::from(info.n_pop) {
+                return false;
+            }
+            let leaves = last.starts_with("goto") || last.starts_with("return") || last.starts_with("throw");
+            depth = (!leaves).then_some(n - i32::from(info.n_pop) + i32::from(info.n_push));
+        }
+        pc += (info.size as usize).max(1);
+    }
+    let ends =
+        ["return", "return_undef", "return_async", "throw", "throw_error", "ret", "tail_call", "tail_call_method"];
+    (ends.contains(&last) || last.starts_with("goto")) && operand_errors(d, f, &|_| true) == 0
+}
+
+fn count_unreadable(v: &Value) -> usize {
+    let f = match v {
+        Value::Function(f) => f,
+        Value::Module(m) => &m.func,
+        _ => return 0,
+    };
+    usize::from(f.unreadable) + f.cpool.iter().map(count_unreadable).sum::<usize>()
+}
+
 /// Every atom number a function refers to.
 fn atoms_of(f: &Function, d: Dialect, out: &mut HashSet<u32>) {
     out.insert(f.name);
@@ -791,6 +828,9 @@ fn atoms_of(f: &Function, d: Dialect, out: &mut HashSet<u32>) {
     out.extend(f.closure_vars.iter().map(|v| v.name));
     if let Some(dbg) = &f.debug {
         out.insert(dbg.filename);
+    }
+    if f.unreadable {
+        return;
     }
     let bc = &f.bytecode;
     let mut pc = 0;
@@ -951,6 +991,7 @@ fn synthetic_root(funcs: Vec<(u64, Function)>, atoms: &mut AtomTable, d: Dialect
         cpool: funcs.into_iter().map(|(_, f)| Value::Function(Box::new(f))).collect(),
         index: 0,
         dialect: d,
+        unreadable: false,
     }
 }
 
@@ -1087,6 +1128,11 @@ fn recover_with(img: &Image, q2026: bool, msvc: bool, known: &HashSet<u64>) -> S
             .min_by_key(|&k| (errors(cands[k]), -score(cands[k]), k))
             .map_or(Dialect::Vanilla, |k| cands[k]);
 
+        for a in &addrs {
+            let f = &mut raw.get_mut(a).unwrap().func;
+            f.unreadable = !is_code(dialect, f);
+        }
+
         // the atoms of this runtime that its functions use
         let mut used = HashSet::new();
         for a in &addrs {
@@ -1153,6 +1199,7 @@ fn recover_with(img: &Image, q2026: bool, msvc: bool, known: &HashSet<u64>) -> S
                 } else {
                     Value::Function(Box::new(root))
                 };
+                let unreadable = count_unreadable(&value);
                 let names = if complete { Vec::new() } else { atoms.user[base_atoms.user.len()..].to_vec() };
                 programs.push(Recovered {
                     names: names.iter().map(|n| n.to_string_lossy()).collect(),
@@ -1174,6 +1221,7 @@ fn recover_with(img: &Image, q2026: bool, msvc: bool, known: &HashSet<u64>) -> S
                         consistent: true,
                         written: Default::default(),
                     },
+                    unreadable,
                     lost_values: std::mem::take(&mut lost),
                 });
             }
@@ -1340,6 +1388,122 @@ mod tests {
             let (a, b) = args.split_once(")").unwrap().0.split_once(", ").unwrap();
             assert!(js.contains(&format!("return ({a} + {b}) * 1.5;")), "{js}");
         }
+    }
+
+    /// Some programs keep the byte code encrypted, or renumber the
+    /// instructions: it must not be shown as if it were the script's.
+    #[test]
+    fn unreadable_byte_code_is_reported() {
+        for q2026 in [false, true] {
+            let (mut mem, map) = image(8, q2026, false, false);
+            let scan = recover(&Image::from_dump(mem.clone(), &map).unwrap());
+            assert_eq!(scan.programs[0].unreadable, 0);
+            let bc = scan.programs[0]
+                .program
+                .functions()
+                .iter()
+                .map(|f| f.bytecode.clone())
+                .find(|b| mem.windows(b.len()).any(|w| w == &b[..]));
+            let bc = bc.unwrap();
+            let at = mem.windows(bc.len()).position(|w| w == &bc[..]).unwrap();
+            for (k, b) in mem[at..at + bc.len()].iter_mut().enumerate() {
+                *b ^= 0x5b_u8.wrapping_add(k as u8 * 37);
+            }
+            let mut scan = recover(&Image::from_dump(mem, &map).unwrap());
+            assert_eq!(scan.functions, 1);
+            let r = &mut scan.programs[0];
+            assert_eq!(r.unreadable, 1);
+            assert!(crate::disasm::disasm_text(&r.program).contains("not readable"));
+            let js = crate::decompiler::decompile_program(&mut r.program);
+            assert!(js.contains("= function(a, b) {") && js.contains("not readable"), "{js}");
+        }
+    }
+
+    /// Every function of the byte code files in `dir`.
+    fn functions_in(dir: &std::path::Path) -> Vec<(String, Function)> {
+        let mut out = Vec::new();
+        for e in std::fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            if p.extension().map_or(true, |x| x != "bin") {
+                continue;
+            }
+            let Ok(prog) = crate::bytecode::value::parse_program(&std::fs::read(&p).unwrap(), None) else { continue };
+            if prog.big_endian {
+                continue; // (memory is only read on little-endian machines)
+            }
+            out.extend(prog.functions().into_iter().map(|f| (p.display().to_string(), f.clone())));
+        }
+        out
+    }
+
+    fn assert_all_readable(funcs: &[(String, Function)]) {
+        let bad: Vec<String> = funcs
+            .iter()
+            .filter(|(_, f)| !is_code(f.dialect, f))
+            .map(|(file, f)| format!("{file} #{} ({}, {} bytes)", f.index, f.dialect.name(), f.bytecode.len()))
+            .collect();
+        assert!(bad.is_empty(), "{} of {} taken for unreadable:\n{}", bad.len(), funcs.len(), bad.join("\n"));
+    }
+
+    /// Ordinary code must never be taken for encrypted code.
+    #[test]
+    fn ordinary_code_is_readable() {
+        let tests = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+        let mut funcs = functions_in(&tests.join("fixtures"));
+        // QuickJS 2019 to 2026, Frida 14 to 17
+        funcs.extend(functions_in(&tests.join("compat")));
+        let kinds: HashSet<&str> = funcs.iter().map(|(_, f)| f.dialect.name()).collect();
+        println!("{} functions {kinds:?}", funcs.len());
+        assert!(funcs.len() > 300 && kinds.len() > 8, "{} {kinds:?}", funcs.len());
+        assert_all_readable(&funcs);
+    }
+
+    /// The same on the byte code files of the directories in
+    /// `JARONA_READABLE` (separated by `:`): other releases, real scripts.
+    #[test]
+    #[ignore = "needs JARONA_READABLE"]
+    fn code_of_other_files_is_readable() {
+        for dir in std::env::var("JARONA_READABLE").unwrap().split(':') {
+            let funcs = functions_in(std::path::Path::new(dir));
+            assert!(!funcs.is_empty(), "nothing in {dir}");
+            let mut kinds: BTreeMap<&str, usize> = BTreeMap::new();
+            funcs.iter().for_each(|(_, f)| *kinds.entry(f.dialect.name()).or_default() += 1);
+            println!("{dir}: {} functions {kinds:?}", funcs.len());
+            assert_all_readable(&funcs);
+        }
+    }
+
+    /// The opposite mistake: encrypted or renumbered code taken for code.
+    #[test]
+    fn protected_code_is_unreadable() {
+        let funcs = functions_in(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures"));
+        let mut s = 7u64;
+        let mut next = || {
+            s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (s >> 56) as u8
+        };
+        // a numbering of its own for the instructions
+        let mut perm: Vec<u8> = (0..=255).collect();
+        for i in (1..256).rev() {
+            perm.swap(i, next() as usize % (i + 1));
+        }
+        let (mut total, mut encrypted, mut renumbered) = (0, 0, 0);
+        for (_, f) in funcs.iter().filter(|(_, f)| f.bytecode.len() >= 16) {
+            total += 1;
+            let mut g = f.clone();
+            g.bytecode.iter_mut().for_each(|b| *b ^= next());
+            encrypted += usize::from(is_code(g.dialect, &g));
+            g.bytecode = f.bytecode.clone();
+            let mut pc = 0;
+            while pc < g.bytecode.len() {
+                let size = f.dialect.info(f.bytecode[pc]).size as usize;
+                g.bytecode[pc] = perm[f.bytecode[pc] as usize];
+                pc += size.max(1);
+            }
+            renumbered += usize::from(is_code(g.dialect, &g));
+        }
+        println!("{total} functions, passed: {encrypted} encrypted, {renumbered} renumbered");
+        assert!(total > 200 && encrypted * 100 <= total && renumbered * 100 <= total);
     }
 
     #[test]

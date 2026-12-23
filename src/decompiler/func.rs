@@ -22,6 +22,16 @@ pub fn decompile_function(prog: &Program, f: &Function, parent: Option<&Env>, ro
     let mut body = Vec::new();
     if depth > 200 {
         body.push(Stmt::Comment("function nested too deeply".into()));
+    } else if f.unreadable {
+        body.push(Stmt::Comment(format!("{} bytes of code, not readable: encrypted or renumbered", f.bytecode.len())));
+        // the functions in it may be readable
+        for (k, v) in f.cpool.iter().enumerate() {
+            if matches!(v, Value::Function(_)) {
+                eng.pool_uses[k] += 1;
+                let e = eng.closure_expr(k, Role::Nested);
+                body.push(Stmt::Expr(e));
+            }
+        }
     } else {
         let _ = eng.region(0, n, Vec::new(), &mut body);
     }

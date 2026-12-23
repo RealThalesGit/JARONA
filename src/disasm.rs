@@ -380,6 +380,14 @@ impl<'a> TextDisasm<'a> {
         let be = self.prog.big_endian;
         let bc = &f.bytecode;
         self.line(&format!("; ----- Bytecode ({} bytes) -----", bc.len()));
+        if f.unreadable {
+            self.line("; not readable: encrypted, or made for a modified QuickJS");
+            for (k, row) in bc.chunks(16).enumerate() {
+                let hex: Vec<String> = row.iter().map(|b| format!("{b:02X}")).collect();
+                self.line(&format!("[0x{:04X}] {}", k * 16, hex.join(" ")));
+            }
+            return;
+        }
         let mut pc = 0;
         while pc < bc.len() {
             let op = bc[pc];

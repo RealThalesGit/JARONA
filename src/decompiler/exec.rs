@@ -98,6 +98,8 @@ impl<'a> Eng<'a> {
 
     /// Pop `n` values (bottom first).
     fn popn(&mut self, st: &mut Stack, n: usize) -> Vec<Expr> {
+        // damaged code asks for up to 65535 values that are not there
+        let n = n.min(st.len() + 16);
         let mut v: Vec<Expr> = (0..n).map(|_| self.popx(st)).collect();
         v.reverse();
         v

@@ -308,6 +308,9 @@ pub struct Function {
     /// 1-based index in parse completion order (children first).
     pub index: usize,
     pub dialect: Dialect,
+    /// The byte code read from memory is not code in any numbering known
+    /// (encrypted, or made for a modified QuickJS).
+    pub unreadable: bool,
 }
 
 impl Function {
@@ -732,6 +735,7 @@ impl<'a> Parser<'a> {
             cpool: Vec::with_capacity(cpool_count.min(4096)),
             index: 0,
             dialect,
+            unreadable: false,
         };
         for _ in 0..cpool_count {
             let v = self.value()?;

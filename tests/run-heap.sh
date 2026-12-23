@@ -93,7 +93,7 @@ for engine in $engines; do
         res=$(python3 -I tests/heap_compare.py "$TMP/$name.heap.dis" "$TMP/$name.dis" "fixtures/$name.js" 2>"$TMP/$name.cmp")
         ok=$?
         "$BIN" --heap -d "$dump" -o "$TMP/$name.heap.js" 2>/dev/null
-        if [ $ok -eq 0 ] && ! grep -q "unstructured" "$TMP/$name.heap.js"; then
+        if [ $ok -eq 0 ] && ! grep -qE "unstructured|not readable" "$TMP/$name.heap.js"; then
             set -- $res
             echo "  PASS: $name ($2/$1 functions)"
             PASS=$((PASS + 1))
