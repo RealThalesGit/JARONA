@@ -101,24 +101,36 @@ jobs:
           echo "$var=$bin/$CLANG-clang" >> "$GITHUB_ENV"
           echo "NDK_BIN=$bin" >> "$GITHUB_ENV"
       - run: cargo build --release --locked --target "$TARGET"
+      - run: cargo build --locked --target "$TARGET"
       - name: Collect the files
         run: |
-          mkdir -p "dist/$NAME"
+          mkdir -p "dist/$NAME" "dist-debug/$NAME-debug"
           cp "target/$TARGET/release/jarona-decompile$EXE" LICENSE README.md "dist/$NAME/"
+          cp "target/$TARGET/debug/jarona-decompile$EXE" LICENSE README.md "dist-debug/$NAME-debug/"
+          # (Windows keeps the symbols in a file of their own)
+          pdb="target/$TARGET/debug/jarona_decompile.pdb"
+          if [ -f "$pdb" ]; then cp "$pdb" "dist-debug/$NAME-debug/"; fi
       - name: Build the 32-bit host of --runtime
         if: matrix.name == 'android-arm64'
         run: |
           "$NDK_BIN/armv7a-linux-androideabi21-clang" -Os -fPIE -pie -s -Wl,-z,max-page-size=16384 \
             tools/jarona-host.c -o "dist/$NAME/jarona-host-arm32"
+          cp "dist/$NAME/jarona-host-arm32" "dist-debug/$NAME-debug/"
       - name: Try the program
         if: ${{ !matrix.clang }}
         run: |
           "dist/$NAME/jarona-decompile$EXE" --version
           "dist/$NAME/jarona-decompile$EXE" -d tests/fixtures/04_classes.bin | grep -q "class "
+          "dist-debug/$NAME-debug/jarona-decompile$EXE" --version
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ env.NAME }}
           path: dist/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.NAME }}-debug
+          path: dist-debug/
           if-no-files-found: error
 
   release:

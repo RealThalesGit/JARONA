@@ -35,7 +35,8 @@ QJS_DIR=/path/to/quickjs sh tests/make-fixtures.sh
 ```
 
 GitHub runs the main suites on every push (`.github/workflows/ci.yml`) and
-builds the programs. To publish a release, set the version in `Cargo.toml`
+builds the programs. The `-debug` packages are slower and larger: they have
+debug symbols and overflow checks, for reports of a crash. To publish a release, set the version in `Cargo.toml`
 and push the tag of the same version, such as `v7.1.0`.
 
 The random programs do not cover the whole language: classes, generators,
