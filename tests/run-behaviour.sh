@@ -20,11 +20,9 @@ cd "$(dirname "$0")/.."
 FIX=tests/fixtures
 # The Rust build puts the binary in target/release; JARONA_BIN overrides.
 BIN=${JARONA_BIN:-target/release/jarona-decompile}
-[ -x "$BIN" ] || BIN=./jarona-decompile
 
 PASS=0
 FAIL=0
-SKIP=0
 
 if [ ! -x "$BIN" ]; then
     echo "FATAL: $BIN not built. Run 'cargo build --release' first." >&2
@@ -104,6 +102,6 @@ done
 
 echo
 echo "============================================"
-echo "Behaviour: $PASS passed, $FAIL failed, $SKIP skipped"
+echo "Behaviour: $PASS passed, $FAIL failed"
 echo "============================================"
 [ "$FAIL" -eq 0 ]

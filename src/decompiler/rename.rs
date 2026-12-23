@@ -53,10 +53,8 @@ impl Rename<'_> {
                 self.stmts(b);
             }
             Stmt::For(init, c, u, b) => {
-                match init {
-                    Some(ForInit::Expr(e)) => self.expr(e),
-                    Some(ForInit::Decl(_, ds)) => self.decls(ds),
-                    None => {}
+                if let Some((_, ds)) = init {
+                    self.decls(ds);
                 }
                 self.opt(c);
                 self.opt(u);
@@ -67,7 +65,7 @@ impl Rename<'_> {
                 self.expr(e);
                 self.stmts(b);
             }
-            Stmt::Labeled(_, s) | Stmt::Export(s) => self.stmt(s),
+            Stmt::Labeled(_, s) => self.stmt(s),
             Stmt::Block(b) => self.stmts(b),
             Stmt::Switch(d, cases) => {
                 self.expr(d);

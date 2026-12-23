@@ -334,17 +334,6 @@ pub const VANILLA_OP_COUNT: usize = 248;
 pub const OP_COUNT: usize = 267;
 
 impl Op {
-    /// Opcode for a stock QuickJS opcode byte, if the byte is in use.
-    pub fn from_vanilla(b: u8) -> Option<Op> {
-        if (b as usize) < VANILLA_OP_COUNT {
-            // SAFETY: `Op` is `repr(u16)` with contiguous discriminants
-            // 0..VANILLA_OP_COUNT.
-            Some(unsafe { std::mem::transmute::<u16, Op>(b as u16) })
-        } else {
-            None
-        }
-    }
-
     pub fn info(self) -> &'static OpInfo {
         let i = self as usize;
         if i < VANILLA_OP_COUNT {

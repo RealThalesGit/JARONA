@@ -242,10 +242,8 @@ impl Printer {
             }
             Stmt::For(init, test, update, body) => {
                 self.out.push_str("for (");
-                match init {
-                    Some(ForInit::Decl(k, d)) => self.decl_list(*k, d, true),
-                    Some(ForInit::Expr(e)) => self.expr_noin(e, P_SEQ, true),
-                    None => {}
+                if let Some((k, d)) = init {
+                    self.decl_list(*k, d, true);
                 }
                 self.out.push(';');
                 if let Some(t) = test {
@@ -345,10 +343,6 @@ impl Printer {
             Stmt::Func(f) => self.function(f, true),
             Stmt::Class(c) => self.class(c),
             Stmt::Import(module, specs) => self.import(module, specs),
-            Stmt::Export(s) => {
-                self.out.push_str("export ");
-                self.stmt_inline(s);
-            }
             Stmt::ExportNames(names, from) => {
                 self.out.push_str("export {");
                 for (i, (local, exported)) in names.iter().enumerate() {

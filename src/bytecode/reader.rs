@@ -41,10 +41,6 @@ impl<'a> Reader<'a> {
         self.buf.len() - self.pos
     }
 
-    pub fn at_end(&self) -> bool {
-        self.pos >= self.buf.len()
-    }
-
     pub fn err<T>(&self, msg: impl Into<String>) -> PResult<T> {
         Err(ParseError { msg: msg.into(), offset: self.pos })
     }
@@ -145,7 +141,7 @@ mod tests {
     fn leb128_roundtrip() {
         let mut r = Reader::new(&[0xe5, 0x8e, 0x26]);
         assert_eq!(r.leb128().unwrap(), 624485);
-        assert!(r.at_end());
+        assert_eq!(r.remaining(), 0);
     }
 
     #[test]

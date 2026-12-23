@@ -21,9 +21,7 @@ FIX=tests/fixtures
 
 QJS_DIR=${QJS_DIR:-}
 if [ -z "$QJS_DIR" ]; then
-    if [ -x "$PWD/third_party/quickjs/qjsc" ]; then
-        QJS_DIR="$PWD/third_party/quickjs"
-    elif compiler=$(command -v qjsc); then
+    if compiler=$(command -v qjsc); then
         QJS_DIR=$(dirname "$compiler")
     fi
 fi

@@ -7,7 +7,6 @@ cd "$(dirname "$0")/.."
 
 # The Rust build puts the binary in target/release; JARONA_BIN overrides.
 BIN=${JARONA_BIN:-target/release/jarona-decompile}
-[ -x "$BIN" ] || BIN=./jarona-decompile
 FIX=tests/fixtures
 PASS=0
 FAIL=0

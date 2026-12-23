@@ -357,8 +357,7 @@ mod tests {
         assert_eq!(VANILLA[Op::PushI32 as usize].name, "push_i32");
         assert_eq!(Op::TypeofIsFunction as usize, 0xF7);
         assert_eq!(FRIDA[0xC9 + (Op::PushMinus1 as usize - 0xB6)].name, "push_minus1");
-        for (i, info) in VANILLA.iter().enumerate().take(super::super::tables::VANILLA_OP_COUNT) {
-            assert_eq!(Op::from_vanilla(i as u8).unwrap() as usize, i);
+        for info in VANILLA.iter().take(super::super::tables::VANILLA_OP_COUNT) {
             assert!(info.size > 0, "{}", info.name);
         }
     }

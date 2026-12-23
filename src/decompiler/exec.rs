@@ -928,7 +928,7 @@ impl<'a> Eng<'a> {
                 let a = self.popx(st);
                 let pair = self.new_id();
                 let inc = ins.op == PostInc;
-                let old = self.mk(Mk::PostOld(pair, Box::new(a.clone()), inc));
+                let old = self.mk(Mk::PostOld(pair, Box::new(a.clone())));
                 let new = self.mk(Mk::PostNew(pair, Box::new(a), inc));
                 self.push(st, old);
                 self.push(st, new);

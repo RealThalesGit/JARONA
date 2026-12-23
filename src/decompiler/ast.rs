@@ -9,7 +9,6 @@ pub enum UnOp {
     Neg,
     Plus,
     Typeof,
-    Void,
     Delete,
 }
 
@@ -21,7 +20,6 @@ impl UnOp {
             UnOp::Neg => "-",
             UnOp::Plus => "+",
             UnOp::Typeof => "typeof ",
-            UnOp::Void => "void ",
             UnOp::Delete => "delete ",
         }
     }
@@ -435,12 +433,6 @@ pub struct SwitchCase {
     pub body: Vec<Stmt>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub enum ForInit {
-    Decl(DeclKind, Vec<(Pattern, Option<Expr>)>),
-    Expr(Expr),
-}
-
 /// Left side of `for (... in/of ...)`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ForBinding {
@@ -455,16 +447,19 @@ pub struct ImportSpec {
     pub local: String,
 }
 
+/// `a = 1, b` in a declaration.
+pub type Declarators = Vec<(Pattern, Option<Expr>)>;
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Stmt {
     Expr(Expr),
-    Decl(DeclKind, Vec<(Pattern, Option<Expr>)>),
+    Decl(DeclKind, Declarators),
     Return(Option<Expr>),
     Throw(Expr),
     If(Expr, Vec<Stmt>, Option<Vec<Stmt>>),
     While(Expr, Vec<Stmt>),
     DoWhile(Vec<Stmt>, Expr),
-    For(Option<ForInit>, Option<Expr>, Option<Expr>, Vec<Stmt>),
+    For(Option<(DeclKind, Declarators)>, Option<Expr>, Option<Expr>, Vec<Stmt>),
     ForIn(ForBinding, Expr, Vec<Stmt>),
     ForOf(ForBinding, Expr, Vec<Stmt>, bool),
     Break(Option<String>),
@@ -476,8 +471,6 @@ pub enum Stmt {
     Func(Box<FuncDef>),
     Class(Box<ClassDef>),
     Import(String, Vec<ImportSpec>),
-    /// `export <stmt>`
-    Export(Box<Stmt>),
     /// `export { a as b, ... } [from "m"]`
     ExportNames(Vec<(String, String)>, Option<String>),
     /// `export * [as ns] from "m"`

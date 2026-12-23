@@ -11,7 +11,6 @@ use super::value::{Function, CLOSURE_GLOBAL_DECL};
 #[derive(Clone, Debug)]
 pub struct Insn {
     pub pc: u32,
-    pub size: u32,
     /// Normalised opcode.
     pub op: Op,
     /// Integer operand: immediate value, local/argument/closure index,
@@ -36,9 +35,6 @@ impl Insn {
     pub fn is_cond_jump(&self) -> bool {
         matches!(self.op, Op::IfFalse | Op::IfTrue)
     }
-    pub fn end_pc(&self) -> u32 {
-        self.pc + self.size
-    }
 }
 
 /// Decoded byte code of one function.
@@ -58,21 +54,12 @@ impl Code {
             if size == 0 || pc + size > bc.len() {
                 // Invalid or truncated: keep an inert placeholder so that the
                 // instruction indices stay meaningful.
-                insns.push(Insn {
-                    pc: pc as u32,
-                    size: 1,
-                    op: Op::Invalid,
-                    arg: raw as i32,
-                    atom: 0,
-                    arg2: 0,
-                    target: None,
-                });
+                insns.push(Insn { pc: pc as u32, op: Op::Invalid, arg: raw as i32, atom: 0, arg2: 0, target: None });
                 pc += 1;
                 continue;
             }
             let mut insn = Insn {
                 pc: pc as u32,
-                size: size as u32,
                 op: normalize_op(dialect, raw).unwrap_or(Op::Nop),
                 arg: 0,
                 atom: 0,

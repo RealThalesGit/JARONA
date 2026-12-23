@@ -3,19 +3,10 @@
 __pycache__/
 
 # Programs built from tools/ and tests/
-/jarona-decompile
 /jarona-host*
 extract_bytecode
 *.o
 *.so
-
-# Test outputs
-tests/fixtures/*.dec.js
-tests/fixtures/*.err
-tests/fixtures/*.out
-tests/fixtures/*.json
-tests/modules/*.dec.js
-tests/modules/*.err
 
 # Core dumps, editors, systems
 core

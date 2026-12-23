@@ -11,9 +11,7 @@ pub mod tables;
 pub mod value;
 
 pub use jsstring::JsString;
-pub use opcodes::{Dialect, Fmt, Op, OpInfo};
-pub use reader::ParseError;
-pub use value::{AtomTable, Flavor, Function, Module, Program, Value};
+pub use value::Flavor;
 
 /// Header of a byte code blob embedded in a compiled binary.
 pub const QBCF_MAGIC: &[u8; 4] = b"QBCF";

@@ -236,17 +236,13 @@ pub fn visit_stmt(s: &Stmt, f: &mut dyn FnMut(&Expr)) {
             visit_expr(c, f);
         }
         Stmt::For(init, c, u, b) => {
-            match init {
-                Some(ForInit::Expr(e)) => visit_expr(e, f),
-                Some(ForInit::Decl(_, ds)) => {
-                    for (p, v) in ds {
-                        visit_pat(p, f);
-                        if let Some(v) = v {
-                            visit_expr(v, f);
-                        }
+            if let Some((_, ds)) = init {
+                for (p, v) in ds {
+                    visit_pat(p, f);
+                    if let Some(v) = v {
+                        visit_expr(v, f);
                     }
                 }
-                None => {}
             }
             if let Some(c) = c {
                 visit_expr(c, f);
@@ -261,7 +257,7 @@ pub fn visit_stmt(s: &Stmt, f: &mut dyn FnMut(&Expr)) {
             visit_expr(e, f);
             visit_stmts(b, f);
         }
-        Stmt::Labeled(_, s) | Stmt::Export(s) => visit_stmt(s, f),
+        Stmt::Labeled(_, s) => visit_stmt(s, f),
         Stmt::Block(b) => visit_stmts(b, f),
         Stmt::Switch(d, cases) => {
             visit_expr(d, f);
@@ -762,7 +758,7 @@ fn form_for_loops(body: &mut Vec<Stmt>, mergeable: &HashSet<String>) {
                 s => s,
             };
             if let Stmt::For(init, _, update, _) = target {
-                *init = Some(ForInit::Decl(kind, ds));
+                *init = Some((kind, ds));
                 let update: Vec<Stmt> = update.iter().cloned().map(Stmt::Expr).collect();
                 // `let i = 0; for (let k = 9; ...; i++, k--)`
                 let stepped = used_ids(&update);
@@ -785,7 +781,7 @@ fn form_for_loops(body: &mut Vec<Stmt>, mergeable: &HashSet<String>) {
                         Stmt::Labeled(_, s) => &mut **s,
                         s => s,
                     };
-                    if let Stmt::For(Some(ForInit::Decl(_, ds)), ..) = target {
+                    if let Stmt::For(Some((_, ds)), ..) = target {
                         first.append(ds);
                         *ds = first;
                     }
@@ -955,7 +951,7 @@ fn while_to_for(body: &mut Vec<Stmt>, mergeable: &HashSet<String>) {
                             _ => names.iter().all(|n| mergeable.contains(n) && !later.contains(n)),
                         };
                     if ok {
-                        init = Some(ForInit::Decl(*kind, ds.clone()));
+                        init = Some((*kind, ds.clone()));
                     }
                 }
             }
@@ -1343,7 +1339,7 @@ fn declared_somewhere(body: &[Stmt], name: &str) -> bool {
             Stmt::If(_, a, b) => declared_somewhere(a, name) || b.as_ref().is_some_and(|b| declared_somewhere(b, name)),
             Stmt::While(_, b) | Stmt::DoWhile(b, _) | Stmt::Block(b) => declared_somewhere(b, name),
             Stmt::For(init, _, _, b) => {
-                matches!(init, Some(ForInit::Decl(_, ds)) if in_decl(ds, name)) || declared_somewhere(b, name)
+                matches!(init, Some((_, ds)) if in_decl(ds, name)) || declared_somewhere(b, name)
             }
             Stmt::ForIn(bd, _, b) | Stmt::ForOf(bd, _, b, _) => {
                 (bd.decl.is_some() && super::exec::pattern_names(&bd.pat).iter().any(|n| n == name))

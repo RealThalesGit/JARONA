@@ -137,11 +137,6 @@ impl Flavor {
         }
     }
 
-    /// A QuickJS 2023-12-09 (or earlier) atom set.
-    pub fn is_old(self) -> bool {
-        self.era() <= Era::Q2023
-    }
-
     /// `JS_ATOM_END` of the runtime: the first user atom index.
     pub fn first_atom(self) -> u32 {
         self.table().len() as u32

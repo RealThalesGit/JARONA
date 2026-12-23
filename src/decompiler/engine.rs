@@ -59,14 +59,12 @@ pub enum Mk {
     PatRestObj(usize),
     PatRestArr(usize),
     /// `post_inc`/`post_dec`: old value and new value.
-    PostOld(u32, Box<Expr>, bool),
+    PostOld(u32, Box<Expr>),
     PostNew(u32, Box<Expr>, bool),
     /// `inc`/`dec` result.
     IncOf(Box<Expr>, bool),
     /// Script completion value.
     RetVal,
-    /// Result of `check_ctor_return`.
-    CtorRet,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -126,7 +124,6 @@ pub struct Env {
     pub vardef_names: Vec<String>,
     pub closure_names: Vec<String>,
     pub func_name: Option<String>,
-    pub is_module: bool,
     pub arg_count: usize,
 }
 
@@ -136,9 +133,7 @@ pub enum Role {
     Script,
     Module,
     Nested,
-    Method,
     ClassCtor { derived: bool },
-    FieldsInit,
 }
 
 pub struct Eng<'a> {
@@ -480,7 +475,7 @@ impl<'a> Eng<'a> {
             })
             .collect();
         let func_name = if f.name == 0 { None } else { Some(sanitize(&atoms.text(f.name))) };
-        Env { vardef_names: names, closure_names, func_name, is_module: self.role == Role::Module, arg_count }
+        Env { vardef_names: names, closure_names, func_name, arg_count }
     }
 
     pub fn arg_count(&self) -> usize {
@@ -579,7 +574,7 @@ impl<'a> Eng<'a> {
     pub fn materialize(&mut self, e: Expr) -> Expr {
         let Expr::Internal(k) = e else { return e };
         match self.internals.get(k as usize).cloned() {
-            Some(Mk::PostOld(_, x, _)) => Expr::Unary(UnOp::Plus, x),
+            Some(Mk::PostOld(_, x)) => Expr::Unary(UnOp::Plus, x),
             Some(Mk::PostNew(_, x, inc)) | Some(Mk::IncOf(x, inc)) => Expr::Bin(
                 if inc { BinOp::Add } else { BinOp::Sub },
                 Box::new(Expr::Unary(UnOp::Plus, x)),

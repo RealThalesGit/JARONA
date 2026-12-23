@@ -53,8 +53,6 @@ pub struct Run {
     pub images: Vec<Image>,
     /// What the script printed.
     pub console: String,
-    /// The gadget used (release or file).
-    pub gadget: String,
 }
 
 /// The gadget release that can load this byte code directly from a file.
@@ -445,25 +443,25 @@ pub fn run(script: &Path, flavor: Option<Flavor>, opts: &Options) -> Result<Run,
     if !cfg!(any(target_os = "linux", target_os = "android")) && opts.host.is_some() {
         return Err("--runtime-host requires Linux or Android".into());
     }
-    let (lib, gadget) = match &opts.gadget {
-        Some(g) if Path::new(g).is_file() => (PathBuf::from(g), g.clone()),
+    let lib = match &opts.gadget {
+        Some(g) if Path::new(g).is_file() => PathBuf::from(g),
         _ if flavor.is_some_and(|f| f.era() == Era::Q2026) => {
             return Err("Frida Gadget cannot load QuickJS 2026 byte code directly; decompile with -d, \
                         review the source and pass the .js file to --runtime"
                 .into());
         }
-        Some(release) => (fetch_gadget(release, host_arch(opts)?)?, release.clone()),
+        Some(release) => fetch_gadget(release, host_arch(opts)?)?,
         None => {
             let release = match flavor {
                 None => GADGET_2024,
                 Some(f) => release_for(f).ok_or("no Frida release runs this QuickJS release: use --gadget")?,
             };
-            (fetch_gadget(release, host_arch(opts)?)?, release.to_string())
+            fetch_gadget(release, host_arch(opts)?)?
         }
     };
     let (result, console) = host_and_read(&lib, script, opts)?;
     match result {
-        Ok(images) => Ok(Run { images, console, gadget }),
+        Ok(images) => Ok(Run { images, console }),
         Err(e) if console.trim().is_empty() => Err(e),
         Err(e) => Err(format!("{e}; output:\n{}", console.trim_end())),
     }
