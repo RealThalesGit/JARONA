@@ -1001,7 +1001,8 @@ impl<'a> Eng<'a> {
         let ins = self.code.insns[i].clone();
         let t = ins.target?;
         let nullish = i > 1 && self.op_at(i - 1) == Some(Op::IsUndefinedOrNull);
-        if end < i + 4
+        if i == 0
+            || end < i + 4
             || self.op_at(if nullish { i - 2 } else { i - 1 }) != Some(Op::Dup)
             || self.op_at(i + 1) != Some(Op::Drop)
             || self.op_at(end - 1) != Some(Op::Return)

@@ -101,3 +101,19 @@ fn garbage_inputs() {
         }
     }
 }
+
+/// A function that starts with a conditional jump has nothing on the stack
+/// to test, nor an instruction before the jump to look at.
+#[test]
+fn conditional_jump_as_the_first_instruction() {
+    use jarona::bytecode::{tables::Op, value::Value};
+    let bytes = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/01_arith.bin")).unwrap();
+    let mut prog = parse_program(&bytes, None).unwrap();
+    for jump in [Op::IfFalse, Op::IfTrue] {
+        let Value::Function(f) = &mut prog.values[0] else { panic!() };
+        // jump R; drop; undefined; return; R: return
+        f.bytecode =
+            vec![jump as u8, 7, 0, 0, 0, Op::Drop as u8, Op::Undefined as u8, Op::Return as u8, Op::Return as u8];
+        assert!(decompiler::decompile_program_checked(&prog).is_some());
+    }
+}
