@@ -83,6 +83,20 @@ impl Image {
         Ok(Image { data, segs, ptr, note: String::new() })
     }
 
+    /// Write the image to `path` and its ranges to `path`.map, as
+    /// [`Image::from_dump`] reads them.
+    pub fn save(&self, path: &std::path::Path) -> Result<(), String> {
+        let mut map = path.as_os_str().to_owned();
+        map.push(".map");
+        let mut text = String::new();
+        for s in &self.segs {
+            let prot = if s.writable { "rw-" } else { "r--" };
+            text.push_str(&format!("0x{:x} 0x{:x} {} {prot}\n", s.off, s.addr, s.len));
+        }
+        std::fs::write(path, &self.data).map_err(|e| format!("{}: {e}", path.display()))?;
+        std::fs::write(&map, text).map_err(|e| format!("{}: {e}", map.to_string_lossy()))
+    }
+
     /// Bytes of memory held.
     #[cfg(any(target_os = "linux", target_os = "android"))]
     pub(crate) fn len(&self) -> usize {

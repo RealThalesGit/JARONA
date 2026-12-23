@@ -11,19 +11,16 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use super::read_process;
 use crate::bytecode::heap::{self, Image, TopLevels};
+use crate::process::{read_memory, Ranges, Stopped};
 
 extern "C" {
-    fn kill(pid: c_int, signal: c_int) -> c_int;
     fn inotify_init1(flags: c_int) -> c_int;
     fn inotify_add_watch(fd: c_int, path: *const c_char, mask: u32) -> c_int;
     fn read(fd: c_int, buf: *mut c_void, n: usize) -> isize;
 }
 
 // the same on every architecture the gadget exists for
-const SIGCONT: c_int = 18;
-const SIGSTOP: c_int = 19;
 const IN_NONBLOCK: c_int = 0o4000;
 const IN_CLOEXEC: c_int = 0o2000000;
 const IN_OPEN: u32 = 0x20;
@@ -63,37 +60,6 @@ impl Watch {
     }
 }
 
-/// A process stopped for as long as this value lives.
-struct Stopped(c_int);
-
-impl Stopped {
-    fn new(pid: u32) -> Option<Stopped> {
-        let pid = c_int::try_from(pid).ok()?;
-        // SAFETY: `pid` is a child that was not waited for
-        if unsafe { kill(pid, SIGSTOP) } != 0 {
-            return None;
-        }
-        let stopped = Stopped(pid);
-        for _ in 0..200 {
-            // `pid (name) state ...`
-            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-            match stat.rsplit(')').next()?.trim_start().chars().next()? {
-                'T' => return Some(stopped),
-                'Z' | 'X' => return None,
-                _ => std::thread::sleep(Duration::from_micros(50)),
-            }
-        }
-        None
-    }
-}
-
-impl Drop for Stopped {
-    fn drop(&mut self) {
-        // SAFETY: as above
-        unsafe { kill(self.0, SIGCONT) };
-    }
-}
-
 /// Let `pid` run for `wait`; return the images worth keeping.
 pub(super) fn run(pid: u32, script: Option<&Watch>, wait: Duration) -> Vec<Image> {
     let start = Instant::now();
@@ -108,7 +74,7 @@ pub(super) fn run(pid: u32, script: Option<&Watch>, wait: Duration) -> Vec<Image
         let mut before = TopLevels::default();
         while ran < wait && start.elapsed() < wait + MAX_EXTRA {
             let Some(stopped) = Stopped::new(pid) else { break };
-            let Ok(image) = read_process(pid) else { break };
+            let Ok(image) = read_memory(pid, Ranges::All) else { break };
             let now = heap::top_levels(&image);
             // often while something happens, seldom when nothing does
             slice = if !now.started && ran - opened > LOADING {

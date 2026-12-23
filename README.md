@@ -65,6 +65,7 @@ cargo build --release --locked
 | See which release compiled it | `jarona-decompile -s script.bin` |
 | Find every script in an APK, library or dump | `jarona-decompile --scan -d app.apk` |
 | Recover what a script decrypts or evals | `jarona-decompile --runtime -d agent.so` |
+| Recover the scripts of a running app (root) | `jarona-decompile --pid com.game -d` |
 | Recover scripts from a memory dump | `jarona-decompile --heap -d mem.dump` |
 
 > [!WARNING]
@@ -96,8 +97,8 @@ known release, JARONA prints a warning.
 ## Documentation
 
 - [Command line guide](docs/usage.md): inputs, outputs, every option
-- [Scripts in memory](docs/memory.md): `--runtime`, `--heap`, `--scan`,
-  Android and device capture
+- [Scripts in memory](docs/memory.md): `--runtime`, `--pid`, `--heap`,
+  `--scan`, Android and device capture
 - [How it works](docs/internals.md): the decompiler, step by step, and the
   source tree
 - [Testing](docs/testing.md): test suites and round trips

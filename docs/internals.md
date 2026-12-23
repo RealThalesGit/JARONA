@@ -49,6 +49,7 @@ src/
 ├── main.rs              CLI
 ├── lib.rs
 ├── disasm.rs            text / JSON disassembly, hex dump, statistics
+├── process.rs           --pid: finds, pauses and reads a process (Linux, Android)
 ├── runtime.rs           --runtime: run a script in a sandboxed Frida gadget
 ├── runtime/early.rs     reads the memory while the script starts (Linux, Android)
 ├── runtime/win.rs       --runtime on Windows: gadget host, AppContainer

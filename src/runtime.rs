@@ -30,6 +30,8 @@ pub use win::host;
 use crate::bytecode::heap::Image;
 use crate::bytecode::opcodes::Era;
 use crate::bytecode::value::Flavor;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+use crate::process::{read_memory, Ranges};
 
 /// Gadget releases by the QuickJS release a script was compiled for.
 pub const GADGET_2023: &str = "16.1.11";
@@ -205,41 +207,6 @@ fn stage(dir: &Path, gadget: &Path, script: &Path, link: bool, config_name: Opti
     Ok(lib)
 }
 
-/// Read every readable-writable range of process `pid` (a child of ours)
-/// into a memory image.
-#[cfg(any(target_os = "linux", target_os = "android"))]
-fn read_process(pid: u32) -> Result<Image, String> {
-    use std::io::{Read, Seek, SeekFrom};
-    let maps = std::fs::read_to_string(format!("/proc/{pid}/maps")).map_err(|e| format!("/proc/{pid}/maps: {e}"))?;
-    let mut mem = std::fs::File::open(format!("/proc/{pid}/mem")).map_err(|e| format!("/proc/{pid}/mem: {e}"))?;
-    let mut data = Vec::new();
-    let mut map = String::new();
-    for line in maps.lines() {
-        let f: Vec<&str> = line.split_whitespace().collect();
-        if f.len() < 2 || !f[1].starts_with("rw") {
-            continue;
-        }
-        let path = f.get(5).copied().unwrap_or("");
-        if path.starts_with("[vvar") || path.starts_with("[vsyscall") || path.starts_with("/dev/") {
-            continue;
-        }
-        let Some((a, b)) = f[0].split_once('-') else { continue };
-        let (Ok(a), Ok(b)) = (u64::from_str_radix(a, 16), u64::from_str_radix(b, 16)) else { continue };
-        let len = (b - a) as usize;
-        if len > 1 << 30 {
-            continue;
-        }
-        let start = data.len();
-        data.resize(start + len, 0);
-        if mem.seek(SeekFrom::Start(a)).is_err() || mem.read_exact(&mut data[start..]).is_err() {
-            data.truncate(start);
-            continue;
-        }
-        map.push_str(&format!("0x{start:x} 0x{a:x} {len} rw- {path}\n"));
-    }
-    Image::from_dump(data, &map)
-}
-
 /// Is `host` tools/jarona-host.c, in a version that loads the gadget?
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn loads_gadget(host: &Path) -> bool {
@@ -394,7 +361,7 @@ fn host_and_read(gadget: &Path, script: &Path, opts: &Options) -> Result<(Result
     let mut images = early::run(child.id(), watch.as_ref(), opts.wait);
     let result = match child.try_wait() {
         Ok(Some(status)) => Err(format!("the runtime ended early ({status})")),
-        _ => read_process(child.id()).map(|mut image| {
+        _ => read_memory(child.id(), Ranges::All).map(|mut image| {
             image.note = describe(child.id(), &lib, image.len());
             images.push(image);
             images

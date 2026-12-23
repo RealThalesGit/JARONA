@@ -21,11 +21,13 @@ These are recognised without any option:
 | `--scan` | Every program in a memory dump, APK or library |
 | `--extract <DIR>` | With `--scan`: also save each program as `DIR/<offset>.bin` |
 | `--heap` | Scripts held as live objects in a memory dump |
+| `--pid <PID\|NAME>` | Scripts held by a running process (Linux, Android) |
+| `--save-dump <FILE>` | With `--pid`: also keep the memory read, for `--heap` |
 | `--map <FILE>` | With `--heap`: the list of ranges (default: `INPUT.map`) |
-| `--all` | With `--heap`: also print Frida's own runtime scripts |
+| `--all` | With `--heap` or `--pid`: also print Frida's own runtime scripts |
 | `--runtime` | Run a script in a Frida gadget and decompile its memory |
 
-`--scan`, `--heap` and `--runtime` are explained in
+`--scan`, `--heap`, `--pid` and `--runtime` are explained in
 [Scripts in memory](memory.md).
 
 ## Output
@@ -60,6 +62,7 @@ jarona-decompile -c ./program -d              # embedded in an executable
 jarona-decompile -j app.bin > app.json        # for scripts and other tools
 jarona-decompile --scan --extract out app.apk # every program in a file
 jarona-decompile --heap -d mem.dump           # scripts alive in a dump
+jarona-decompile --pid com.game -d -o out.js  # scripts alive in a running app
 ```
 
 ## Choosing the release

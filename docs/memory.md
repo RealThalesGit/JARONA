@@ -3,6 +3,7 @@
 | You have | Use |
 |---|---|
 | The script, and a PC | [`--runtime`](#running-a-script-on-a-pc) |
+| A rooted device, or a Linux process | [`--pid`](#reading-a-running-process) |
 | A device with the app running | [`tools/jarona-frida.py`](#device-capture) |
 | A memory dump | [`--heap`](#reading-a-dump-by-hand), then [`--scan`](#finding-serialised-byte-code) |
 | An APK or library | [`--scan`](#finding-serialised-byte-code) |
@@ -133,6 +134,31 @@ The check should print `jarona-host: 32-bit OK`. It tests the executable
 and Android's 32-bit linker only. Loading the Gadget also requires its
 32-bit dependencies and permission to read the child process's memory.
 
+## Reading a running process
+
+`--pid` reads the memory of a process that is already running and rebuilds
+its scripts, on the device itself. Use it for apps whose gadget gets its own
+script, from a server or from the app: nothing has to be loaded or
+configured. In a root shell (Android, or Linux with `sudo`):
+
+```bash
+jarona-decompile --pid com.example.game -d -o script.js
+jarona-decompile --pid 12345 -d --save-dump mem.dump   # keep the memory too
+```
+
+- The target is a process number, a program name or an Android package. If
+  several processes have the name, JARONA lists their numbers.
+- The app is paused while its memory is read, and goes on afterwards, also
+  if JARONA fails or is interrupted. (Only `kill -9` leaves it paused:
+  `kill -CONT <PID>` resumes it.)
+- Frida keeps its scripts in memory without a name, often a few MiB. Only
+  if no script is found there, everything but the Java heap is read.
+- `--save-dump` writes the memory that was read and its `.map`, to be read
+  again with `--heap`. It may hold private data of the app, such as session
+  tokens.
+- If the output says `top level freed`, try again sooner after the start of
+  the app: see [what can be recovered](#what-can-be-recovered).
+
 ## Device capture
 
 `tools/jarona-frida.py` does the same against a device, in one command:
@@ -187,7 +213,7 @@ pointers are handled.
 
 ### What can be recovered
 
-This applies to `--heap` and to the part added by `--runtime`. Only what
+This applies to `--heap`, `--pid` and the part added by `--runtime`. Only what
 is still alive can be recovered. Once a script has run, its
 top-level code is freed, together with nested functions that never became
 closures. Functions kept by hooks, callbacks and exports survive. They are

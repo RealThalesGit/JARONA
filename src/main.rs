@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::Parser;
@@ -30,6 +30,8 @@ use jarona::{decompiler, disasm};
         jarona-decompile -j test.bin > out.json   # structured JSON\n  \
         jarona-decompile --scan -d mem.dump       # every script in a memory dump\n  \
         jarona-decompile --heap -d mem.dump       # scripts a running Frida holds (mem.dump.map)\n  \
+        jarona-decompile --pid com.game -d        # scripts in a running app (root)
+  \
         jarona-decompile --runtime -d script.so   # run it in Frida (no root, no network), decompile memory"
 )]
 struct Cli {
@@ -55,7 +57,7 @@ struct Cli {
     #[arg(long, conflicts_with = "frida")]
     vanilla: bool,
     /// Select an early stock compiler when the bytecode is ambiguous
-    #[arg(long, value_name = "DATE", conflicts_with_all = ["frida", "vanilla", "runtime", "heap"],
+    #[arg(long, value_name = "DATE", conflicts_with_all = ["frida", "vanilla", "runtime", "heap", "pid"],
         value_parser = ["2019-12-21", "2020-01-19", "2020-03-16", "2020-04-12", "2020-07-05", "2020-09-06"])]
     legacy_quickjs: Option<String>,
     /// Force Frida's built-in atom table (any release)
@@ -67,8 +69,18 @@ struct Cli {
     scan: bool,
     /// Rebuild the scripts a running runtime holds from a memory image
     /// (INPUT, with its range list INPUT.map, as tools/frida-dump.js writes)
-    #[arg(long, conflicts_with_all = ["compiled", "json", "hex", "scan"])]
+    #[arg(long, group = "memory", conflicts_with_all = ["compiled", "json", "hex", "scan"])]
     heap: bool,
+    /// Rebuild the scripts a running process holds (Linux, Android; needs
+    /// root for an app): its number, its program or its package.  It is
+    /// paused while its memory is read
+    #[arg(long, value_name = "PID|NAME", group = "memory",
+        conflicts_with_all = ["compiled", "json", "hex", "scan", "runtime", "input"])]
+    pid: Option<String>,
+    /// With --pid: also keep the memory that was read, for --heap
+    /// (FILE and FILE.map)
+    #[arg(long, value_name = "FILE", requires = "pid")]
+    save_dump: Option<PathBuf>,
     /// Run the script in the Frida runtime of its release (Linux, Android,
     /// Windows; no root or administrator rights)
     /// and decompile what it leaves in memory: payloads it decrypts or
@@ -96,8 +108,8 @@ struct Cli {
     /// With --heap: the range list (default: INPUT.map)
     #[arg(long, value_name = "FILE", requires = "heap")]
     map: Option<PathBuf>,
-    /// With --heap: also print Frida's own runtime scripts
-    #[arg(long, requires = "heap")]
+    /// With --heap or --pid: also print Frida's own runtime scripts
+    #[arg(long, requires = "memory")]
     all: bool,
     /// With --scan: write every program found to DIR as <offset>.bin
     #[arg(long, value_name = "DIR", requires = "scan")]
@@ -106,7 +118,15 @@ struct Cli {
     #[arg(short = 'o', long, value_name = "FILE")]
     output: Option<PathBuf>,
     /// Byte code, `qjsc` C source, library or memory dump
-    input: PathBuf,
+    #[arg(required_unless_present = "pid")]
+    input: Option<PathBuf>,
+}
+
+impl Cli {
+    /// INPUT (the command line requires it, except with --pid).
+    fn input(&self) -> &Path {
+        self.input.as_deref().unwrap_or(Path::new(""))
+    }
 }
 
 const MAX_FILE_SIZE: u64 = 1 << 30;
@@ -114,7 +134,13 @@ const MAX_FILE_SIZE: u64 = 1 << 30;
 const MAX_SCAN_SIZE: u64 = 1 << 33;
 
 fn run(cli: Cli) -> Result<(), String> {
-    let path = &cli.input;
+    if let Some(target) = &cli.pid {
+        return process(&cli, target);
+    }
+    if cli.save_dump.is_some() {
+        return Err("--save-dump is for --pid".into());
+    }
+    let path = cli.input();
     let meta = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
     if meta.len() == 0 {
         return Err(format!("{}: empty file", path.display()));
@@ -311,13 +337,30 @@ fn is_dump_script(prog: &bytecode::value::Program) -> bool {
 /// `--heap`: the scripts held by the runtimes of a memory image.
 fn heap(cli: &Cli, file: Vec<u8>) -> Result<(), String> {
     let map_path = cli.map.clone().unwrap_or_else(|| {
-        let mut p = cli.input.clone().into_os_string();
+        let mut p = cli.input().as_os_str().to_owned();
         p.push(".map");
         PathBuf::from(p)
     });
     let map = std::fs::read_to_string(&map_path).map_err(|e| format!("{}: {e}", map_path.display()))?;
     let img = Image::from_dump(file, &map).map_err(|e| format!("{}: {e}", map_path.display()))?;
     report_heap(cli, &[img])
+}
+
+/// `--pid`: the scripts held by the runtimes of a running process.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn process(cli: &Cli, target: &str) -> Result<(), String> {
+    let image = jarona::process::capture(target)?;
+    eprintln!("info: {}", image.note);
+    if let Some(path) = &cli.save_dump {
+        image.save(path)?;
+        eprintln!("info: memory saved: read it again with --heap {}", path.display());
+    }
+    report_heap(cli, &[image])
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn process(_: &Cli, _: &str) -> Result<(), String> {
+    Err("--pid is supported on Linux and Android only".into())
 }
 
 /// `--runtime`: load the script in a Frida runtime, then read its memory.
@@ -352,7 +395,7 @@ fn runtime(cli: &Cli, file: &[u8], flavor: Option<Flavor>) -> Result<Vec<Image>,
         cli.wait,
         if cli.allow_network { "ON" } else { "off" }
     );
-    let run = jarona::runtime::run(&cli.input, flavor, &opts)?;
+    let run = jarona::runtime::run(cli.input(), flavor, &opts)?;
     let console: Vec<&str> = run.console.lines().filter(|l| !l.trim().is_empty()).collect();
     for l in console.iter().take(40) {
         eprintln!("[script] {l}");
@@ -496,5 +539,19 @@ fn main() -> ExitCode {
             eprintln!("error: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn command_line() {
+        let ok = |args: &str| Cli::try_parse_from(format!("jarona-decompile {args}").split_whitespace()).is_ok();
+        assert!(ok("x.bin") && ok("-d x.bin") && ok("--heap --all x.dump"));
+        assert!(ok("--pid 12 -d") && ok("--pid com.game --all --save-dump m.dump -d -o out.js"));
+        assert!(!ok("") && !ok("-d") && !ok("--all x.bin") && !ok("--pid"));
+        assert!(!ok("--pid 12 x.bin") && !ok("--pid 12 --heap") && !ok("--pid 12 --runtime") && !ok("--pid 12 -j"));
     }
 }

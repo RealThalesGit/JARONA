@@ -3,5 +3,7 @@
 pub mod bytecode;
 pub mod decompiler;
 pub mod disasm;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub mod process;
 pub mod runtime;
 pub mod xz;

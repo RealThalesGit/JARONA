@@ -10,7 +10,8 @@
 #
 # Fixtures whose code is all top level leave no function alive: skipped.
 # With a 32-bit qjs (`make CONFIG_M32=y qjs32` in the QuickJS tree, found as
-# QJS_DIR/qjs32) the 32-bit layout is tested too.
+# QJS_DIR/qjs32) the 32-bit layout is tested too.  `--pid` is tested on a
+# process of its own.
 #
 # Requirements: QJS_DIR (a QuickJS 2024-01-13 build), python3, Linux.
 #
@@ -103,6 +104,33 @@ for engine in $engines; do
         fi
         rm -f "$dump" "$dump.map"
     done
+
+    # --pid: the same from outside, on a process that keeps running (a user
+    # namespace gives the right to read it)
+    name="--pid"
+    cat > "$TMP/pid.sh" <<'EOF'
+"$1" "$2/pid.mjs" & p=$!
+sleep "${HEAP_DELAY:-1}"
+"$3" --pid $p -d --save-dump "$2/pid.dump" -o "$2/pid.js" 2>"$2/pid.err"
+sleep 0.1
+grep -q "^State:.S" /proc/$p/status && echo runs > "$2/pid.runs"
+kill $p
+EOF
+    printf 'import * as os from "os";\nglobalThis.hook = (a, b) => "kept-" + a * b;\nos.sleep(30000);\n' > "$TMP/pid.mjs"
+    rm -f "$TMP/pid.js" "$TMP/pid.runs"
+    if ! unshare -r true 2>/dev/null; then
+        echo "  skip: $name (no user namespaces)"
+        SKIP=$((SKIP + 1))
+    elif unshare -r sh "$TMP/pid.sh" "$engine" "$TMP" "$BIN" 2>/dev/null; [ -f "$TMP/pid.runs" ] &&
+        grep -q '"kept-" + a \* b' "$TMP/pid.js" &&
+        "$BIN" --heap -d "$TMP/pid.dump" 2>/dev/null | cmp -s - "$TMP/pid.js"; then
+        echo "  PASS: $name"
+        PASS=$((PASS + 1))
+    else
+        echo "  FAIL: $name"
+        sed 's/^/      /' "$TMP/pid.err" | head -8
+        FAIL=$((FAIL + 1))
+    fi
 done
 
 echo
