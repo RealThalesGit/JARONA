@@ -49,7 +49,13 @@ from the byte code; comments and formatting are not stored in it.
 
 ## Quick start
 
-With Rust 1.74 or later:
+Programs for Linux, Windows and Android are on the
+[releases page](https://github.com/RealThalesGit/JARONA/releases). Those of
+the latest commit are under "Artifacts" in each run of the
+[CI](https://github.com/RealThalesGit/JARONA/actions/workflows/ci.yml)
+(needs a GitHub account).
+
+To build it yourself, with Rust 1.74 or later:
 
 ```bash
 git clone https://github.com/RealThalesGit/JARONA.git

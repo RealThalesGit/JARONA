@@ -34,6 +34,10 @@ sh tests/run-tests.sh                                # every output mode, no cra
 QJS_DIR=/path/to/quickjs sh tests/make-fixtures.sh
 ```
 
+GitHub runs the main suites on every push (`.github/workflows/ci.yml`) and
+builds the programs. To publish a release, set the version in `Cargo.toml`
+and push the tag of the same version, such as `v7.1.0`.
+
 The random programs do not cover the whole language: classes, generators,
 `async`, destructuring and spread are left to the fixtures.
 
