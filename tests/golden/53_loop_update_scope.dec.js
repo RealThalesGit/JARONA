@@ -85,15 +85,15 @@ function a7() {
   let u = 0;
   for (let i = 0; i < 4; i++) {
     if (i != 1) {
-      let K$1 = class K {
+      class K {
         g() {
           return i;
         }
-      };
+      }
       if (i == 2) {
         u += 100;
       }
-      u += new K$1().g();
+      u += new K().g();
     }
   }
   return u;

@@ -22,7 +22,7 @@ These are recognised without any option:
 | `--extract <DIR>` | With `--scan`: also save each program as `DIR/<offset>.bin` |
 | `--heap` | Scripts held as live objects in a memory dump |
 | `--pid <PID\|NAME>` | Scripts held by a running process (Linux, Android) |
-| `--save-dump <FILE>` | With `--pid`: also keep the memory read, for `--heap` |
+| `--save-dump <FILE>` | With `--pid` or `--runtime`: also keep the memory read, for `--heap` |
 | `--map <FILE>` | With `--heap`: the list of ranges (default: `INPUT.map`) |
 | `--all` | With `--heap` or `--pid`: also print Frida's own runtime scripts |
 | `--runtime` | Run a script in a Frida gadget and decompile its memory |
@@ -49,8 +49,17 @@ These are recognised without any option:
 | `--wait <SECONDS>` | How long the script runs (default: 5) |
 | `--allow-network` | Let the script reach the network |
 | `--gadget <RELEASE\|FILE>` | Frida release, or a local gadget library |
+| `--gadget-release <VERSION>` | With `--gadget <FILE>`: the release of Frida the gadget was made from, if it hides it |
 | `--gadget-config <NAME>` | With `--gadget <FILE>`: the configuration file a modified gadget looks for |
 | `--runtime-host <FILE>` | Linux and Android: host executable for the gadget |
+
+## Modified gadgets
+
+| Option | Meaning |
+|---|---|
+| `--gadget <FILE> --arch-interpret [arm64\|arm32]` | Read a script only this gadget can load, by interpreting the gadget's code. Nothing is run, and any computer will do. Without a value, the processor is taken from the gadget |
+
+See [scripts only a modified gadget can load](memory.md#scripts-only-a-modified-gadget-can-load).
 
 ## Examples
 

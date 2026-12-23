@@ -20,8 +20,8 @@ function mark(list, limit) {
       seen[list[i]] = 1;
     }
   } else {
-    for (let i$1 = 0; i$1 < list.length; i$1++) {
-      seen[list[i$1]] = 2;
+    for (let i = 0; i < list.length; i++) {
+      seen[list[i]] = 2;
     }
   }
   return JSON.stringify(seen) + trimmed;
@@ -35,7 +35,7 @@ function route(k, n, clip) {
       try {
         out.push("try " + clip.name());
       } catch (e) {}
-    } catch (e$1) {}
+    } catch (e) {}
   } else if (clip && !clip.isNull()) {
     out.push("other");
   }

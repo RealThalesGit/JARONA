@@ -199,7 +199,7 @@ function bareRead(o, n, z) {
       f(1);
       break;
     }
-    if (3 !== o.x) {
+    if (o.x !== 3) {
       f(3);
       if (!o.y) {
         return c;
@@ -237,8 +237,8 @@ const count = v => {
   return v;
 };
 for (const o of [0, 1]) {
-  for (const x$1 of [0, 1, null]) {
-    log.push(arms(o, x$1), nullishArm(o, x$1), longArm(o, x$1), calls);
+  for (const x of [0, 1, null]) {
+    log.push(arms(o, x), nullishArm(o, x), longArm(o, x), calls);
   }
 }
 log.push(switchThenReturn(box, 1), switchThenReturn(box, 2), switchThenReturn(box, 5));

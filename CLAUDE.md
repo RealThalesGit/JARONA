@@ -52,10 +52,11 @@ They are detected per file by checking that atom references line up with the ato
 - `exec.rs`: what each instruction does (`step`), variable stores, destructuring patterns.
 - `control.rs`: turns instruction ranges into statements (`region`): conditionals, loops, `switch`, `try`, and compiler idioms (`idiom`).
 - `func.rs`: drives a function, its closures and classes.
-- `passes.rs`: clean-up on the finished syntax tree (`ast.rs`), such as parameters and `for` loops, before `printer.rs`.
+- `passes.rs`: clean-up on the finished syntax tree (`ast.rs`), such as parameters and `for` loops.
+- `tidy.rs`: last touches on the whole script (`i$1` back to `i`, split strings), before `printer.rs`.
 - `stripped.rs`: rebuilds the variable table of functions without debug information. It modifies the `Program`, so disassemble before decompiling if you need both.
 
-**Scripts in memory.** `process.rs` (`--pid`), `runtime.rs` (`--runtime`, which **executes** the script in a Frida gadget) and memory dumps (`--heap`) all produce a `heap::Image`. `bytecode/heap.rs` finds the QuickJS runtimes in it and rebuilds `Program`s for the same decompiler. `--scan` is separate: it looks for serialised bytecode in any file.
+**Scripts in memory.** `process.rs` (`--pid`), `runtime.rs` (`--runtime`, which **executes** the script in a Frida gadget) and memory dumps (`--heap`) all produce a `heap::Image`. `bytecode/heap.rs` finds the QuickJS runtimes in it and rebuilds `Program`s for the same decompiler. `gadget/` (`--gadget FILE --arch-interpret`) reads a modified ARM gadget (64 or 32 bits) without running it, to undo renumbered opcodes and encrypted strings before the normal parsing. When that is not enough, `gadget/load.rs` interprets the gadget's own `JS_ReadObject` in simulated memory, which gives another `heap::Image` (`docs/interpreters.md` says how complete this is). `--scan` is separate: it looks for serialised bytecode in any file.
 
 ## Things to know
 

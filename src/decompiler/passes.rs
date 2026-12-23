@@ -302,7 +302,7 @@ pub fn used_ids(body: &[Stmt]) -> HashSet<String> {
 }
 
 /// Names that `body` declares for itself alone.
-fn block_names(body: &[Stmt]) -> HashSet<String> {
+pub(super) fn block_names(body: &[Stmt]) -> HashSet<String> {
     let mut names = HashSet::new();
     for s in body {
         match s {
@@ -1161,7 +1161,7 @@ fn has_functions(body: &[Stmt]) -> bool {
 }
 
 /// The names declared with `var` anywhere in `body`.
-fn var_names(body: &[Stmt], names: &mut Vec<String>) {
+pub(super) fn var_names(body: &[Stmt], names: &mut Vec<String>) {
     let mut add = |p: &Pattern| names.extend(super::exec::pattern_names(p));
     visit_nested(body, &mut |s| match s {
         Stmt::Decl(DeclKind::Var, ds) | Stmt::For(Some(ForInit::Decl(DeclKind::Var, ds)), ..) => {

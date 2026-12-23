@@ -43,7 +43,7 @@ pub enum Flavor {
     Vanilla2020_04,
     Vanilla2020_07,
     Vanilla2020_09,
-    /// Frida's 2020-09 fork (Frida 14.0 to 14.2.17).
+    /// Frida's 2020-09 fork (Frida 14.0).
     Frida2020_09,
 }
 
@@ -223,8 +223,6 @@ pub struct FuncFlags {
     pub super_allowed: bool,
     pub arguments_allowed: bool,
     pub has_debug: bool,
-    pub backtrace_barrier: bool,
-    pub is_direct_or_indirect_eval: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -297,8 +295,6 @@ pub struct Function {
     pub var_count: u16,
     pub defined_arg_count: u16,
     pub stack_size: u16,
-    /// QuickJS 2026: captured variables kept on the stack frame.
-    pub var_ref_count: u16,
     /// Arguments first, then the local variables.
     pub vardefs: Vec<VarDef>,
     pub closure_vars: Vec<ClosureVar>,
@@ -620,8 +616,6 @@ impl<'a> Parser<'a> {
             arguments_allowed: bit(9),
             has_debug: bit(10),
             // gone in QuickJS 2025: the bits after it move down
-            backtrace_barrier: !self.era.is_2025() && bit(11),
-            is_direct_or_indirect_eval: if self.era.is_2025() { bit(11) } else { bit(12) },
         };
         let v2026 = self.era == Era::Q2026;
         let js_mode = self.r.u8()?;
@@ -630,7 +624,10 @@ impl<'a> Parser<'a> {
         let var_count = self.leb_u16()?;
         let defined_arg_count = self.leb_u16()?;
         let stack_size = self.leb_u16()?;
-        let var_ref_count = if v2026 { self.leb_u16()? } else { 0 };
+        if v2026 {
+            // the number of captured variables on the stack frame
+            self.leb_u16()?;
+        }
         let closure_var_count = self.r.leb128_usize("closure variable count", MAX_ITEMS)?;
         let cpool_count = self.r.leb128_usize("constant pool size", MAX_CPOOL)?;
         let byte_code_len = self.r.leb128_usize("byte code length", MAX_BYTECODE_LEN)?;
@@ -727,7 +724,6 @@ impl<'a> Parser<'a> {
             var_count,
             defined_arg_count,
             stack_size,
-            var_ref_count,
             vardefs,
             closure_vars,
             bytecode,
@@ -855,22 +851,7 @@ impl<'a> Parser<'a> {
     fn bigint_2025(&mut self) -> PResult<Value> {
         let len = self.r.leb128_usize("big number length", MAX_STRING_LEN)?;
         let raw = self.r.bytes(len)?;
-        let neg = raw.last().is_some_and(|&b| b & 0x80 != 0);
-        let digits = if neg {
-            let mut mag = raw.to_vec();
-            let mut carry = true;
-            for b in mag.iter_mut() {
-                *b = !*b;
-                if carry {
-                    let (v, c) = b.overflowing_add(1);
-                    *b = v;
-                    carry = c;
-                }
-            }
-            format!("-{}", bignum_to_decimal(&mag, 0))
-        } else {
-            bignum_to_decimal(raw, 0)
-        };
+        let digits = twos_complement_to_decimal(raw);
         Ok(Value::BigNum { kind: BigKind::Int, digits })
     }
 
@@ -979,9 +960,25 @@ impl<'a> Parser<'a> {
     }
 }
 
+/// The number in little-endian two's complement.
+pub(super) fn twos_complement_to_decimal(raw: &[u8]) -> String {
+    if raw.last().map_or(true, |&b| b & 0x80 == 0) {
+        return bignum_to_decimal(raw, 0);
+    }
+    let mut mag = raw.to_vec();
+    let mut carry = true;
+    for b in mag.iter_mut() {
+        *b = !*b;
+        if carry {
+            (*b, carry) = b.overflowing_add(1);
+        }
+    }
+    format!("-{}", bignum_to_decimal(&mag, 0))
+}
+
 /// libbf stores a finite number as `B * 2^shift` where B is the
 /// little-endian integer formed by the mantissa bytes.
-fn bignum_to_decimal(raw: &[u8], shift: i64) -> String {
+pub(super) fn bignum_to_decimal(raw: &[u8], shift: i64) -> String {
     let mut limbs: Vec<u32> = vec![0; raw.len().div_ceil(4).max(1)];
     for (i, &b) in raw.iter().enumerate() {
         limbs[i / 4] |= (b as u32) << ((i % 4) * 8);

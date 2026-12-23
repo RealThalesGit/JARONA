@@ -68,7 +68,7 @@ pub enum Dialect {
     V2020_01,
     V2020_04,
     V2020_09,
-    /// Frida's 2020-09 fork (Frida 14.0 to 14.2.17).
+    /// Frida's 2020-09 fork (Frida 14.0).
     Frida2020_09,
 }
 

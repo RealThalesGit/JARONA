@@ -150,6 +150,8 @@ pub struct Eng<'a> {
     pub internals: Vec<Mk>,
     next_id: u32,
     pub consumed: HashSet<u32>,
+    /// Jumps that `threaded_operand` made part of a value.
+    pub threaded: HashSet<usize>,
     pub ctxs: Vec<Brk>,
     pub active_loops: Vec<usize>,
     pub pure_depth: u32,
@@ -257,6 +259,7 @@ impl<'a> Eng<'a> {
             internals: Vec::new(),
             next_id: 1,
             consumed: HashSet::new(),
+            threaded: HashSet::new(),
             ctxs: Vec::new(),
             active_loops: Vec::new(),
             pure_depth: 0,
@@ -372,10 +375,23 @@ impl<'a> Eng<'a> {
             });
             taken.insert(n.unwrap_or_else(|| sanitize(&atoms.text(cv.name))));
         }
-        // the inner binding of a class name must keep the class's name
+        // The binding of its own name that a class sees must keep the class's
+        // name.  Only the class is in its scope: it clashes with no other
+        // variable.
+        let mut class_atoms: HashSet<u32> = HashSet::new();
         for ins in &self.code.insns {
             if matches!(ins.op, Op::DefineClass | Op::DefineClassComputed) {
                 taken.remove(&sanitize(&atoms.text(ins.atom)));
+                class_atoms.insert(ins.atom);
+            }
+        }
+        let mut class_binding = vec![false; names.len()];
+        for ins in &self.code.insns {
+            if ins.op == Op::SetLoc {
+                let i = (f.arg_count as usize).saturating_add(ins.arg.max(0) as usize);
+                if f.vardefs.get(i).is_some_and(|v| v.is_const && v.is_lexical && class_atoms.contains(&v.name)) {
+                    class_binding[i] = true;
+                }
             }
         }
         // Give distinct locals distinct names, except body copies of
@@ -385,7 +401,8 @@ impl<'a> Eng<'a> {
         let mut seen: Vec<(String, usize)> = Vec::new();
         for i in 0..names.len() {
             let n = names[i].clone();
-            if n.starts_with('<')
+            if class_binding[i]
+                || n.starts_with('<')
                 || n == "this"
                 || n == "new.target"
                 || n == "arguments"

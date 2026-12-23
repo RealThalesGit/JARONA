@@ -50,7 +50,7 @@ class A {
     const f = () => this.k + t;
     return f();
   }
-  o(e, t = !0) {
+  o(e, t = true) {
     return e + t;
   }
 }

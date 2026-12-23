@@ -1273,8 +1273,9 @@ impl<'a> Eng<'a> {
                 }
                 Mk::ClassCtor(c) => {
                     let cname = self.classes[c].name.clone();
-                    if keep && cname.as_deref() == Some(name.as_str())
-                        || (keep && self.pure_depth == 0 && self.class_inner_binding(&var))
+                    if keep
+                        && self.class_inner_binding(&var)
+                        && (self.pure_depth == 0 || cname.as_deref() == Some(name.as_str()))
                     {
                         // inner class-name binding
                         self.mark_declared(&var);
@@ -1285,7 +1286,7 @@ impl<'a> Eng<'a> {
                     let copy = st.iter().rposition(|x| x.id == v.id);
                     if let (Some(kind), None, false) = (decl, copy, keep) {
                         let cls = self.build_class(c);
-                        if cls.name.as_deref() == Some(name.as_str()) {
+                        if kind == DeclKind::Let && cls.name.as_deref() == Some(name.as_str()) {
                             out.push(Stmt::Class(Box::new(cls)));
                         } else {
                             out.push(Stmt::Decl(

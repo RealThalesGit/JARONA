@@ -57,9 +57,9 @@ const o = {
 const self = function() {
   return typeof this;
 };
-class D {
+const D = class D {
   y = () => this;
-}
+};
 const a = new A(1);
 const b = new B(9);
 p(a.inc(), a.n, A.has(a), A.has({}), A.s, a.b, a.pub, b.inc(), b.x, b.q, b.a, new C().go(), C.zz(), N(), o.hi(), self.call(5), new D().y() instanceof D);

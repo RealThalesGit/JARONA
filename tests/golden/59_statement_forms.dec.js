@@ -273,8 +273,8 @@ dangling(1, 0);
 dangling(1, 1);
 log.push(assignedInit([1, 2, 3]));
 log.push(varInit([1, 2]));
-for (const a$1 of [0, 1]) {
-  const g = yields(a$1);
+for (const a of [0, 1]) {
+  const g = yields(a);
   let r = g.next();
   while (!r.done) {
     log.push(r.value);

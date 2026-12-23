@@ -1699,7 +1699,7 @@ pub static OLD_FRIDA: [OpInfo; 261] = [
     /* 0x104 */ op("typeof_is_function", 1, 1, 1, Fmt::none),
 ];
 
-/// Opcode table of Frida's 2020-09 fork (Frida 14.0 to 14.2.17).
+/// Opcode table of Frida's 2020-09 fork (Frida 14.0).
 pub static FRIDA_2020_09: [OpInfo; 263] = [
     /* 0x00 */ op("invalid", 1, 0, 0, Fmt::none),
     /* 0x01 */ op("push_i32", 5, 0, 1, Fmt::i32),
@@ -4972,7 +4972,7 @@ pub static ATOMS_OLD_FRIDA: [&str; 223] = [
     "Symbol.operatorSet",
 ];
 
-/// Built-in atoms of Frida's 2020-09 fork (Frida 14.0 to 14.2.17, no CONFIG_ATOMICS).
+/// Built-in atoms of Frida's 2020-09 fork (Frida 14.0, no CONFIG_ATOMICS).
 pub static ATOMS_FRIDA_2020_09: [&str; 222] = [
     "",
     "null",

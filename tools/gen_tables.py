@@ -111,7 +111,7 @@ def generate():
     # Frida's builds of that era leave CONFIG_ATOMICS out.
     old_frida_base = parse_atoms(os.path.join(HERE, "quickjs-2023-atom.h"), without=("CONFIG_ATOMICS",))
     assert len(old_frida_base) == len(old_atoms) - 3
-    # Frida's first fork (Frida 14.0 to 14.2.17) used QuickJS 2020-09-06.
+    # Frida's first fork (Frida 14.0) used QuickJS 2020-09-06.
     frida_2020_09 = parse_opcode_file_order(os.path.join(HERE, "quickjs-2020-09-06-opcode.h"))
     # later releases: stock numbering, plus the file order of the 2026 set
     # (Frida's numbering, should its 2026 fork keep it)
@@ -265,7 +265,7 @@ def generate():
     table("FRIDA", "Opcode table of Frida's QuickJS fork, indexed by opcode number.", frida)
     table("OLD_VANILLA", "Opcode table of stock QuickJS up to 2023-12-09.", old_vanilla)
     table("OLD_FRIDA", "Opcode table of Frida's fork of QuickJS up to 2023-12-09.", old_frida)
-    table("FRIDA_2020_09", "Opcode table of Frida's 2020-09 fork (Frida 14.0 to 14.2.17).", frida_2020_09)
+    table("FRIDA_2020_09", "Opcode table of Frida's 2020-09 fork (Frida 14.0).", frida_2020_09)
     table("V2025_04", "Opcode table of QuickJS 2025-04-26 (byte code version 4).", new_sets["2025-04-26"])
     table("V2025_09", "Opcode table of QuickJS 2025-09-13 (byte code version 5).", new_sets["2025-09-13"])
     table("V2026", "Opcode table of QuickJS 2026-06-04 (byte code version 5).", new_sets["2026-06-04"])
@@ -302,7 +302,7 @@ def generate():
         ("ATOMS_OLD_VANILLA", "Built-in atoms of stock QuickJS up to 2023-12-09.", old_atoms),
         ("ATOMS_OLD_FRIDA", "Built-in atoms of Frida's fork up to 2023-12-09 (no CONFIG_ATOMICS).",
          old_frida_atoms),
-        ("ATOMS_FRIDA_2020_09", "Built-in atoms of Frida's 2020-09 fork (Frida 14.0 to 14.2.17, no CONFIG_ATOMICS).",
+        ("ATOMS_FRIDA_2020_09", "Built-in atoms of Frida's 2020-09 fork (Frida 14.0, no CONFIG_ATOMICS).",
          frida_2020_09_atoms),
         ("ATOMS_2025_04", "Built-in atoms of QuickJS 2025-04-26.", new_atoms["2025-04-26"]),
         ("ATOMS_2025_09", "Built-in atoms of QuickJS 2025-09-13.", new_atoms["2025-09-13"]),

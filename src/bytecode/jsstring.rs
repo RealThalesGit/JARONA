@@ -34,6 +34,10 @@ impl JsString {
         self.units.len()
     }
 
+    pub fn concat(&self, other: &JsString) -> JsString {
+        JsString { units: [&self.units[..], &other.units[..]].concat(), wide: self.wide || other.wide }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.units.is_empty()
     }

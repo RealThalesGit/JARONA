@@ -66,9 +66,9 @@ function utf8(bytes) {
       const d = bytes[i++];
       out += String.fromCharCode((c & 31) << 6 | d & 63);
     } else {
-      const d$1 = bytes[i++];
+      const d = bytes[i++];
       const e = bytes[i++];
-      out += String.fromCharCode((c & 15) << 12 | (d$1 & 63) << 6 | e & 63);
+      out += String.fromCharCode((c & 15) << 12 | (d & 63) << 6 | e & 63);
     }
   }
   return out;
@@ -82,7 +82,7 @@ function pick(o, v) {
   } else {
     try {
       r = o.b(v) ?? "";
-    } catch (e$1) {}
+    } catch (e) {}
   }
   return r || "none";
 }

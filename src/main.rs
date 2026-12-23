@@ -1,16 +1,18 @@
 //! `jarona-decompile`: command line front end.
 
 use std::collections::HashSet;
+use std::ffi::OsString;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 
-use clap::Parser;
+use clap::{Parser, ValueEnum};
 
 use jarona::bytecode::heap::{is_frida_runtime, Image};
 use jarona::bytecode::{self, Flavor};
+use jarona::gadget::{Gadget, Numbering};
 use jarona::{decompiler, disasm};
-
 #[derive(Parser)]
 #[command(
     name = "jarona-decompile",
@@ -77,9 +79,9 @@ struct Cli {
     #[arg(long, value_name = "PID|NAME", group = "memory",
         conflicts_with_all = ["compiled", "json", "hex", "scan", "runtime", "input"])]
     pid: Option<String>,
-    /// With --pid: also keep the memory that was read, for --heap
-    /// (FILE and FILE.map)
-    #[arg(long, value_name = "FILE", requires = "pid")]
+    /// With --pid or --runtime: also keep the memory that was read, for
+    /// --heap (FILE and FILE.map)
+    #[arg(long, value_name = "FILE")]
     save_dump: Option<PathBuf>,
     /// Run the script in the Frida runtime of its release (Linux, Android,
     /// Windows; no root or administrator rights)
@@ -94,13 +96,24 @@ struct Cli {
     /// loaders download and run code)
     #[arg(long, requires = "runtime")]
     allow_network: bool,
-    /// With --runtime: the Frida release to use (e.g. 16.7.19), or a gadget
-    /// library file (default: chosen from the script)
-    #[arg(long, value_name = "RELEASE|FILE", requires = "runtime")]
+    /// The gadget library the script is made for: --runtime runs it,
+    /// --arch-interpret only reads it.  With --runtime also the Frida
+    /// release to download (e.g. 16.7.19; default: chosen from the script)
+    #[arg(long, value_name = "RELEASE|FILE")]
     gadget: Option<String>,
+    /// With --gadget FILE: undo the encrypted strings and renumbered opcodes
+    /// of a modified gadget by interpreting its ARM code, on any computer
+    /// and without running it (default: the processor the gadget is for)
+    #[arg(long, value_name = "ARCH", value_enum, requires = "gadget", num_args = 0..=1,
+          default_missing_value = "auto", conflicts_with_all = ["memory", "scan"])]
+    arch_interpret: Option<Arch>,
     /// Linux/Android: compatible dynamic executable accepting a sleep duration
     #[arg(long, requires = "runtime")]
     runtime_host: Option<PathBuf>,
+    /// The release of Frida the gadget is made from, such as 16.1.11, if it
+    /// does not tell: its opcodes are compared with the original's.
+    #[arg(long, value_name = "VERSION", requires = "gadget")]
+    gadget_release: Option<String>,
     /// With --gadget FILE: the configuration file name a modified gadget
     /// looks for (default: the gadget's name with .config and .config.so)
     #[arg(long, value_name = "NAME", requires = "gadget")]
@@ -122,6 +135,28 @@ struct Cli {
     input: Option<PathBuf>,
 }
 
+/// The interpreters of `--arch-interpret`.
+#[derive(Clone, Copy, PartialEq, clap::ValueEnum)]
+enum Arch {
+    Auto,
+    #[value(alias = "aarch64")]
+    Arm64,
+    #[value(aliases = ["arm", "armhf", "armv7"])]
+    Arm32,
+}
+
+/// The command line, where a file may follow `--arch-interpret` directly.
+fn arguments(args: impl Iterator<Item = OsString>) -> Vec<OsString> {
+    let mut args: Vec<OsString> = args.collect();
+    if let Some(k) = args.iter().position(|a| a == "--arch-interpret") {
+        let named = args.get(k + 1).and_then(|a| a.to_str()).is_some_and(|a| Arch::from_str(a, true).is_ok());
+        if !named {
+            args[k] = "--arch-interpret=auto".into();
+        }
+    }
+    args
+}
+
 impl Cli {
     /// INPUT (the command line requires it, except with --pid).
     fn input(&self) -> &Path {
@@ -137,8 +172,8 @@ fn run(cli: Cli) -> Result<(), String> {
     if let Some(target) = &cli.pid {
         return process(&cli, target);
     }
-    if cli.save_dump.is_some() {
-        return Err("--save-dump is for --pid".into());
+    if cli.save_dump.is_some() && !cli.runtime {
+        return Err("--save-dump is for --pid and --runtime".into());
     }
     let path = cli.input();
     let meta = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -148,7 +183,7 @@ fn run(cli: Cli) -> Result<(), String> {
     if meta.len() > if cli.scan || cli.heap { MAX_SCAN_SIZE } else { MAX_FILE_SIZE } {
         return Err(format!("{}: file too large", path.display()));
     }
-    let file = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut file = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
 
     let force = if cli.vanilla {
         Some(Flavor::Vanilla)
@@ -173,18 +208,76 @@ fn run(cli: Cli) -> Result<(), String> {
             path.display()
         ));
     }
+    if let (Some(name), false, None) = (&cli.gadget, cli.heap || cli.runtime, cli.arch_interpret) {
+        return Err(format!(
+            "--gadget {name}: add --arch-interpret to read the script with the gadget's code (any computer, nothing \
+             is run), or --runtime to run it in the gadget (same processor as this device)"
+        ));
+    }
+    let numbering = gadget_numbering(&cli)?;
     if cli.heap {
-        return heap(&cli, file);
+        return heap(&cli, file, numbering);
+    }
+    if let (Some(name), Some(_)) = (&cli.gadget, cli.arch_interpret) {
+        let library = std::fs::read(name).map_err(|e| format!("{name}: {e}"))?;
+        let gadget = Gadget::new(&library).ok_or_else(|| format!("{name}: not an ARM library"))?;
+        // the length of an atom table, not the start of a text
+        let rewritten = match &numbering {
+            Some((_, n)) if matches!(file.first(), Some(1 | 2)) => gadget.rewrite(&file, n).ok(),
+            _ => None,
+        };
+        if let Some(script) = rewritten {
+            if script.decrypted {
+                eprintln!("info: the strings of the script were decrypted with the gadget");
+            }
+            if !script.unsure.is_empty() {
+                eprintln!(
+                    "warning: these instructions may have been taken for similar ones: {}",
+                    script.unsure.join(", ")
+                );
+            }
+            file = script.data;
+        } else {
+            // the format is not the usual one, or this release is not known
+            // well enough: let the gadget's own reader do it
+            match gadget.load(&file) {
+                Ok(mut image) => {
+                    eprintln!("info: the script was read by the gadget's own loader, interpreted");
+                    if let Some((_, n)) = &numbering {
+                        if n.unsure() > 0 {
+                            eprintln!(
+                                "warning: {} opcode(s) of the gadget may have been taken for similar ones",
+                                n.unsure()
+                            );
+                        }
+                        image.numbering = Some(n.clone());
+                    }
+                    if cli.json {
+                        return loaded_json(&cli, &image, &file);
+                    }
+                    let mut images = vec![image];
+                    if cli.runtime {
+                        images.extend(runtime(&cli, &file, None, &numbering)?);
+                    }
+                    return report_heap(&cli, &images, if cli.hex { disasm::hex_dump(&file) } else { String::new() });
+                }
+                Err(e) => eprintln!("warning: the script does not seem to be made for this gadget: {e}"),
+            }
+        }
     }
     // what a run leaves in memory: all there is for source text, added to
     // the script itself for byte code
     let mut added = None;
     if cli.runtime {
-        let Ok(prog) = bytecode::value::parse_program(&file, force) else {
-            let images = runtime(&cli, &file, None)?;
-            return report_heap(&cli, &images);
+        let parsed = bytecode::value::parse_program(&file, force);
+        let local = cli.gadget.as_ref().is_some_and(|g| Path::new(g).is_file());
+        // a file that only its own gadget understands is not worth printing
+        let renumbered = cli.arch_interpret.is_none() && numbering.as_ref().is_some_and(|n| !n.1.is_usual());
+        let Some(prog) = parsed.ok().filter(|p| !renumbered && p.consistent || !local) else {
+            let images = runtime(&cli, &file, None, &numbering)?;
+            return report_heap(&cli, &images, String::new());
         };
-        added = Some(match runtime(&cli, &file, Some(prog.atoms.flavor)) {
+        added = Some(match runtime(&cli, &file, Some(prog.atoms.flavor), &numbering) {
             Ok(images) => memory_only(&cli, &images, &bytecode::heap::fingerprints(&prog)),
             Err(e) => {
                 eprintln!("warning: {e}\nwarning: nothing was read from memory: the output holds only the file");
@@ -224,7 +317,12 @@ fn run(cli: Cli) -> Result<(), String> {
     if !prog.consistent {
         eprintln!(
             "warning: no supported QuickJS release reads this file cleanly (unknown or modified runtime, or a \
-             damaged file): names and code in the output may be wrong"
+             damaged file): names and code in the output may be wrong{}",
+            if cli.gadget.is_none() {
+                "; if it comes with its own gadget, add --gadget FILE --arch-interpret"
+            } else {
+                ""
+            }
         );
     }
     if cli.atoms {
@@ -328,6 +426,81 @@ fn scan(cli: &Cli, file: &[u8], force: Option<Flavor>) -> Result<(), String> {
     Ok(())
 }
 
+/// A gadget library that is not one of Frida's own, and its opcodes.
+type Modified = (Vec<u8>, Arc<Numbering>);
+
+/// What `--gadget FILE` says about the script's byte code.  `None` for a
+/// gadget that is not of the kind [`Gadget`] reads.
+fn gadget_numbering(cli: &Cli) -> Result<Option<Modified>, String> {
+    let Some(name) = &cli.gadget else { return Ok(None) };
+    let path = Path::new(name);
+    if !path.is_file() {
+        return if cli.runtime && cli.arch_interpret.is_none() {
+            Ok(None)
+        } else {
+            Err(format!("--gadget {name}: no such file"))
+        };
+    }
+    let data = std::fs::read(path).map_err(|e| format!("{name}: {e}"))?;
+    if let (Some(arch), Some(gadget)) = (cli.arch_interpret, Gadget::new(&data)) {
+        let own = if gadget.is_32_bit() { Arch::Arm32 } else { Arch::Arm64 };
+        if arch != Arch::Auto && arch != own {
+            let own = if own == Arch::Arm32 { "arm32" } else { "arm64" };
+            return Err(format!("{name}: this gadget is for {own}: use --arch-interpret {own}"));
+        }
+    }
+    if cli.arch_interpret.is_some() {
+        let arch = Gadget::new(&data).map_or("ARM", |g| if g.is_32_bit() { "ARM32" } else { "ARM64" });
+        eprintln!("info: interpreting the {arch} code of the gadget to read the script: this runs nothing");
+    }
+    let found = (|| {
+        let gadget = Gadget::new(&data).ok_or("not an ARM library")?;
+        if let Some(n) = gadget.stock_numbering() {
+            return Ok(n);
+        }
+        let (mut releases, target) = gadget.releases();
+        if let (Some(release), false) = (&cli.gadget_release, releases.is_empty()) {
+            if !release.split('.').all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) {
+                return Err(format!("--gadget-release {release}: not a version like 16.1.11"));
+            }
+            releases = vec![release.clone()];
+        }
+        if releases.is_empty() {
+            return Err("its QuickJS is not known".into());
+        }
+        // the one it is most like, if it does not tell
+        let mut best: Result<jarona::gadget::Numbering, String> = Err(String::new());
+        for release in &releases {
+            eprintln!("info: {name}: a modified gadget: comparing it with that of Frida {release}");
+            let got = jarona::runtime::fetch_stock(release, target).and_then(|stock| {
+                let data = std::fs::read(&stock).map_err(|e| format!("{}: {e}", stock.display()))?;
+                gadget.numbering(&Gadget::new(&data).ok_or("the original gadget is damaged")?)
+            });
+            best = match (best, got) {
+                (Ok(a), Ok(b)) => Ok(if b.unsure() < a.unsure() { b } else { a }),
+                (Ok(a), Err(_)) => Ok(a),
+                (Err(_), got) => got,
+            };
+        }
+        best
+    })();
+    match found {
+        Ok(n) => Ok(Some((data, Arc::new(n)))),
+        Err(e) => {
+            let e: String = e;
+            if cli.arch_interpret.is_some() {
+                eprintln!("warning: {name}: {e}: if its opcodes are renumbered, the output is wrong");
+                return Ok(None);
+            }
+            // (--runtime can do without, and x86 gadgets are common there)
+            if !cli.runtime || Gadget::new(&data).is_some_and(|g| !g.releases().0.is_empty()) {
+                eprintln!("warning: {name}: {e}: the gadget is not used to read the script");
+            }
+            Ok(None)
+        }
+    }
+}
+
 /// tools/frida-dump.js itself (recognised by its log message; each
 /// Frida script has a runtime, so an atom table of its own).
 fn is_dump_script(prog: &bytecode::value::Program) -> bool {
@@ -335,27 +508,29 @@ fn is_dump_script(prog: &bytecode::value::Program) -> bool {
 }
 
 /// `--heap`: the scripts held by the runtimes of a memory image.
-fn heap(cli: &Cli, file: Vec<u8>) -> Result<(), String> {
+fn heap(cli: &Cli, file: Vec<u8>, numbering: Option<Modified>) -> Result<(), String> {
     let map_path = cli.map.clone().unwrap_or_else(|| {
         let mut p = cli.input().as_os_str().to_owned();
         p.push(".map");
         PathBuf::from(p)
     });
     let map = std::fs::read_to_string(&map_path).map_err(|e| format!("{}: {e}", map_path.display()))?;
-    let img = Image::from_dump(file, &map).map_err(|e| format!("{}: {e}", map_path.display()))?;
-    report_heap(cli, &[img])
+    let mut img = Image::from_dump(file, &map).map_err(|e| format!("{}: {e}", map_path.display()))?;
+    img.numbering = numbering.map(|n| n.1);
+    report_heap(cli, &[img], String::new())
 }
 
 /// `--pid`: the scripts held by the runtimes of a running process.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn process(cli: &Cli, target: &str) -> Result<(), String> {
-    let image = jarona::process::capture(target)?;
+    let mut image = jarona::process::capture(target)?;
+    image.numbering = gadget_numbering(cli)?.map(|n| n.1);
     eprintln!("info: {}", image.note);
     if let Some(path) = &cli.save_dump {
         image.save(path)?;
         eprintln!("info: memory saved: read it again with --heap {}", path.display());
     }
-    report_heap(cli, &[image])
+    report_heap(cli, &[image], String::new())
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
@@ -366,7 +541,7 @@ fn process(_: &Cli, _: &str) -> Result<(), String> {
 /// `--runtime`: load the script in a Frida runtime, then read its memory.
 /// The release follows `flavor`, the script's atom set; source text (`None`)
 /// runs anywhere.
-fn runtime(cli: &Cli, file: &[u8], flavor: Option<Flavor>) -> Result<Vec<Image>, String> {
+fn runtime(cli: &Cli, file: &[u8], flavor: Option<Flavor>, numbering: &Option<Modified>) -> Result<Vec<Image>, String> {
     let local_gadget = cli.gadget.as_ref().is_some_and(|g| std::path::Path::new(g).is_file());
     if flavor.is_none() && !local_gadget {
         if file.first().is_some_and(|&b| b < 9) {
@@ -390,12 +565,20 @@ fn runtime(cli: &Cli, file: &[u8], flavor: Option<Flavor>) -> Result<Vec<Image>,
         config_name: cli.gadget_config.clone(),
     };
     eprintln!(
-        "info: requested Frida runtime {} for {} s, network {}",
+        "info: running the script on this device ({}): Frida runtime {} for {} s, network {}",
+        std::env::consts::ARCH,
         opts.gadget.as_deref().unwrap_or("(auto)"),
         cli.wait,
         if cli.allow_network { "ON" } else { "off" }
     );
-    let run = jarona::runtime::run(cli.input(), flavor, &opts)?;
+    let mut run = jarona::runtime::run(cli.input(), flavor, &opts)?;
+    if let (Some(path), Some(image)) = (&cli.save_dump, run.images.last()) {
+        image.save(path)?;
+        eprintln!("info: memory saved: read it again with --heap {}", path.display());
+    }
+    for image in &mut run.images {
+        image.numbering = numbering.as_ref().map(|n| n.1.clone());
+    }
     let console: Vec<&str> = run.console.lines().filter(|l| !l.trim().is_empty()).collect();
     for l in console.iter().take(40) {
         eprintln!("[script] {l}");
@@ -432,8 +615,24 @@ fn memory_only(cli: &Cli, images: &[Image], known: &HashSet<u64>) -> String {
     out
 }
 
+/// A script that a gadget's own loader has read, as JSON.
+fn loaded_json(cli: &Cli, image: &Image, file: &[u8]) -> Result<(), String> {
+    let scan = bytecode::heap::recover(image);
+    let shown = cli.input.as_ref().map_or("-".to_string(), |p| p.display().to_string());
+    let mut all: Vec<_> =
+        scan.programs.iter().map(|p| disasm::disasm_json(&p.program, &shown, file.len(), file.len())).collect();
+    // one script: the same as for any other file
+    let json = match all.len() {
+        0 => return Err("no script found in the image".into()),
+        1 => all.remove(0),
+        _ => all.into(),
+    };
+    write_output(cli, &(serde_json::to_string_pretty(&json).map_err(|e| e.to_string())? + "\n"))
+}
+
 /// Print the scripts recovered from a memory image (`--heap`, `--runtime`).
-fn report_heap(cli: &Cli, images: &[Image]) -> Result<(), String> {
+/// `head`: goes before the scripts.
+fn report_heap(cli: &Cli, images: &[Image], head: String) -> Result<(), String> {
     let scan = bytecode::heap::recover_all(images, &HashSet::new());
     if scan.runtimes == 0 {
         return Err(no_runtime(images));
@@ -443,7 +642,7 @@ fn report_heap(cli: &Cli, images: &[Image]) -> Result<(), String> {
         eprintln!("info: the top level ended before it could be read: running this again may catch it");
     }
     let (out, shown) = heap_text(cli, scan, false);
-    write_output(cli, &out)?;
+    write_output(cli, &(head + &out))?;
     if shown == 0 {
         return Err("no script found in the image".into());
     }
@@ -490,7 +689,7 @@ fn heap_text(cli: &Cli, mut scan: bytecode::heap::Scan, added: bool) -> (String,
             continue;
         }
         if r.lost_values > 0 {
-            eprintln!("warning: #{n}: {} constant(s) not recovered (objects, big numbers)", r.lost_values);
+            eprintln!("warning: #{n}: {} constant(s) not recovered (objects, BigFloat)", r.lost_values);
         }
         if r.unreadable > 0 {
             eprintln!(
@@ -539,7 +738,7 @@ fn main() -> ExitCode {
             jarona::runtime::host(&args[2]);
         }
     }
-    let cli = Cli::parse();
+    let cli = Cli::parse_from(arguments(std::env::args_os()));
     match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -559,6 +758,12 @@ mod tests {
         assert!(ok("x.bin") && ok("-d x.bin") && ok("--heap --all x.dump"));
         assert!(ok("--pid 12 -d") && ok("--pid com.game --all --save-dump m.dump -d -o out.js"));
         assert!(!ok("") && !ok("-d") && !ok("--all x.bin") && !ok("--pid"));
+        assert!(ok("--gadget g.so --arch-interpret arm64 x.bin") && ok("--gadget g.so --arch-interpret=arm32 x.bin"));
+        assert!(ok("--runtime --gadget g.so --arch-interpret arm x.bin") && ok("--gadget g.so x.bin --arch-interpret"));
+        assert!(!ok("--arch-interpret arm64 x.bin") && !ok("--gadget g.so --arch-interpret=x86 x.bin"));
+        let args = |s: &str| arguments(s.split(' ').map(OsString::from)).join(std::ffi::OsStr::new(" "));
+        assert_eq!(args("j --arch-interpret x.bin"), "j --arch-interpret=auto x.bin");
+        assert_eq!(args("j --arch-interpret arm64 x.bin"), "j --arch-interpret arm64 x.bin");
         assert!(!ok("--pid 12 x.bin") && !ok("--pid 12 --heap") && !ok("--pid 12 --runtime") && !ok("--pid 12 -j"));
     }
 }

@@ -57,6 +57,7 @@ starts and keeps the images that hold a live top level. If the output says
   directly from a file. Decompile with `-d`, review the JavaScript, then
   run it explicitly with `--runtime --gadget 17.32.1` if needed.
   A local `--gadget FILE` always receives the original input bytes.
+- `--save-dump FILE` keeps the memory that was read, for `--heap`.
 - No root or administrator rights are needed, and by default the script has
   **no network**: loaders download and `eval` their payload, so pass
   `--allow-network` only when you mean to let one reach its server.
@@ -81,6 +82,8 @@ starts and keeps the images that hold a live top level. If the output says
 
 `--gadget FILE` uses a local library instead of downloading one. It must
 be built for the same system and architecture as the host process.
+For an ARM gadget on another processor, see
+[`--arch-interpret`](#scripts-only-a-modified-gadget-can-load), which only reads.
 
 JARONA copies it under its own name to a temporary directory and tells it
 which script to run in a file next to it: for `libgg.so`, `libgg.config`
@@ -94,6 +97,42 @@ A gadget that finds no configuration waits for a connection and runs
 nothing. JARONA then reports that the gadget "runs no script". A gadget
 with a built-in configuration or script ignores the one JARONA writes, and
 cannot be used this way.
+
+### Scripts only a modified gadget can load
+
+Some apps ship a gadget whose QuickJS numbers its instructions differently
+and keeps the strings of its scripts encrypted. Give JARONA the gadget the
+script comes with, and it reads the script without running anything:
+
+```bash
+jarona-decompile -d --gadget ./libgadget.so --arch-interpret script.so
+```
+
+`--arch-interpret` takes the processor from the gadget; `--arch-interpret
+arm64` or `arm32` names it. On a device that can load the gadget, `--runtime`
+[runs it](#using-your-own-gadget) instead, without the interpreters. With
+both options, the script is read first and then run.
+
+JARONA finds the opcode tables of the gadget and compares its code with
+Frida's own gadget of the same release, which it downloads once. Strings are
+decrypted by interpreting the function of the gadget that reads them. The
+gadget itself is never loaded or started.
+
+If that does not read the script, because the whole format is scrambled or
+the release is older or unknown, JARONA interprets the gadget's own loader in
+simulated memory and recovers the script from there.
+
+- It works for **ARM64 and 32-bit ARM** gadgets made from Frida 14.0 to
+  17.25, on any computer: no device of that architecture is needed.
+  Renumbered opcodes are undone for Frida 14.0 to 17.25. If the gadget hides
+  its release, `--gadget-release 16.1.11` says which original to compare.
+- The gadget must be the one that loads the script. Otherwise JARONA says
+  that the script does not seem to be made for it.
+- A warning names instructions that may have been taken for similar ones.
+- [How complete the interpreters are](interpreters.md) lists what is missing.
+- Encryption of whole functions, or of a script inside the gadget, is not
+  undone. With `--runtime`, `--heap` and `--pid`, `--gadget` makes the
+  functions found in memory readable too.
 
 ## Android / Termux
 

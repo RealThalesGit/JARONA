@@ -5,6 +5,7 @@
 //! * `control` – regions, conditionals, loops, switch, try
 //! * `func`    – per-function driver, closures, classes
 //! * `passes`  – parameter recovery and clean-ups
+//! * `tidy`    – last touches: names, literals
 //! * `printer` – JavaScript output
 
 pub mod ast;
@@ -17,6 +18,8 @@ pub mod passes;
 pub mod printer;
 mod rename;
 mod stripped;
+mod tidy;
+mod walk;
 
 use ast::*;
 use engine::Role;
@@ -109,6 +112,7 @@ pub fn decompile_script(prog: &Program, f: &Function) -> String {
         body.push(Stmt::Decl(DeclKind::Var, vars));
     }
     body.extend(out.def.body);
+    tidy::tidy(prog, &mut body);
     let mut s = warnings_comment(&out.warnings);
     s.push_str(&printer::print_program(&body));
     s
@@ -207,6 +211,7 @@ pub fn decompile_module(prog: &Program, m: &Module) -> String {
         body.push(Stmt::ExportNames(local_exports, None));
     }
     body.extend(exports);
+    tidy::tidy(prog, &mut body);
     let mut s = warnings_comment(&out.warnings);
     s.push_str(&printer::print_program(&body));
     s

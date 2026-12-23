@@ -34,7 +34,6 @@ import lzma
 import os
 import re
 import shutil
-import socket
 import subprocess
 import sys
 import time
@@ -219,12 +218,6 @@ def gadget(version, arch, log):
     tmp.write_bytes(raw)
     tmp.replace(so)
     return so
-
-
-def free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
 
 
 def sandbox_ok():

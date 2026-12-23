@@ -92,8 +92,8 @@ function forOfCommas(list, a) {
   try {
     f("try");
   } finally {
-    for (const x$1 in list) {
-      a += (f(--a), +x$1);
+    for (const x in list) {
+      a += (f(--a), +x);
     }
   }
   return a;

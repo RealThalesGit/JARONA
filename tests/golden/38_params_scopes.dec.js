@@ -45,8 +45,8 @@ for (var k = 0; k < 3; k++) {
 }
 console.log(fns.map(h => h()).join());
 let cnt = 0;
-for (let i$1 = 0; i$1 < 5; i$1++) {
-  switch (i$1 % 3) {
+for (let i = 0; i < 5; i++) {
+  switch (i % 3) {
     case 0:
       continue;
     case 1:

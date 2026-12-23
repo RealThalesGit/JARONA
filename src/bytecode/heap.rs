@@ -15,12 +15,16 @@
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
+use std::sync::Arc;
+
+use crate::gadget::Numbering;
 
 use super::jsstring::JsString;
 use super::opcodes::{score_walk, Dialect, Era, Fmt};
 use super::value::{
-    AtomTable, ClosureVar, DebugInfo, Flavor, FuncFlags, Function, Module, Program, Value, VarDef, ATOM_TAG_INT,
-    CLOSURE_ARG, CLOSURE_LOCAL, CLOSURE_REF, MAX_BYTECODE_LEN, MAX_CPOOL, MAX_STRING_LEN,
+    bignum_to_decimal, twos_complement_to_decimal, AtomTable, ClosureVar, DebugInfo, ExportEntry, Flavor, FuncFlags,
+    Function, ImportEntry, Module, Program, Value, VarDef, ATOM_TAG_INT, CLOSURE_ARG, CLOSURE_LOCAL, CLOSURE_REF,
+    MAX_BYTECODE_LEN, MAX_CPOOL, MAX_STRING_LEN,
 };
 
 /// One mapped range of the image.
@@ -41,6 +45,8 @@ pub struct Image {
     pub ptr: u64,
     /// What was seen of the process it was read from, for messages.
     pub note: String,
+    /// The opcodes of its QuickJS, when they are not the usual ones.
+    pub numbering: Option<Arc<Numbering>>,
 }
 
 impl Image {
@@ -80,7 +86,7 @@ impl Image {
         }
         segs.sort_by_key(|s| s.addr);
         let ptr = if segs.iter().any(|s| s.addr + s.len > 1 << 32) { 8 } else { 4 };
-        Ok(Image { data, segs, ptr, note: String::new() })
+        Ok(Image { data, segs, ptr, note: String::new(), numbering: None })
     }
 
     /// Write the image to `path` and its ranges to `path`.map, as
@@ -304,7 +310,11 @@ const GC_JS_CONTEXT: u8 = 5;
 
 // JSValue tags (identical in every supported release).
 const TAG_STRING: i32 = -7;
+const TAG_BIG_INT: i32 = -10;
+/// The same in QuickJS 2026.
+const TAG_BIG_INT_2026: i32 = -9;
 const TAG_FUNCTION_BYTECODE: i32 = -2;
+const TAG_OBJECT: i32 = -1;
 const TAG_INT: i32 = 0;
 const TAG_BOOL: i32 = 1;
 const TAG_NULL: i32 = 2;
@@ -328,6 +338,15 @@ struct RawFunc {
     children: Vec<(usize, u64)>,
     /// Constant pool values that could not be rebuilt.
     lost: usize,
+}
+
+/// What a module imports and exports: see [`Module`].
+#[derive(Default)]
+struct Links {
+    req_modules: Vec<u32>,
+    exports: Vec<ExportEntry>,
+    star_exports: Vec<i32>,
+    imports: Vec<ImportEntry>,
 }
 
 /// What was recovered from one runtime.
@@ -523,8 +542,6 @@ impl<'a> Reader<'a> {
             super_allowed: bit(f2, 0),
             arguments_allowed: bit(f2, 1),
             has_debug: bit(f2, 2),
-            backtrace_barrier: !l.q2026 && bit(f2, 3),
-            is_direct_or_indirect_eval: bit(f2, if l.q2026 { 4 } else { 5 }),
         };
         let bc_len = u64::from(img.u32(a + l.bc_len)?);
         let bytecode = img.slice(img.ptr(a + l.bc_buf)?, bc_len)?.to_vec();
@@ -663,10 +680,17 @@ impl<'a> Reader<'a> {
                         let n = if l.p == 8 { payload as i64 } else { i64::from(payload as u32 as i32) };
                         Value::BigNum { kind: super::value::BigKind::Int, digits: n.to_string() }
                     }
-                    _ => {
+                    TAG_OBJECT => self.template(payload).unwrap_or_else(|| {
                         lost += 1;
                         Value::Undefined
-                    }
+                    }),
+                    _ => match self.big_int(tag, payload) {
+                        Some(digits) => Value::BigNum { kind: super::value::BigKind::Int, digits },
+                        None => {
+                            lost += 1;
+                            Value::Undefined
+                        }
+                    },
                 };
                 cpool.push(v);
             }
@@ -679,7 +703,6 @@ impl<'a> Reader<'a> {
                 arg_count,
                 var_count,
                 defined_arg_count: img.u16(a + l.arg_count + 4)?,
-                var_ref_count: 0,
                 stack_size: img.u16(a + l.arg_count + 6)?,
                 vardefs,
                 closure_vars,
@@ -694,6 +717,137 @@ impl<'a> Reader<'a> {
             children,
             lost,
         })
+    }
+
+    /// The strings of a tagged template: an array with those the escapes make
+    /// and, as `raw`, one with those written.
+    fn template(&self, at: u64) -> Option<Value> {
+        let (items, properties) = self.strings(at)?;
+        let (tag, raw) = self.value_at(properties)?;
+        let (raw, _) = self.strings((tag == TAG_OBJECT).then_some(raw)?)?;
+        let whole = items.len() == raw.len() && raw.iter().all(|v| matches!(v, Value::String(_)));
+        whole.then(|| Value::Template { items, raw: Box::new(Value::Array(raw)) })
+    }
+
+    /// What the modules whose top levels are among `tops` import and export,
+    /// by the address of these.  Once a module has run, that is gone.
+    fn modules(&self, tops: &HashMap<u64, Flavor>) -> HashMap<u64, Links> {
+        let mut found = HashMap::new();
+        for s in self.img.segs.iter().filter(|s| s.writable) {
+            for a in (s.addr..s.addr + s.len).step_by(8) {
+                if found.len() == tops.len() {
+                    return found;
+                }
+                let Some((TAG_FUNCTION_BYTECODE, f)) = self.value_at(a) else { continue };
+                let Some(flavor) = tops.get(&f) else { continue };
+                // (the values are aligned, what precedes them may not be)
+                let module = |gap: u64| self.module(a.checked_sub(self.l.value_size + gap)?, flavor.era());
+                if let Some(m) = module(0).or_else(|| if self.l.p == 4 { module(4) } else { None }) {
+                    found.insert(f, m);
+                }
+            }
+        }
+        found
+    }
+
+    /// The four tables of a `JSModuleDef` that end at `end`.
+    fn module(&self, end: u64, era: Era) -> Option<Links> {
+        let (img, p) = (self.img, self.l.p);
+        // a pointer, the count, the allocated size
+        let table = |k: u64, entry: u64| {
+            let at = end.checked_sub((4 - k) * (p + 8))?;
+            let (start, count, size) = (img.ptr(at)?, u64::from(img.u32(at + p)?), u64::from(img.u32(at + p + 4)?));
+            let fits =
+                count <= size && size as usize <= MAX_CPOOL && (count == 0 || img.readable(start, count * entry));
+            fits.then(|| (0..count).map(move |k| start + k * entry))
+        };
+        let attributes = era >= Era::Q2025_09;
+        let requires = table(0, 2 * p + if attributes { self.l.value_size } else { 0 })?;
+        let exports = table(1, if p == 8 { 32 } else { 20 })?;
+        let stars = table(2, 4)?;
+        // (`is_star` comes second)
+        let more = if attributes { 4 } else { 0 };
+        let imports = table(3, 12 + more)?;
+        let number = |a: u64| img.u32(a).map(|v| v as i32);
+        Some(Links {
+            req_modules: requires.map(|a| img.u32(a)).collect::<Option<_>>()?,
+            exports: exports
+                .map(|a| {
+                    let export_type = u8::try_from(img.u32(a + 2 * p)?).ok().filter(|t| *t < 2)?;
+                    let local_name = if export_type == 0 { 0 } else { img.u32(a + 2 * p + 4)? };
+                    let export_name = img.u32(a + 2 * p + 8)?;
+                    Some(ExportEntry { export_type, var_idx: number(a)?, local_name, export_name })
+                })
+                .collect::<Option<_>>()?,
+            star_exports: stars.map(number).collect::<Option<_>>()?,
+            imports: imports
+                .map(|a| {
+                    let (import_name, req_module_idx) = (img.u32(a + 4 + more)?, number(a + 8 + more)?);
+                    Some(ImportEntry { var_idx: number(a)?, import_name, req_module_idx })
+                })
+                .collect::<Option<_>>()?,
+        })
+    }
+
+    /// The elements of the array of strings at `at`, and where the
+    /// properties that follow them are.
+    fn strings(&self, at: u64) -> Option<(Vec<Value>, u64)> {
+        const CLASS_ARRAY: u16 = 2;
+        const FAST_ARRAY: u8 = 1 << 3;
+        let (img, p) = (self.img, self.l.p);
+        // (`JSObject` of the releases before 2026, not under MSVC)
+        if self.l.q2026 || self.l.str_wide.is_some() || img.u16(at + 6)? != CLASS_ARRAY {
+            return None;
+        }
+        let after = at + self.l.link + 2 * p; // the shape, the properties
+        let properties = img.ptr(after + p)?;
+        // the first one is the length
+        let (tag, n) = self.value_at(properties)?;
+        if tag != TAG_INT || n == 0 || n as usize > MAX_CPOOL {
+            return None;
+        }
+        let size = self.l.value_size;
+        let rest = properties + size;
+        // constant elements are ordinary properties
+        let (from, next) =
+            if img.u8(at + 5)? & FAST_ARRAY != 0 { (img.ptr(after + 4 * p)?, rest) } else { (rest, rest + n * size) };
+        let item = |k: u64| match self.value_at(from + k * size)? {
+            (TAG_STRING, s) => self.string(s).map(Value::String),
+            (TAG_UNDEFINED, _) => Some(Value::Undefined),
+            _ => None,
+        };
+        Some(((0..n).map(item).collect::<Option<_>>()?, next))
+    }
+
+    /// The digits of the `JSBigInt` at `at`.
+    fn big_int(&self, tag: i32, at: u64) -> Option<String> {
+        /// More limbs than a constant has.
+        const MANY: u64 = 1 << 16;
+        let (img, p) = (self.img, self.l.p);
+        if self.l.q2026 {
+            // two's complement after a length
+            let len = u64::from(img.u32(at + 4)?);
+            if tag != TAG_BIG_INT_2026 || len == 0 || len > MANY {
+                return None;
+            }
+            return Some(twos_complement_to_decimal(img.slice(at + 8, len * p)?));
+        }
+        if tag != TAG_BIG_INT {
+            return None;
+        }
+        // `bf_t`: context, sign, exponent, length, limbs of the fraction
+        let num = at + p;
+        let (sign, len) = (img.u32(num + p)?, img.ptr(num + 3 * p)?);
+        if len == 0 {
+            return Some("0".into());
+        }
+        let exponent = if p == 8 { img.u64(num + 2 * p)? as i64 } else { i64::from(img.u32(num + 2 * p)? as i32) };
+        let bits = (len <= MANY).then_some(len * p * 8)? as i64;
+        if sign > 1 || !(1..=bits + (1 << 20)).contains(&exponent) {
+            return None;
+        }
+        let digits = bignum_to_decimal(img.slice(img.ptr(num + 4 * p)?, len * p)?, exponent - bits);
+        Some(if sign == 1 { format!("-{digits}") } else { digits })
     }
 
     /// A `JSValue`: its tag and its payload (pointer, integer, or the bits
@@ -983,7 +1137,6 @@ fn synthetic_root(funcs: Vec<(u64, Function)>, atoms: &mut AtomTable, d: Dialect
         var_count: 0,
         defined_arg_count: 0,
         stack_size: 1,
-        var_ref_count: 0,
         vardefs: Vec::new(),
         closure_vars,
         bytecode: bc,
@@ -1015,7 +1168,11 @@ fn is_top_level(f: &Function, name: &str) -> bool {
 /// A module's top level starts with `if (this) return;` to only create its
 /// functions first, and owns its variables.
 fn is_module(f: &Function) -> bool {
-    let is = |pc: usize, names: &[&str]| f.bytecode.get(pc).is_some_and(|&b| names.contains(&f.dialect.info(b).name));
+    is_module_code(f, f.dialect)
+}
+
+fn is_module_code(f: &Function, d: Dialect) -> bool {
+    let is = |pc: usize, names: &[&str]| f.bytecode.get(pc).is_some_and(|&b| names.contains(&d.info(b).name));
     is(0, &["push_this"]) && is(1, &["if_false", "if_false8"]) && f.closure_vars.iter().any(|v| v.is_local)
 }
 
@@ -1100,6 +1257,12 @@ pub fn recover_unknown(img: &Image, known: &HashSet<u64>) -> Scan {
 fn recover_with(img: &Image, q2026: bool, msvc: bool, known: &HashSet<u64>) -> Scan {
     let mut r = Reader::new(img, q2026, msvc);
     let mut raw = r.functions();
+    if let Some(n) = &img.numbering {
+        for f in raw.values_mut() {
+            // (code that is not the gadget's stays as it is: unreadable)
+            let _ = n.apply(&mut f.func.bytecode);
+        }
+    }
     let found: HashSet<u64> = raw.keys().copied().collect();
     let functions = found.len();
     let referenced: HashSet<u64> =
@@ -1133,10 +1296,18 @@ fn recover_with(img: &Image, q2026: bool, msvc: bool, known: &HashSet<u64>) -> S
             f.unreadable = !is_code(dialect, f);
         }
 
+        let tops = addrs.iter().filter(|a| !referenced.contains(a) && is_module_code(&raw[a].func, dialect));
+        let mut modules = r.modules(&tops.map(|a| (*a, flavor)).collect());
+
         // the atoms of this runtime that its functions use
         let mut used = HashSet::new();
         for a in &addrs {
             atoms_of(&raw[a].func, dialect, &mut used);
+        }
+        for m in modules.values() {
+            used.extend(&m.req_modules);
+            used.extend(m.exports.iter().flat_map(|e| [e.local_name, e.export_name]));
+            used.extend(m.imports.iter().map(|i| i.import_name));
         }
         let max = used.iter().filter(|&&x| x & ATOM_TAG_INT == 0 && x >= first && x < size).max().copied();
         let mut user = vec![JsString::from_str(""); max.map_or(0, |m| (m - first + 1) as usize)];
@@ -1187,13 +1358,15 @@ fn recover_with(img: &Image, q2026: bool, msvc: bool, known: &HashSet<u64>) -> S
                 let mut n = 0;
                 number(&mut root, &mut n);
                 let value = if complete && is_module(&root) {
+                    let links = modules.remove(&addr).unwrap_or_default();
+                    let has_tla = root.flags.func_kind != 0;
                     Value::Module(Box::new(Module {
                         name: fname,
-                        req_modules: Vec::new(),
-                        exports: Vec::new(),
-                        star_exports: Vec::new(),
-                        imports: Vec::new(),
-                        has_tla: root.flags.func_kind != 0,
+                        req_modules: links.req_modules,
+                        exports: links.exports,
+                        star_exports: links.star_exports,
+                        imports: links.imports,
+                        has_tla,
                         func: Box::new(root),
                     }))
                 } else {

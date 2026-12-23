@@ -533,6 +533,12 @@ impl<'a> Eng<'a> {
         if ti == i + 1 {
             return Flow::Next;
         }
+        // An arm with a constant value (`x ?? (0 && y)`): the test of the
+        // value is decided already, and the rest of the arm is dead.
+        if let Some(truth) = self.constant_arm(i, end) {
+            self.push(st, Expr::Bool(truth));
+            return Flow::Goto(end);
+        }
         // Out-of-line initialiser: goto A; ...; A: <init>; goto i+1
         if ti > i + 1 && ti < end {
             if let Some(f) = self.for_without_test(i, ti, end, st, out) {
@@ -665,6 +671,12 @@ impl<'a> Eng<'a> {
                     break;
                 }
                 if let Some(t) = x.target {
+                    // a short circuit inside a value (`x ?? (b && c)`) that
+                    // skips the test of that value: see `threaded_operand`
+                    if x.pc < inner_max && x.is_cond_jump() && self.skips_test(t, self.idx(inner_max)) {
+                        k += 1;
+                        continue;
+                    }
                     let inner = matches!(x.op, Op::Goto | Op::IfTrue | Op::IfFalse)
                         && t > x.pc
                         && !self.same_target(t, target)
@@ -679,7 +691,7 @@ impl<'a> Eng<'a> {
                             break;
                         }
                         // ... or starts a nested group (`a || (b && c)`)
-                        if inner_max == 0 && k > j {
+                        if k > j {
                             if let Some(g) = self.cond_group(&ft, j, k, end, st, target) {
                                 grouped = Some(g);
                                 break;
@@ -708,7 +720,7 @@ impl<'a> Eng<'a> {
             // the operand is entered only by falling through: a jump back to
             // it from its own test (`if (c) { while (--b) {} }`) makes it a
             // loop header, not part of the condition
-            if self.jump_srcs[j].iter().any(|&s| s != i && (s < j || s >= k)) {
+            if self.jump_srcs[j].iter().any(|&s| (s < i && !self.threaded.contains(&s)) || s >= k) {
                 break;
             }
             let t2 = x.target.unwrap_or(0);
@@ -730,12 +742,10 @@ impl<'a> Eng<'a> {
                 Some(s2) => (s2, Vec::new()),
                 // (an `||` operand, or an `&&` one whose false target starts
                 // an else branch: no nested `if` can stand for it)
-                None if self.seq_operands || !same || self.starts_else(target) || self.is_value_join(target) => {
-                    match self.try_seq(j, k, st) {
-                        Some(r) => r,
-                        None => break,
-                    }
-                }
+                None if !same || self.needs_seq(target) => match self.try_seq(j, k, st) {
+                    Some(r) => r,
+                    None => break,
+                },
                 None => break,
             };
             // the operand must leave the stack below it alone: a chain that
@@ -788,12 +798,9 @@ impl<'a> Eng<'a> {
             return None;
         }
         let snap = self.save();
-        let mut s2 = match self.try_pure(j, k, st) {
-            Some(s2) => s2,
-            None => {
-                self.restore(snap);
-                return None;
-            }
+        let (mut s2, pre) = match self.try_pure(j, k, st) {
+            Some(s2) => (s2, Vec::new()),
+            None => self.try_seq(j, k, st)?,
         };
         if s2.len() != st.len() + 1 || !same_ids(&s2[..st.len()], st) {
             self.restore(snap);
@@ -802,17 +809,31 @@ impl<'a> Eng<'a> {
         let c2 = s2.pop()?;
         self.consumed.insert(c2.id);
         self.rdepth += 1;
+        // no nested `if` can stand for a part of the group either
+        let seq = self.seq_operands;
+        self.seq_operands |= self.needs_seq(target);
         let (g, gt, gj, _) = self.cond_chain(k, end, c2, st);
+        self.seq_operands = seq;
         self.rdepth -= 1;
         if gj <= k || gj > end {
             self.restore(snap);
             return None;
         }
+        // `(x = f(), x) && c`: the statements come before the whole group
+        let nested_if = !pre.is_empty();
+        let g = if pre.is_empty() {
+            g
+        } else {
+            let mut all = pre;
+            all.push(g);
+            Expr::Seq(all)
+        };
         let gend = self.pc(gj);
         if target == gend {
             return Some((Expr::Logical(LogOp::Or, Box::new(negate_cond(ft.clone())), Box::new(g)), gt, gj));
         }
-        if self.same_target(gt, target) {
+        // (without an else branch, a nested `if` reads better)
+        if self.same_target(gt, target) && (!nested_if || self.needs_seq(target)) {
             return Some((Expr::Logical(LogOp::And, Box::new(ft.clone()), Box::new(g)), gt, gj));
         }
         self.restore(snap);
@@ -822,6 +843,7 @@ impl<'a> Eng<'a> {
     fn cond_jump(&mut self, i: usize, end: usize, st: &mut Stack, out: &mut Vec<Stmt>) -> Flow {
         let ins = self.code.insns[i].clone();
         let c = self.pop(st);
+        let tested = self.tested;
         // out-of-line default initialiser:
         //   x; dup; is_undefined; if_true A; X: ...; goto D; A: drop; INIT; goto X
         if ins.op == Op::IfTrue {
@@ -835,73 +857,11 @@ impl<'a> Eng<'a> {
             return Flow::Goto(end);
         }
         self.consumed.insert(c.id);
-        // In `(a ? b : (c && d)) ? x : y`, QuickJS threads the short
-        // circuit in the last arm straight to y. Rejoin at the shared
-        // test, keeping c as the short-circuit value.
-        if end < self.code.insns.len()
-            && self.code.insns[end].op == ins.op
-            && self.code.insns[end].target == ins.target
-            && ins.target.is_some_and(|t| t > self.pc(end))
-            && self.depth[end] == self.depth[i]
-            && self.jump_srcs[end].iter().any(|&src| src < i && self.op_at(src) == Some(Op::Goto))
-            && self.self_contained(i + 1, end)
-        {
-            let snap = self.save();
-            if let Some(mut rhs) = self.try_pure(i + 1, end, st) {
-                if rhs.len() == st.len() + 1 && same_ids(&rhs[..st.len()], st) {
-                    let op = if ins.op == Op::IfFalse { LogOp::And } else { LogOp::Or };
-                    let lhs = self.materialize(c.e);
-                    let rhs = self.materialize(rhs.pop().unwrap().e);
-                    self.push(st, Expr::Logical(op, Box::new(lhs), Box::new(rhs)));
-                    return Flow::Goto(end);
-                }
-            }
-            self.restore(snap);
-        }
-        // In `a ?? (b && c)` used as a test, QuickJS can send the
-        // short-circuit jump of b straight to the false branch of the
-        // final test. Recover the RHS before joining the two values.
-        if ins.op == Op::IfFalse
-            && i >= 2
-            && self.op_at(i - 2) == Some(Op::Dup)
-            && self.op_at(i - 1) == Some(Op::IsUndefinedOrNull)
-            && self.op_at(i + 1) == Some(Op::Drop)
-        {
-            if let Expr::Bin(BinOp::Eq, x, n) = &c.e {
-                let join = self.idx(ins.target.unwrap_or(0));
-                if **n == Expr::Null
-                    && st.last().is_some_and(|v| v.e == **x)
-                    && join > i + 3
-                    && join < end
-                    && self.code.insns[join].is_cond_jump()
-                    && self.jump_srcs[join].as_slice() == [i]
-                {
-                    let test = &self.code.insns[join];
-                    let link = (i + 2..join).find(|&k| self.code.insns[k].target.is_some());
-                    if let Some(k) = link.filter(|&k| {
-                        let l = &self.code.insns[k];
-                        l.op == test.op && l.target == test.target && self.self_contained(k + 1, join)
-                    }) {
-                        let snap = self.save();
-                        let mut base = st.clone();
-                        base.pop();
-                        let value = |s: &Stack| s.len() == base.len() + 1 && same_ids(&s[..base.len()], &base);
-                        if let Some(mut lhs) = self.try_pure(i + 2, k, &base).filter(value) {
-                            if let Some(mut rhs) = self.try_pure(k + 1, join, &base).filter(value) {
-                                let op = if self.op_at(k) == Some(Op::IfFalse) { LogOp::And } else { LogOp::Or };
-                                let r =
-                                    Expr::Logical(op, Box::new(lhs.pop().unwrap().e), Box::new(rhs.pop().unwrap().e));
-                                st.pop();
-                                st.push(self.sv(Expr::Logical(LogOp::Nullish, x.clone(), Box::new(r))));
-                                return Flow::Goto(join);
-                            }
-                        }
-                        self.restore(snap);
-                    }
-                }
-            }
-        }
         let (ft, t, j, raw) = self.cond_chain(i, end, c, st);
+        if let Some(v) = self.threaded_operand(i, j, end, &ft, t, st) {
+            self.push(st, v);
+            return Flow::Goto(end);
+        }
         let ti = self.idx(t);
         let end_pc = self.pc(end);
         // In the last switch clause, `if (test) break; let x = ...`
@@ -941,7 +901,7 @@ impl<'a> Eng<'a> {
         let mut else_range = None;
         if tix > j {
             let last = &self.code.insns[tix - 1];
-            if last.op == Op::Goto {
+            if last.op == Op::Goto && self.constant_arm(tix - 1, tix).is_none() {
                 if let Some(e) = last.target {
                     let ei = self.idx(e);
                     if e > self.pc(tix) && ei <= end && !(ei == end && !self.is_region_exit(e, end)) {
@@ -999,7 +959,7 @@ impl<'a> Eng<'a> {
             Some((a, b)) => self.region(a, b, st.clone(), &mut else_out),
             None => Some(st.clone()),
         };
-        let merged = self.merge(ft, raw, then_out, then_st, else_out, else_st, st.len(), out);
+        let merged = self.merge(ft, raw, then_out, then_st, else_out, else_st, tested, out);
         match merged {
             Some(s) => {
                 *st = s;
@@ -1018,6 +978,63 @@ impl<'a> Eng<'a> {
                 Flow::Stop
             }
         }
+    }
+
+    /// In `(a ? (b && c) : d) ? x : y`, QuickJS threads the short circuit of
+    /// an arm past the shared test, straight to y (or to x, for `b || c`).
+    /// The same goes for `a ?? (b && c)`.  The condition `ft` (entered at
+    /// `i`) falls through to `j` or jumps to `t`; if the arm ends at `end`
+    /// with a value for such a test, returns the arm's value, `ft && value`
+    /// or `!ft || value`.  Only its truth matters: the test consumes it.
+    fn threaded_operand(&mut self, i: usize, j: usize, end: usize, ft: &Expr, t: u32, st: &Stack) -> Option<Expr> {
+        if j >= end {
+            return None;
+        }
+        let (test, truth) = self.skipped_test(end, t)?;
+        let (jumps, falls) = (self.code.insns[test].target?, self.pc(test + 1));
+        // both ends hold one value more than the arm started with
+        let depth = self.depth[i];
+        if self.depth[end] != depth || self.depth[test] != depth {
+            return None;
+        }
+        // a join: another arm brings its value too
+        if test == end && !self.jump_srcs[test].iter().any(|&s| s < i) {
+            return None;
+        }
+        // the rest of the arm is entered at `j` only, and leaves at `end` or
+        // through short circuits of the same kind
+        let (start_pc, end_pc, test_pc) = (self.pc(j), self.pc(end), self.pc(test));
+        let contained = (j..end).all(|k| {
+            let x = &self.code.insns[k];
+            let threaded = x.is_cond_jump() && x.target.is_some_and(|to| to == jumps || to == falls);
+            (threaded || x.target.map_or(true, |to| to > x.pc && to > start_pc && (to <= end_pc || to == test_pc)))
+                && !(x.leaves() || x.op == Op::Ret)
+                && self.jump_srcs[k].iter().all(|&s| if k == j { s >= i && s < j } else { s >= j && s < k })
+        });
+        if !contained {
+            return None;
+        }
+        let snap = self.save();
+        let (mut rest, pre) = match self.try_pure(j, end, st) {
+            Some(s) => (s, Vec::new()),
+            None => self.try_seq(j, end, st)?,
+        };
+        if rest.len() != st.len() + 1 || !same_ids(&rest[..st.len()], st) {
+            self.restore(snap);
+            return None;
+        }
+        let v = rest.pop()?;
+        self.consumed.insert(v.id);
+        let mut value = self.materialize(v.e);
+        if !pre.is_empty() {
+            let mut all = pre;
+            all.push(value);
+            value = Expr::Seq(all);
+        }
+        let (op, ft) = if truth { (LogOp::Or, negate_cond(ft.clone())) } else { (LogOp::And, ft.clone()) };
+        self.threaded
+            .extend((i..end).filter(|&k| self.code.insns[k].target.is_some_and(|to| to == jumps || to == falls)));
+        Some(Expr::Logical(op, Box::new(ft), Box::new(value)))
     }
 
     /// `return t ? (a && b) : c`: the short circuit goes to the shared
@@ -1123,6 +1140,55 @@ impl<'a> Eng<'a> {
         })
     }
 
+    /// The test of the value of an arm that ends at `end` (it falls into the
+    /// test or jumps to it), if a jump to `t` skips it, and the truth of the
+    /// value for which the test would go to `t`.
+    fn skipped_test(&self, end: usize, t: u32) -> Option<(usize, bool)> {
+        let mut test = end;
+        for _ in 0..8 {
+            let x = self.code.insns.get(test)?;
+            match x.target {
+                Some(to) if x.op == Op::Goto && to > x.pc => test = self.idx(to),
+                _ => break,
+            }
+        }
+        if !self.skips_test(t, test) {
+            return None;
+        }
+        let x = &self.code.insns[test];
+        Some((test, (x.op == Op::IfTrue) == (x.target == Some(t))))
+    }
+
+    /// Does the `goto` at `i`, in an arm that ends at `end`, stand for a
+    /// constant value of the arm?  Returns the value's truth.
+    fn constant_arm(&self, i: usize, end: usize) -> Option<bool> {
+        let (test, truth) = self.skipped_test(end, self.code.insns[i].target?)?;
+        let dead = |k: usize| self.jump_srcs[k].iter().all(|&s| s > i && s < end);
+        let arm = self.depth[i] >= 0 && self.depth[test] == self.depth[i] + 1 && (i + 1..end).all(dead);
+        arm.then_some(truth)
+    }
+
+    /// Does a jump to `t` skip the conditional jump at `test`, knowing where
+    /// it would go?
+    fn skips_test(&self, t: u32, test: usize) -> bool {
+        self.code
+            .insns
+            .get(test)
+            .is_some_and(|x| x.is_cond_jump() && t > x.pc && (x.target == Some(t) || t == self.pc(test + 1)))
+    }
+
+    /// Must a condition operand with statements, whose test jumps to
+    /// `target`, be written as a comma expression?  So it is where no nested
+    /// `if` can stand for it: `target` is an else branch or value, or the
+    /// code right after the last test (`a || (x = f(), x) || b`).
+    fn needs_seq(&self, target: u32) -> bool {
+        let after_test = || {
+            let ti = self.idx(target);
+            ti > 0 && self.pc(ti) == target && self.code.insns[ti - 1].is_cond_jump()
+        };
+        self.seq_operands || self.starts_else(target) || self.is_value_join(target) || after_test()
+    }
+
     /// Is `t` the start of an else branch (`then...; goto E; t: else...`)?
     fn starts_else(&self, t: u32) -> bool {
         let ti = self.idx(t);
@@ -1140,7 +1206,9 @@ impl<'a> Eng<'a> {
         })
     }
 
-    /// Combine the two branches of a conditional.
+    /// Combine the two branches of a conditional.  `tested`: the value whose
+    /// copy was tested.  Code that looks the same is not the same value:
+    /// `f() == null ? x : f()` calls `f` twice, unlike `f() ?? x`.
     #[allow(clippy::too_many_arguments)]
     fn merge(
         &mut self,
@@ -1150,10 +1218,9 @@ impl<'a> Eng<'a> {
         then_st: Option<Stack>,
         mut else_out: Vec<Stmt>,
         else_st: Option<Stack>,
-        base_len: usize,
+        tested: Option<u32>,
         out: &mut Vec<Stmt>,
     ) -> Option<Stack> {
-        let _ = base_len;
         match (then_st, else_st) {
             (None, None) => {
                 self.emit_if(ft, then_out, else_out, out);
@@ -1188,7 +1255,7 @@ impl<'a> Eng<'a> {
                         if !else_out.is_empty() {
                             b = seq_of(std::mem::take(&mut else_out), b);
                         }
-                        let e = self.cond_value(&ft, raw.as_ref(), (&ts[k], a), (&es[k], b));
+                        let e = self.cond_value(&ft, raw.as_ref(), (&ts[k], a), (&es[k], b), tested);
                         res[k] = self.sv(e);
                     }
                     return Some(res);
@@ -1201,14 +1268,18 @@ impl<'a> Eng<'a> {
                     let mut b = self.materialize(es[k].e.clone());
                     // a branch value that the condition tested (`x ?? y`:
                     // `dup; is_undefined_or_null`) is evaluated once, ahead
-                    for v in [a.clone(), b.clone()] {
-                        if !v.is_pure() && contains_expr(&ft, &v) {
+                    for (v, id) in [(a.clone(), ts[k].id), (b.clone(), es[k].id)] {
+                        if Some(id) == tested && !v.is_pure() && contains_expr(&ft, &v) {
                             let t0 = self.new_tmp();
                             out.push(assign_stmt(&t0, v.clone()));
                             let id0 = Expr::id(&t0);
                             replace_expr(&mut ft, &v, &id0);
-                            replace_expr(&mut a, &v, &id0);
-                            replace_expr(&mut b, &v, &id0);
+                            if id == ts[k].id {
+                                a = id0.clone();
+                            }
+                            if id == es[k].id {
+                                b = id0;
+                            }
                         }
                     }
                     then_out.push(assign_stmt(&tmp, a));
@@ -1222,7 +1293,14 @@ impl<'a> Eng<'a> {
     }
 
     /// `cond ? a : b` with the usual short-circuit recognitions.
-    fn cond_value(&mut self, ft: &Expr, raw: Option<&(SVal, bool)>, then: (&SVal, Expr), els: (&SVal, Expr)) -> Expr {
+    fn cond_value(
+        &mut self,
+        ft: &Expr,
+        raw: Option<&(SVal, bool)>,
+        then: (&SVal, Expr),
+        els: (&SVal, Expr),
+        tested: Option<u32>,
+    ) -> Expr {
         // Express as (condition, value-if-true, value-if-false).
         let (c, tv, fv, t_id, f_id) = match raw {
             Some((c, jump_if_true)) => {
@@ -1246,16 +1324,17 @@ impl<'a> Eng<'a> {
         // a ?? b and optional chains
         if let Expr::Bin(BinOp::Eq, x, n) = &c {
             if **n == Expr::Null {
-                if fv == **x {
+                if fv == **x && (x.is_pure() || Some(f_id) == tested) {
                     return logical_or_assign(LogOp::Nullish, (**x).clone(), tv);
                 }
-                if tv == Expr::Undefined {
+                let copied = x.is_pure() || tested.is_some();
+                if tv == Expr::Undefined && copied {
                     if let Some(chain) = make_optional(&fv, x) {
                         return Expr::OptChain(Box::new(chain));
                     }
                 }
                 // delete a?.b
-                if tv == Expr::Bool(true) {
+                if tv == Expr::Bool(true) && copied {
                     if let Expr::Unary(UnOp::Delete, target) = &fv {
                         if let Some(chain) = make_optional(target, x) {
                             return Expr::Unary(UnOp::Delete, Box::new(Expr::OptChain(Box::new(chain))));

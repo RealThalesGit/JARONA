@@ -130,9 +130,18 @@ fn fetch_gadget(release: &str, arch: &str) -> Result<PathBuf, String> {
     if !release.chars().all(|c| c.is_ascii_digit() || c == '.') || release.is_empty() {
         return Err(format!("--gadget {release}: not a Frida release number or an existing file"));
     }
-    let name = gadget_asset(release, arch)?;
+    fetch_asset(release, &gadget_asset(release, arch)?)
+}
+
+/// Frida's own gadget of `release` for `target` (`android-arm64`), to compare
+/// a modified one with.
+pub fn fetch_stock(release: &str, target: &str) -> Result<PathBuf, String> {
+    fetch_asset(release, &format!("frida-gadget-{release}-{target}.so"))
+}
+
+fn fetch_asset(release: &str, name: &str) -> Result<PathBuf, String> {
     let dir = cache_dir();
-    let lib = dir.join(&name);
+    let lib = dir.join(name);
     if lib.is_file() {
         return Ok(lib);
     }
@@ -314,8 +323,15 @@ fn host_and_read(gadget: &Path, script: &Path, opts: &Options) -> Result<(Result
         format!("cannot read runtime host ELF header: {e}; specify a readable executable with --runtime-host")
     })?;
     if target != executable {
+        // 40: ARM, 183: ARM64
+        let read = if matches!(target.1, 40 | 183) {
+            "; to read its script here without running it, use --arch-interpret instead of --runtime"
+        } else {
+            ""
+        };
         return Err(format!(
-            "gadget {} and host {} ({}) differ; use a compatible native --runtime-host",
+            "gadget {} and host {} ({}) differ: run it on a device with that processor, or with a compatible native \
+             --runtime-host{read}",
             target_name(target),
             host.display(),
             target_name(executable),

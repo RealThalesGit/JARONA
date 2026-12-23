@@ -27,9 +27,11 @@
    `for`, and take in the assignments that start them. Expressions used as
    statements, as minifiers write them, become statements (`a && f();` is
    `if (a) { f(); }`). Branches that never run (`if (false)`) are dropped,
-   unless there is a function in them. Locals that are used but never declared get a declaration.
-   Integer arithmetic on literals is folded (`9710 * -1 + 1 * 9117 + 521 * 9`
-   becomes `4096`).
+   unless there is a function in them. Locals that are used but never declared
+   get a declaration. Integer arithmetic on literals is folded
+   (`9710 * -1 + 1 * 9117 + 521 * 9` becomes `4096`). Last, `tidy.rs` joins
+   split strings (`"to" + "String"`), writes `x["name"]` as `x.name`, `!0` as
+   `true` and `0 !== x` as `x !== 0`.
 6. **Printing.** The output is valid JavaScript with minimal parentheses.
 
 ### Names
@@ -37,8 +39,9 @@
 - Bindings whose names are not valid identifiers are renamed
   deterministically (`compu-t` becomes `compu_t`).
 - String literals and property keys are never renamed.
-- Locals that would shadow a global used in the same scope get a `$N`
-  suffix.
+- Locals that would shadow a global used in the same scope, or have the name
+  of another local, get a `$N` suffix. Once the blocks are known, `i$1` goes
+  back to `i` where nothing else in its scope is called `i`.
 - Scripts compiled without debug information have no names for locals and
   parameters: they become `_v7_0` and `_arg7_0` (function 7). What QuickJS
   names itself (`this`, `new.target`, `arguments`, private `#names`, class
@@ -53,6 +56,14 @@ src/
 ├── lib.rs
 ├── disasm.rs            text / JSON disassembly, hex dump, statistics
 ├── process.rs           --pid: finds, pauses and reads a process (Linux, Android)
+├── gadget/mod.rs        --arch-interpret: opcodes and strings of a modified gadget
+├── gadget/load.rs       the gadget's own loader, interpreted in simulated memory
+├── gadget/elf.rs        the gadget's file: segments, pointers, imports
+├── gadget/a64.rs        ARM64 interpreter
+├── gadget/a32.rs        the same for 32-bit ARM and Thumb
+├── gadget/simd.rs       vector operations both share
+├── gadget/fp.rs         floating point, for both too
+├── gadget/crypto.rs     the AES, SHA, SM3 and SM4 instructions
 ├── runtime.rs           --runtime: run a script in a sandboxed Frida gadget
 ├── runtime/early.rs     reads the memory while the script starts (Linux, Android)
 ├── runtime/win.rs       --runtime on Windows: gadget host, AppContainer
@@ -74,6 +85,8 @@ src/
     ├── passes.rs        parameter recovery and clean-up passes
     ├── stripped.rs      variables of functions without debug information
     ├── rename.rs        renaming of a variable
+    ├── tidy.rs          last touches: shorter names, plain literals
+    ├── walk.rs          mutable walk over the syntax tree
     ├── ast.rs           JavaScript syntax tree
     ├── printer.rs       JavaScript printer
     └── names.rs         identifier validation and sanitization

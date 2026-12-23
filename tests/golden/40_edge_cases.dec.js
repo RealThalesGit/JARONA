@@ -54,11 +54,11 @@ class B extends A {
     super.w = x;
   }
 }
-class Anon {
+const Anon = class Anon {
   m() {
     return "anon";
   }
-}
+};
 console.log(new B().kind, new B().v, new Anon().m(), typeof class {});
 console.log(outer(1)(2)());
 let errs = [];
@@ -102,8 +102,8 @@ while (i--) {
 }
 console.log(acc);
 console.log(sw("a", 1), sw("a", 2), sw("b"), sw("z"));
-for (const v$1 of g()) {
-  console.log(v$1);
+for (const v of g()) {
+  console.log(v);
   break;
 }
 const tf = () => {

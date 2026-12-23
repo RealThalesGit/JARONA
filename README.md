@@ -91,8 +91,8 @@ cargo build --release --locked
 
 | Frida | Its QuickJS fork |
 |---|---|
-| 14.0 to 14.2.17 | 2020-09 |
-| 14.2.18 to 16.2.1 | 2020-11 to 2023 |
+| 14.0 | 2020-09 |
+| 14.1 to 16.2.1 | 2020-11 to 2023 |
 | 16.2.2 to 17.23 | 2024 |
 | 17.24 and later | 2026 |
 
@@ -107,6 +107,7 @@ known release, JARONA prints a warning.
   the phone
 - [Scripts in memory](docs/memory.md): `--runtime`, `--pid`, `--heap`,
   `--scan`, Android and device capture
+- [How complete the ARM interpreters are](docs/interpreters.md)
 - [How it works](docs/internals.md): the decompiler, step by step, and the
   source tree
 - [Testing](docs/testing.md): test suites and round trips
