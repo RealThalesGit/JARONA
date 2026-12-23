@@ -103,6 +103,8 @@ known release, JARONA prints a warning.
 ## Documentation
 
 - [Command line guide](docs/usage.md): inputs, outputs, every option
+- [Recover a script from an Android app](docs/android.md): step by step, on
+  the phone
 - [Scripts in memory](docs/memory.md): `--runtime`, `--pid`, `--heap`,
   `--scan`, Android and device capture
 - [How it works](docs/internals.md): the decompiler, step by step, and the

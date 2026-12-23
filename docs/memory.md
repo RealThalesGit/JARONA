@@ -106,8 +106,9 @@ match the Android Gadget. `--allow-network` permits network access; it
 does not grant file or process permissions.
 
 On ARM64 Android with 32-bit app support (`armeabi-v7a`), a 64-bit
-JARONA can start a 32-bit host for an **Android ARM32** Gadget. Build
-the host on Linux with the Android NDK:
+JARONA can start a 32-bit host for an **Android ARM32** Gadget. The host,
+`jarona-host-arm32`, is in the `jarona-android-arm64` package. To build it
+yourself, on Linux with the Android NDK:
 
 ```bash
 "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/armv7a-linux-androideabi21-clang" \
@@ -139,7 +140,8 @@ and Android's 32-bit linker only. Loading the Gadget also requires its
 `--pid` reads the memory of a process that is already running and rebuilds
 its scripts, on the device itself. Use it for apps whose gadget gets its own
 script, from a server or from the app: nothing has to be loaded or
-configured. In a root shell (Android, or Linux with `sudo`):
+configured. The [Android guide](android.md) goes through it step by step.
+In a root shell (Android, or Linux with `sudo`):
 
 ```bash
 jarona-decompile --pid com.example.game -d -o script.js
