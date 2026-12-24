@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::ast::*;
-use super::passes::{block_names, var_names};
+use super::passes::{block_names, truthy, var_names};
 use super::walk::Walk;
 use crate::bytecode::value::Program;
 use crate::bytecode::JsString;
@@ -77,8 +77,9 @@ fn simplify(e: &mut Expr) {
         Expr::Unary(UnOp::Not, x) => match &**x {
             Expr::Num(n) => *e = Expr::Bool(*n == 0.0 || n.is_nan()),
             Expr::Bool(b) => *e = Expr::Bool(!b),
-            _ => {}
+            _ => truthy(x),
         },
+        Expr::Cond(test, ..) => truthy(test),
         // `x["name"]` -> `x.name`
         Expr::Index { obj, index, optional } => {
             if let Expr::Str(name) = &**index {

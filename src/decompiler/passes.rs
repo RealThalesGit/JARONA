@@ -1266,6 +1266,49 @@ fn cleanup(body: &mut Vec<Stmt>) {
     }
 }
 
+/// Drop `continue;` where the round of the loop ends anyway, like
+/// [`strip_tail_return`].
+fn strip_tail_continue(body: &mut Vec<Stmt>) {
+    if matches!(body.last(), Some(Stmt::Continue(None))) {
+        body.pop();
+    }
+    // (a branch that would be empty says more as it is)
+    let inner = |b: &mut Vec<Stmt>| {
+        if b.len() > 1 {
+            strip_tail_continue(b);
+        }
+    };
+    match body.last_mut() {
+        Some(Stmt::Try(b, c, _)) => {
+            inner(b);
+            if let Some((_, cb)) = c {
+                inner(cb);
+            }
+        }
+        Some(Stmt::If(_, a, b)) => {
+            inner(a);
+            if let Some(b) = b {
+                inner(b);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// A jump after a `try` that never completes: `try { return; } finally {} break;`
+fn unreached_jumps(body: &mut Vec<Stmt>) {
+    let leaves = |s: &Stmt| match s {
+        Stmt::Try(b, c, f) => {
+            f.as_ref().is_some_and(|f| super::ast::block_terminates(f))
+                || super::ast::block_terminates(b) && c.as_ref().map_or(true, |(_, c)| super::ast::block_terminates(c))
+        }
+        _ => false,
+    };
+    while matches!(&body[..], [.., before, Stmt::Break(_) | Stmt::Continue(_) | Stmt::Return(None)] if leaves(before)) {
+        body.pop();
+    }
+}
+
 /// Conditions only test truthiness: `if (!!a)` -> `if (a)`.  Also drops
 /// a `continue;` that ends a loop body.
 fn bool_contexts(body: &mut [Stmt]) {
@@ -1279,9 +1322,7 @@ fn bool_contexts(body: &mut [Stmt]) {
             _ => None,
         };
         if let Some(b) = loop_body {
-            if matches!(b.last(), Some(Stmt::Continue(None))) {
-                b.pop();
-            }
+            strip_tail_continue(b);
         }
         match s {
             Stmt::If(c, ..) | Stmt::While(c, _) | Stmt::DoWhile(_, c) | Stmt::For(_, Some(c), _, _) => truthy(c),
@@ -1290,8 +1331,17 @@ fn bool_contexts(body: &mut [Stmt]) {
     }
 }
 
+/// How many `!` the conditions joined in `e` have.
+fn negations(e: &Expr) -> usize {
+    match e {
+        Expr::Unary(UnOp::Not, x) => 1 + negations(x),
+        Expr::Logical(LogOp::And | LogOp::Or, a, b) => negations(a) + negations(b),
+        _ => 0,
+    }
+}
+
 /// Simplify `e`, whose value is only tested for truthiness.
-fn truthy(e: &mut Expr) {
+pub fn truthy(e: &mut Expr) {
     loop {
         match e {
             Expr::Unary(UnOp::Not, x) if matches!(**x, Expr::Unary(UnOp::Not, _)) => {
@@ -1302,7 +1352,16 @@ fn truthy(e: &mut Expr) {
         }
     }
     match e {
-        Expr::Unary(UnOp::Not, x) => truthy(x),
+        Expr::Unary(UnOp::Not, x) => {
+            truthy(x);
+            // `!(!a || b)` -> `a && !b`
+            if matches!(**x, Expr::Logical(..)) && negations(x) > 0 {
+                let other = super::control::negate_cond((**x).clone());
+                if negations(&other) <= negations(x) {
+                    *e = other;
+                }
+            }
+        }
         Expr::Logical(LogOp::And | LogOp::Or, a, b) => {
             truthy(a);
             truthy(b);
@@ -1313,6 +1372,24 @@ fn truthy(e: &mut Expr) {
             truthy(b);
         }
         _ => {}
+    }
+}
+
+/// `while (true) { if (!a) break; X }` -> `while (a) { X }`
+fn tests_first(body: &mut [Stmt]) {
+    for s in body.iter_mut() {
+        let s = if let Stmt::Labeled(_, s) = s { &mut **s } else { s };
+        let Stmt::While(always @ Expr::Bool(true), b) = s else { continue };
+        let Some(Stmt::If(c, then, None)) = b.first() else { continue };
+        if !matches!(then[..], [Stmt::Break(None)]) {
+            continue;
+        }
+        let stays = super::control::negate_cond(c.clone());
+        // (`!(++n > 3)` reads worse than the `if`)
+        if !matches!(&stays, Expr::Unary(UnOp::Not, x) if matches!(**x, Expr::Bin(..))) {
+            *always = stays;
+            b.remove(0);
+        }
     }
 }
 
@@ -1364,6 +1441,7 @@ pub fn function_body(eng: &mut Eng, params: &mut [Param], body: &mut Vec<Stmt>) 
     walk_blocks_mut(body, &mut |b| {
         continue_to_else(b);
         cleanup(b);
+        tests_first(b);
         form_for_loops(b, &mergeable);
         while_to_for(b, &mergeable);
         absorb_inits(b);
@@ -1371,7 +1449,10 @@ pub fn function_body(eng: &mut Eng, params: &mut [Param], body: &mut Vec<Stmt>) 
         merge_nested_ifs(b);
     });
     // (the passes of an enclosing block still change the inner ones)
-    walk_blocks_mut(body, &mut |b| bool_contexts(b));
+    walk_blocks_mut(body, &mut |b| {
+        unreached_jumps(b);
+        bool_contexts(b);
+    });
     // locals that are used but never declared
     let used = used_ids(body);
     let param_names: HashSet<String> = params.iter().flat_map(|p| super::exec::pattern_names(&p.pat)).collect();

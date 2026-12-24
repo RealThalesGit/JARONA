@@ -179,6 +179,8 @@ pub struct Eng<'a> {
     pub declared_globals: HashSet<String>,
     /// Constant pool functions already decompiled (memo for methods).
     pub warnings: Vec<String>,
+    /// Number of places where the output may not do what the code does.
+    pub trouble: usize,
     /// Instruction being decompiled (for warnings).
     pub cur: usize,
     pub uses_tmp: Vec<String>,
@@ -209,8 +211,7 @@ pub fn sval_ids_contains(st: &Stack, id: u32) -> bool {
 }
 
 impl<'a> Eng<'a> {
-    pub fn new(prog: &'a Program, f: &'a Function, parent: Option<&'a Env>, role: Role) -> Self {
-        let mut code = Code::of(f, prog.big_endian);
+    pub fn new(prog: &'a Program, f: &'a Function, mut code: Code, parent: Option<&'a Env>, role: Role) -> Self {
         rewrite_delete_optional(&mut code);
         rewrite_value_tests(&mut code);
         rewrite_moved_sources(&mut code);
@@ -278,6 +279,7 @@ impl<'a> Eng<'a> {
             globals: Vec::new(),
             declared_globals: HashSet::new(),
             warnings: Vec::new(),
+            trouble: 0,
             cur: 0,
             uses_tmp: Vec::new(),
             exits: Vec::new(),
@@ -582,6 +584,7 @@ impl<'a> Eng<'a> {
     }
 
     pub fn warn(&mut self, msg: &str) {
+        self.trouble += 1;
         if self.warnings.len() < 50 {
             let name = self.own_name().unwrap_or_else(|| "<anonymous>".into());
             let pc = self.code.insns.get(self.cur).map_or(0, |x| x.pc);
@@ -855,7 +858,7 @@ impl<'a> Eng<'a> {
 /// assignment then lies before the target of the branch.  Put the code back
 /// in the order it runs in, A before X.
 fn rewrite_moved_sources(code: &mut Code) {
-    let ends = |x: &crate::bytecode::insn::Insn| x.op == Op::Goto || x.leaves();
+    let ends = |x: &crate::bytecode::insn::Insn| matches!(x.op, Op::Goto | Op::Ret) || x.leaves();
     let mut k = 0;
     // each round removes one instruction
     while k < code.insns.len() {

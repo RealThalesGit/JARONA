@@ -247,10 +247,7 @@ function nullishLoops(c) {
   if (next(5)?.toFixed(1)) {
     f("chain");
   }
-  while (true) {
-    if (!(next(1) ?? false)) {
-      break;
-    }
+  while (next(1) ?? false) {
     f("while");
   }
   do {

@@ -3,6 +3,7 @@
 //! * `engine`  – symbolic stack, names, values
 //! * `exec`    – semantics of the individual instructions
 //! * `control` – regions, conditionals, loops, switch, try
+//! * `flow`    – order of the instructions: obfuscated or unusual code
 //! * `func`    – per-function driver, closures, classes
 //! * `passes`  – parameter recovery and clean-ups
 //! * `tidy`    – last touches: names, literals
@@ -12,6 +13,7 @@ pub mod ast;
 pub mod control;
 pub mod engine;
 pub mod exec;
+mod flow;
 pub mod func;
 pub mod names;
 pub mod passes;
@@ -38,6 +40,7 @@ pub fn decompile_program(prog: &mut Program) -> String {
 /// Like [`decompile_program`], but reports an internal failure (a bug in
 /// the decompiler) as `None` instead of a placeholder.
 pub fn decompile_program_checked(prog: &mut Program) -> Option<String> {
+    flow::clean(prog);
     stripped::restore_stripped_slots(prog);
     let prog = &*prog;
     std::thread::scope(|s| {
@@ -50,6 +53,7 @@ pub fn decompile_program_checked(prog: &mut Program) -> Option<String> {
 }
 
 fn decompile_program_inner(prog: &Program) -> String {
+    func::allow_attempts();
     let mut out = String::new();
     let n_values = prog.values.len();
     for (k, v) in prog.values.iter().enumerate() {

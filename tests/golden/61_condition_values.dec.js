@@ -33,11 +33,7 @@ const tests = {
   },
   ternaryLoop(a, b, c, d) {
     let n = 0;
-    while (true) {
-      if (!((a ? b && n < 2 : c) && !(n++ > 3))) {
-        break;
-      }
-    }
+    while ((a ? b && n < 2 : c) && !(n++ > 3)) {}
     return n;
   },
   ternaryContinue(a, b, c, d) {

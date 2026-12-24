@@ -492,6 +492,7 @@ impl<'a> Eng<'a> {
     /// A jump to `t` with no structured form, kept as a comment.
     fn unstructured(&mut self, t: u32) -> Stmt {
         self.gotos.push(t);
+        self.trouble += 1;
         Stmt::Comment(format!("goto 0x{t:04x} (unstructured)"))
     }
 
@@ -2925,6 +2926,9 @@ impl<'a> Eng<'a> {
                     }
                     _ => end_idx = h2 + 1,
                 }
+                if h2 <= c2 {
+                    self.warn("the end of a catch clause is before it");
+                }
                 catch_part = Some((lc, c2, h2));
             }
         }
@@ -3174,7 +3178,7 @@ fn same_ids(a: &[SVal], b: &[SVal]) -> bool {
 }
 
 /// Negation of an expression used only for its truthiness: `!!x` is `x`.
-fn negate_cond(e: Expr) -> Expr {
+pub fn negate_cond(e: Expr) -> Expr {
     match e {
         Expr::Unary(UnOp::Not, inner) => *inner,
         Expr::Logical(LogOp::And, a, b) => {

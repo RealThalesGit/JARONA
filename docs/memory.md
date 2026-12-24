@@ -86,11 +86,11 @@ For an ARM gadget on another processor, see
 [`--arch-interpret`](#scripts-only-a-modified-gadget-can-load), which only reads.
 
 JARONA copies it under its own name to a temporary directory and tells it
-which script to run in a file next to it: for `libgg.so`, `libgg.config`
-and `libgg.config.so`. If your gadget looks for another name, give it:
+which script to run in a file next to it: for `mygadget.so`, `mygadget.config`
+and `mygadget.config.so`. If your gadget looks for another name, give it:
 
 ```bash
-jarona-decompile --runtime -d --gadget ./libgg.so --gadget-config my.cfg script.so
+jarona-decompile --runtime -d --gadget ./mygadget.so --gadget-config my.cfg script.so
 ```
 
 A gadget that finds no configuration waits for a connection and runs
@@ -133,6 +133,15 @@ simulated memory and recovers the script from there.
 - Encryption of whole functions, or of a script inside the gadget, is not
   undone. With `--runtime`, `--heap` and `--pid`, `--gadget` makes the
   functions found in memory readable too.
+
+### Modified runtimes
+
+A modified QuickJS can keep its table of atoms elsewhere in `JSRuntime`, or
+have the built-in atoms in another order: both are found by the names in the
+table, without the gadget.
+
+One that has an instruction set of its own, rather than the opcodes of QuickJS
+with other numbers, is not read: its functions are marked as not readable.
 
 ## Android / Termux
 

@@ -38,6 +38,7 @@ impl Insn {
 }
 
 /// Decoded byte code of one function.
+#[derive(Clone, Debug)]
 pub struct Code {
     pub insns: Vec<Insn>,
     pub len: u32,
@@ -158,6 +159,11 @@ impl Code {
     /// Decode the byte code of `f`, in the spelling of QuickJS 2024 (see
     /// [`Code::globals_by_name`]).
     pub fn of(f: &Function, be: bool) -> Code {
+        f.clean.clone().unwrap_or_else(|| Code::original(f, be))
+    }
+
+    /// The same, with the obfuscation it may have.
+    pub fn original(f: &Function, be: bool) -> Code {
         let mut code = Code::decode(&f.bytecode, f.dialect, be);
         if f.dialect.era() == Era::Q2026 {
             code.globals_by_name(f);

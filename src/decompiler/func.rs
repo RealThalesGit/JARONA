@@ -2,21 +2,59 @@
 
 use super::ast::*;
 use super::engine::*;
+use crate::bytecode::insn::Code;
 use crate::bytecode::opcodes::{Era, Op};
 use crate::bytecode::value::{Function, Program, Value};
+use std::cell::Cell;
 
 /// Result of decompiling one function.
 pub struct FuncOut {
     pub def: FuncDef,
     pub closure_names: Vec<String>,
     pub warnings: Vec<String>,
+    /// See [`Eng::trouble`].
+    pub trouble: usize,
     /// Global declarations (scripts only).
     pub globals: Vec<(String, Option<DeclKind>)>,
     pub declared_globals: std::collections::HashSet<String>,
 }
 
+thread_local! {
+    /// Functions that may still be decompiled again: each one comes with
+    /// those inside it.
+    static AGAIN: Cell<usize> = const { Cell::new(0) };
+}
+const MAX_AGAIN: usize = 20_000;
+
+/// Allow [`MAX_AGAIN`] more attempts, for a new script.
+pub fn allow_attempts() {
+    AGAIN.with(|a| a.set(MAX_AGAIN));
+}
+
+/// Decompile `f`.  When its code does not have the order of a compiler, other
+/// orders are tried, for one that gives statements only.
 pub fn decompile_function(prog: &Program, f: &Function, parent: Option<&Env>, role: Role, depth: usize) -> FuncOut {
-    let mut eng = Eng::new(prog, f, parent, role);
+    let be = prog.big_endian;
+    let mut best = attempt(prog, f, Code::of(f, be), parent, role, depth);
+    if best.trouble > 0 && !f.unreadable {
+        // (what was not obfuscated may be worse after the clean-up)
+        let original = f.clean.iter().map(|_| Code::original(f, be));
+        for code in original.chain(super::flow::other_orders(f, be)) {
+            if best.trouble == 0 || AGAIN.with(|a| a.get()) == 0 {
+                break;
+            }
+            let new = attempt(prog, f, code, parent, role, depth);
+            if new.trouble < best.trouble {
+                best = new;
+            }
+        }
+    }
+    best
+}
+
+fn attempt(prog: &Program, f: &Function, code: Code, parent: Option<&Env>, role: Role, depth: usize) -> FuncOut {
+    AGAIN.with(|a| a.set(a.get().saturating_sub(1)));
+    let mut eng = Eng::new(prog, f, code, parent, role);
     eng.nest = depth;
     let n = eng.code.insns.len();
     let mut body = Vec::new();
@@ -51,6 +89,7 @@ pub fn decompile_function(prog: &Program, f: &Function, parent: Option<&Env>, ro
         def,
         closure_names: eng.env.closure_names,
         warnings: eng.warnings,
+        trouble: eng.trouble,
         globals: eng.globals,
         declared_globals: eng.declared_globals,
     }

@@ -307,6 +307,9 @@ pub struct Function {
     /// The byte code read from memory is not code in any numbering known
     /// (encrypted, or made for a modified QuickJS).
     pub unreadable: bool,
+    /// What the decompiler reads in place of `bytecode`, once obfuscation
+    /// is undone.
+    pub clean: Option<super::insn::Code>,
 }
 
 impl Function {
@@ -732,6 +735,7 @@ impl<'a> Parser<'a> {
             index: 0,
             dialect,
             unreadable: false,
+            clean: None,
         };
         for _ in 0..cpool_count {
             let v = self.value()?;
