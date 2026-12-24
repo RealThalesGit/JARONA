@@ -36,11 +36,47 @@ These are recognised without any option:
 |---|---|
 | *(none)* | Text disassembly |
 | `-d`, `--decompile` | JavaScript |
+| `--verify <QUICKJS>` | JavaScript, and on stderr how it compares with the original (see [below](#checking-the-output)) |
 | `-j`, `--json` | Disassembly as JSON |
 | `-x`, `--hex` | Hex dump of the byte code |
 | `-s`, `--stats` | Statistics on stderr, including the detected release |
 | `-a`, `--atoms` | Atom table on stderr |
 | `-o`, `--output <FILE>` | Write to a file instead of stdout |
+
+## Checking the output
+
+`--verify` compiles the decompiled script with the `qjsc` of a QuickJS build
+directory and compares its functions with those of the original. The script
+is never run.
+
+```bash
+jarona-decompile --verify /path/to/quickjs app.bin -o app.js
+```
+
+```text
+info: --verify: 6 function(s): 3 with the same instructions, 2 with others that use the same
+warning: --verify: update (function #5, line 18 of app.js)
+    only in the original: 10
+    only in the output: 11
+error: --verify: 1 function(s) to look at: a difference may be an error, or the same thing in other words
+```
+
+- *The same instructions*: the function compiles to the same code.
+- *Others that use the same*: the same calls, names, values and operators, the
+  same number of times, in code that is not identical. Another release of
+  QuickJS does this, as does undoing obfuscation.
+- Every other function is listed with what differs. The exit status is then 1,
+  as it is when the output does not compile.
+
+It is a check, not a proof. It does not see one variable used in place of
+another. For functions without the same instructions it does not see a
+condition that is reversed, a `break` that is missing or things in another
+order either. A difference is not always an error: the decompiler
+writes `a || (a = {})` as `a ||= {}` and leaves out code that cannot run.
+
+Best is the release the script was compiled with (`-s` shows it), as more
+instructions are then the same. It does not work with `--scan`, `--heap`,
+`--pid` and `--runtime`.
 
 ## Options of `--runtime`
 

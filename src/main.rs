@@ -12,7 +12,7 @@ use clap::{Parser, ValueEnum};
 use jarona::bytecode::heap::{is_frida_runtime, Image};
 use jarona::bytecode::{self, Flavor};
 use jarona::gadget::{Gadget, Numbering};
-use jarona::{decompiler, disasm};
+use jarona::{decompiler, disasm, verify};
 #[derive(Parser)]
 #[command(
     name = "jarona-decompile",
@@ -46,6 +46,12 @@ struct Cli {
     /// Output decompiled JavaScript
     #[arg(short = 'd', long)]
     decompile: bool,
+    /// Decompile, compile the result again with the `qjsc` of a QuickJS
+    /// build directory (best: the release the script is for), and tell which
+    /// functions differ from the original.  The script is not run
+    #[arg(long, value_name = "QUICKJS",
+        conflicts_with_all = ["json", "hex", "scan", "memory", "runtime"])]
+    verify: Option<PathBuf>,
     /// Print statistics to stderr
     #[arg(short = 's', long)]
     stats: bool,
@@ -168,7 +174,10 @@ const MAX_FILE_SIZE: u64 = 1 << 30;
 /// Memory dumps may be larger.
 const MAX_SCAN_SIZE: u64 = 1 << 33;
 
-fn run(cli: Cli) -> Result<(), String> {
+fn run(mut cli: Cli) -> Result<(), String> {
+    // (a wrong directory is told before the work)
+    let qjsc = cli.verify.as_deref().map(verify::compiler).transpose()?;
+    cli.decompile |= qjsc.is_some();
     if let Some(target) = &cli.pid {
         return process(&cli, target);
     }
@@ -243,6 +252,9 @@ fn run(cli: Cli) -> Result<(), String> {
             match gadget.load(&file) {
                 Ok(mut image) => {
                     eprintln!("info: the script was read by the gadget's own loader, interpreted");
+                    if qjsc.is_some() {
+                        return Err("--verify cannot check a script that only the gadget's loader reads".into());
+                    }
                     if let Some((_, n)) = &numbering {
                         if n.unsure() > 0 {
                             eprintln!(
@@ -341,10 +353,14 @@ fn run(cli: Cli) -> Result<(), String> {
         out.push_str(&disasm::hex_dump(payload));
     }
     let shown = path.display().to_string();
+    let mut scripts = Vec::new();
     if cli.json {
         let j = disasm::disasm_json(&prog, &shown, file.len(), payload.len());
         out.push_str(&serde_json::to_string_pretty(&j).map_err(|e| e.to_string())?);
         out.push('\n');
+    } else if qjsc.is_some() {
+        scripts = decompiler::decompile_values(&mut prog).ok_or("internal decompiler error")?;
+        out.push_str(&scripts.join("\n"));
     } else if cli.decompile {
         out.push_str(&decompiler::decompile_program(&mut prog));
     } else {
@@ -361,7 +377,58 @@ fn run(cli: Cli) -> Result<(), String> {
     if cli.stats {
         eprint!("{}", disasm::stats(&prog));
     }
-    Ok(())
+    match qjsc {
+        Some(qjsc) => report(&verify::verify(&prog, &scripts, &qjsc).map_err(|e| format!("--verify: {e}"))?),
+        None => Ok(()),
+    }
+}
+
+/// What `--verify` found.
+fn report(r: &verify::Report) -> Result<(), String> {
+    const SHOWN: usize = 20;
+    const ITEMS: usize = 12;
+    let short = |s: &str| {
+        if s.chars().count() > 60 {
+            s.chars().take(57).chain("...".chars()).collect()
+        } else {
+            s.to_string()
+        }
+    };
+    eprintln!(
+        "info: --verify: {} function(s): {} with the same instructions, {} with others that use the same",
+        r.functions, r.same, r.alike
+    );
+    if r.cleaned > 0 {
+        eprintln!("info: --verify: {} of them once their obfuscation is undone", r.cleaned);
+    }
+    if r.other_release {
+        eprintln!(
+            "info: --verify: this qjsc is of another release than the script, so fewer instructions are the same"
+        );
+    }
+    for d in r.different.iter().take(SHOWN) {
+        eprintln!("warning: --verify: {}", d.name);
+        for (title, list) in [("only in the original", &d.lost), ("only in the output", &d.added)] {
+            if !list.is_empty() {
+                let more = if list.len() > ITEMS { ", ..." } else { "" };
+                let list: Vec<String> = list.iter().take(ITEMS).map(|i| short(i)).collect();
+                eprintln!("    {title}: {}{more}", list.join(", "));
+            }
+        }
+    }
+    if r.different.len() > SHOWN {
+        eprintln!("warning: --verify: ... and {} more", r.different.len() - SHOWN);
+    }
+    if r.unreadable > 0 {
+        eprintln!("warning: --verify: {} function(s) are encrypted: nothing to compare", r.unreadable);
+    }
+    if r.is_ok() {
+        return Ok(());
+    }
+    Err(format!(
+        "--verify: {} function(s) to look at: a difference may be an error, or the same thing in other words",
+        r.different.len() + r.unreadable
+    ))
 }
 
 fn write_output(cli: &Cli, out: &str) -> Result<(), String> {
@@ -771,6 +838,8 @@ mod tests {
         let args = |s: &str| arguments(s.split(' ').map(OsString::from)).join(std::ffi::OsStr::new(" "));
         assert_eq!(args("j --arch-interpret x.bin"), "j --arch-interpret=auto x.bin");
         assert_eq!(args("j --arch-interpret arm64 x.bin"), "j --arch-interpret arm64 x.bin");
+        assert!(ok("--verify qjs x.bin") && ok("-d --verify qjs x.bin -o x.js") && !ok("--verify qjs -j x.bin"));
+        assert!(!ok("--verify qjs --heap x.dump") && !ok("--verify qjs --pid 12") && !ok("--verify qjs --scan x"));
         assert!(!ok("--pid 12 x.bin") && !ok("--pid 12 --heap") && !ok("--pid 12 --runtime") && !ok("--pid 12 -j"));
     }
 }

@@ -7,4 +7,5 @@ pub mod gadget;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub mod process;
 pub mod runtime;
+pub mod verify;
 pub mod xz;

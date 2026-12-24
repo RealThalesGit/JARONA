@@ -67,6 +67,7 @@ cargo build --release --locked
 | I want to | Command |
 |---|---|
 | Decompile a script | `jarona-decompile -d script.bin` |
+| Compile the result and compare it with the original | `jarona-decompile --verify /path/to/quickjs script.bin -o script.js` |
 | Read the disassembly | `jarona-decompile script.bin` |
 | See which release compiled it | `jarona-decompile -s script.bin` |
 | Find every script in an APK, library or dump | `jarona-decompile --scan -d app.apk` |

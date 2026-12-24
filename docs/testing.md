@@ -8,7 +8,7 @@ UPDATE_GOLDEN=1 cargo test --test golden     # accept intended output changes
 JARONA_FUZZ_ITERS=1000 cargo test --release --test robustness   # longer fuzzing
 
 # Behavioural round trip: needs a QuickJS build (qjs, qjsc)
-QJS_DIR=/path/to/quickjs cargo test --test behaviour
+QJS_DIR=/path/to/quickjs cargo test --test behaviour --test verify
 # 7,200 deterministic programs (seeds 0..7199), using the release binary.
 # Saves results.json and failing examples under target/roundtrip-*/.
 python3 tests/roundtrip.py tests/generate_program.py /path/to/quickjs

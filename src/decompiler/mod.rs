@@ -43,23 +43,28 @@ pub fn decompile_program(prog: &mut Program) -> String {
 /// Like [`decompile_program`], but reports an internal failure (a bug in
 /// the decompiler) as `None` instead of a placeholder.
 pub fn decompile_program_checked(prog: &mut Program) -> Option<String> {
+    decompile_values(prog).map(|parts| parts.join("\n"))
+}
+
+/// The same, with a text for each of the values of `prog`.
+pub fn decompile_values(prog: &mut Program) -> Option<Vec<String>> {
     flow::clean(prog);
     stripped::restore_stripped_slots(prog);
     let prog = &*prog;
     std::thread::scope(|s| {
-        match std::thread::Builder::new().stack_size(DECOMPILER_STACK).spawn_scoped(s, || decompile_program_inner(prog))
-        {
+        match std::thread::Builder::new().stack_size(DECOMPILER_STACK).spawn_scoped(s, || decompile_inner(prog)) {
             Ok(h) => h.join().ok(),
-            Err(_) => Some(decompile_program_inner(prog)),
+            Err(_) => Some(decompile_inner(prog)),
         }
     })
 }
 
-fn decompile_program_inner(prog: &Program) -> String {
+fn decompile_inner(prog: &Program) -> Vec<String> {
     func::allow_attempts();
-    let mut out = String::new();
+    let mut parts = Vec::new();
     let n_values = prog.values.len();
     for (k, v) in prog.values.iter().enumerate() {
+        let mut out = String::new();
         match v {
             Value::Function(f) => {
                 if n_values > 1 {
@@ -77,11 +82,9 @@ fn decompile_program_inner(prog: &Program) -> String {
                 out.push_str(&format!("/* value */\n({});\n", crate::disasm::format_value(&prog.atoms, other, 0, 2)));
             }
         }
-        if k + 1 < n_values {
-            out.push('\n');
-        }
+        parts.push(out);
     }
-    out
+    parts
 }
 
 fn warnings_comment(w: &[String]) -> String {
