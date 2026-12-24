@@ -120,3 +120,12 @@ async function leaveBreak() {
   log((await leave().next()).value, await leaveBreak(), closed.join());
   console.log(out.join("\n"));
 })();
+
+// `super` before `super()`, and `new` of an `import()`
+{
+  class Base { constructor() { console.log("not reached"); } }
+  class Key extends Base { constructor() { return super[super()]; } }
+  class Put extends Base { constructor() { super.p = super(); } }
+  for (const C of [Key, Put]) try { new C(); } catch (e) { console.log(e.name); }
+  for (const f of [() => new (import(""))(), () => new (import("").x)(1)]) try { f(); } catch (e) { console.log(e.name); }
+}

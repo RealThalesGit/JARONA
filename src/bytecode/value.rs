@@ -483,6 +483,8 @@ struct Parser<'a> {
     max_user_ref: Option<u32>,
     /// A byte code atom operand points past the blob's atom table.
     bc_atom_oob: bool,
+    /// Every atom reference must be in the atom table.
+    strict: bool,
     obj_refs: usize,
     func_count: usize,
     depth: usize,
@@ -705,6 +707,10 @@ impl<'a> Parser<'a> {
         let mut bytecode = self.r.bytes(byte_code_len)?.to_vec();
         let dialect = self.dialect.unwrap_or_else(|| detect_dialect(self.era, &bytecode, self.r.big_endian));
         self.patch_bytecode_atoms(&mut bytecode, dialect);
+        if self.strict && self.bc_atom_oob {
+            // the wrong release: the rest does not matter
+            return self.err(WRONG_ATOMS);
+        }
 
         let debug = if flags.has_debug {
             let filename = self.atom()?;
@@ -1087,6 +1093,8 @@ fn set_frida(f: &mut Function) {
     }
 }
 
+const WRONG_ATOMS: &str = "atom table does not match the built-in atom flavour";
+
 fn parse_with(buf: &[u8], flavor: Flavor, dialect: Option<Dialect>, strict: bool) -> PResult<Program> {
     parse_with_first(buf, flavor, flavor.first_atom(), dialect, strict, false)
 }
@@ -1107,6 +1115,7 @@ fn parse_with_first(
         blob_atom_base: 0,
         max_user_ref: None,
         bc_atom_oob: false,
+        strict,
         dialect,
         obj_refs: 0,
         func_count: 0,
@@ -1125,7 +1134,7 @@ fn parse_with_first(
         let (ver, v) = match blob {
             Ok(x) => x,
             Err(e) => {
-                if values.is_empty() {
+                if values.is_empty() || strict && p.bc_atom_oob && !scan {
                     return Err(e);
                 }
                 first_err.get_or_insert(e);
@@ -1135,12 +1144,12 @@ fn parse_with_first(
         // Every atom of a blob's table is referenced at least once, so the
         // highest user atom index must be count - 1.  A mismatch means the
         // built-in atom table guess is wrong.
-        if strict && p.blob_atom_count > 0 && (p.bc_atom_oob || p.max_user_ref != Some(p.blob_atom_count - 1)) {
+        if strict && p.blob_atom_count > 0 && p.max_user_ref != Some(p.blob_atom_count - 1) {
             if scan && !values.is_empty() {
                 // data after the blob that happens to parse (memory dumps)
                 break;
             }
-            return p.err("atom table does not match the built-in atom flavour");
+            return p.err(WRONG_ATOMS);
         }
         version = ver;
         values.push(v);

@@ -465,6 +465,10 @@ impl<'a> Eng<'a> {
                 let args = self.popn(st, ins.arg as usize);
                 let _nt = self.pop(st);
                 let func = self.popx(st);
+                // `super[super()]` reads `this` first, which throws
+                if func == Expr::Super && self.pure_depth == 0 && st.iter().any(|v| v.e == Expr::This) {
+                    out.push(Stmt::Expr(Expr::This));
+                }
                 let e = match func {
                     Expr::Super => Expr::SuperCall(args),
                     f => Expr::New(Box::new(f), args),
@@ -1611,7 +1615,13 @@ impl<'a> Eng<'a> {
                 ok &= local || !written_names(self.prog).contains(base);
             }
             e if e.is_literal() => {}
-            Expr::This | Expr::Func(_) | Expr::Unary(..) | Expr::Bin(..) | Expr::Logical(..) | Expr::Cond(..) => {}
+            Expr::This
+            | Expr::Super
+            | Expr::Func(_)
+            | Expr::Unary(..)
+            | Expr::Bin(..)
+            | Expr::Logical(..)
+            | Expr::Cond(..) => {}
             Expr::Array(_) | Expr::Template(..) | Expr::Seq(_) => {}
             e if e.is_template_object() => {}
             Expr::Raw(r) if r == TEMPLATE_OBJECT => {}

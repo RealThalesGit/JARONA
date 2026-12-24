@@ -3410,7 +3410,7 @@ impl<'a> Eng<'a> {
                     {
                         param = Some(d.remove(0).0);
                     }
-                    other => body_push_catch(&mut catch, other),
+                    other => catch.get_or_insert_with(|| (None, Vec::new())).1.push(other),
                 }
             }
             let mut cbody: Vec<Stmt> = match catch.take() {
@@ -3567,13 +3567,6 @@ fn label_breaks(body: &mut [Stmt], label: &str) -> bool {
     changed
 }
 
-fn body_push_catch(catch: &mut Option<(Option<Pattern>, Vec<Stmt>)>, s: Stmt) {
-    match catch {
-        Some((_, b)) => b.push(s),
-        None => *catch = Some((None, vec![s])),
-    }
-}
-
 fn assign_stmt(name: &str, e: Expr) -> Stmt {
     Stmt::Expr(Expr::Assign("", Box::new(Pattern::Target(Box::new(Expr::id(name)))), Box::new(e)))
 }
@@ -3630,28 +3623,23 @@ pub fn make_optional(chain: &Expr, base: &Expr) -> Option<Expr> {
         Expr::OptChain(inner) => (**inner).clone(),
         other => other.clone(),
     };
+    // (one chain, not a chain inside another)
+    fn open(e: &mut Expr) {
+        if let Expr::OptChain(inner) = e {
+            *e = std::mem::replace(&mut **inner, Expr::This);
+        }
+    }
     fn walk(e: &mut Expr, base: &Expr) -> bool {
         match e {
             Expr::Member { obj, optional, .. }
             | Expr::Index { obj, optional, .. }
             | Expr::Private { obj, optional, .. } => {
+                if **obj != *base {
+                    open(obj);
+                }
                 if **obj == *base {
                     *optional = true;
                     return true;
-                }
-                if let Expr::OptChain(inner) = &**obj {
-                    if **inner == *base {
-                        let inner = (**inner).clone();
-                        **obj = inner;
-                        *optional = true;
-                        return true;
-                    }
-                    let mut inner = (**inner).clone();
-                    if walk(&mut inner, base) {
-                        **obj = inner;
-                        return true;
-                    }
-                    return false;
                 }
                 walk(obj, base)
             }
@@ -3667,14 +3655,7 @@ pub fn make_optional(chain: &Expr, base: &Expr) -> Option<Expr> {
                     *optional = true;
                     return true;
                 }
-                if let Expr::OptChain(inner) = &**callee {
-                    let mut inner = (**inner).clone();
-                    if walk(&mut inner, base) {
-                        **callee = inner;
-                        return true;
-                    }
-                    return false;
-                }
+                open(callee);
                 walk(callee, base)
             }
             _ => false,

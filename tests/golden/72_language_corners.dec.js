@@ -169,3 +169,36 @@ const source = name => ({
   log((await leave().next()).value, await leaveBreak(), closed.join());
   console.log(out.join("\n"));
 })();
+class Base {
+  constructor() {
+    console.log("not reached");
+  }
+}
+class Key extends Base {
+  constructor() {
+    this;
+    super();
+    return super[this];
+  }
+}
+class Put extends Base {
+  constructor() {
+    this;
+    super();
+    super.p = this;
+  }
+}
+for (const C of [Key, Put]) {
+  try {
+    new C();
+  } catch (e) {
+    console.log(e.name);
+  }
+}
+for (const f of [() => new (import(""))(), () => new (import("").x)(1)]) {
+  try {
+    f();
+  } catch (e) {
+    console.log(e.name);
+  }
+}

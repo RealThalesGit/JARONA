@@ -346,6 +346,7 @@ impl Expr {
             | Expr::BigInt(_)
             | Expr::Str(_)
             | Expr::This
+            | Expr::Super
             | Expr::NewTarget
             | Expr::ImportMeta
             | Expr::Id(_)

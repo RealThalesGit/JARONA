@@ -85,7 +85,7 @@ fn starts_with_brace_or_function(e: &Expr) -> bool {
 
 fn is_call_chain(e: &Expr) -> bool {
     match e {
-        Expr::Call { .. } | Expr::SuperCall(_) => true,
+        Expr::Call { .. } | Expr::SuperCall(_) | Expr::DynImport(_) => true,
         Expr::Member { obj, .. } | Expr::Index { obj, .. } | Expr::Private { obj, .. } => is_call_chain(obj),
         Expr::Tagged(t, ..) => is_call_chain(t),
         _ => false,
@@ -103,19 +103,13 @@ fn has_optional(e: &Expr) -> bool {
     }
 }
 
-pub struct Printer {
-    pub out: String,
+struct Printer {
+    out: String,
     level: usize,
 }
 
-impl Default for Printer {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl Printer {
-    pub fn new() -> Self {
+    fn new() -> Self {
         Printer { out: String::new(), level: 0 }
     }
 
