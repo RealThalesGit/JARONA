@@ -74,4 +74,7 @@ var counter = 0;
 const inc = () => counter++;
 inc();
 inc();
-console.log(counter, (() => this)());
+console.log(counter, (() => {
+  "use strict";
+  return this;
+})());

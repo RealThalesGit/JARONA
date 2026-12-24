@@ -14,6 +14,8 @@ pub struct FuncOut {
     pub warnings: Vec<String>,
     /// See [`Eng::trouble`].
     pub trouble: usize,
+    /// See [`Eng::wanted`].
+    pub wanted: Vec<u32>,
     /// Global declarations (scripts only).
     pub globals: Vec<(String, Option<DeclKind>)>,
     pub declared_globals: std::collections::HashSet<String>,
@@ -31,39 +33,68 @@ pub fn allow_attempts() {
     AGAIN.with(|a| a.set(MAX_AGAIN));
 }
 
+/// Functions with more instructions get no labeled blocks.
+const MAX_BLOCK_CODE: usize = 20_000;
+
 /// Decompile `f`.  When its code does not have the order of a compiler, other
-/// orders are tried, for one that gives statements only.
+/// orders are tried, for one that gives statements only.  The jumps that are
+/// left become `break`s out of labeled blocks, where these can be placed.
 pub fn decompile_function(prog: &Program, f: &Function, parent: Option<&Env>, role: Role, depth: usize) -> FuncOut {
     let be = prog.big_endian;
-    let mut best = attempt(prog, f, Code::of(f, be), f.clean.is_some(), parent, role, depth);
+    let first = Code::of(f, be);
+    let mut best = attempt(prog, f, &first, &[], parent, role, depth);
     if best.trouble > 0 && !f.unreadable {
         // (what was not obfuscated may be worse after the clean-up)
-        let original = f.clean.iter().map(|_| (Code::original(f, be), false));
-        for (code, moved) in super::flow::other_orders(f, be).map(|c| (c, true)).chain(original) {
+        let original = f.clean.iter().map(|_| Code::original(f, be));
+        let mut best_code = first;
+        for code in super::flow::other_orders(f, be).chain(original) {
             if best.trouble == 0 || AGAIN.with(|a| a.get()) == 0 {
                 break;
             }
-            let new = attempt(prog, f, code, moved, parent, role, depth);
+            let new = attempt(prog, f, &code, &[], parent, role, depth);
             if new.trouble < best.trouble {
-                best = new;
+                (best, best_code) = (new, code);
             }
+        }
+        // (a block may show where the next one is needed)
+        let mut blocks: Vec<u32> = Vec::new();
+        for _ in 0..3 {
+            let known = blocks.len();
+            for &t in &best.wanted {
+                if !blocks.contains(&t) {
+                    blocks.push(t);
+                }
+            }
+            if blocks.len() == known
+                || best.trouble == 0
+                || best_code.insns.len() > MAX_BLOCK_CODE
+                || AGAIN.with(|a| a.get()) == 0
+            {
+                break;
+            }
+            let new = attempt(prog, f, &best_code, &blocks, parent, role, depth);
+            if new.trouble >= best.trouble {
+                break;
+            }
+            best = new;
         }
     }
     best
 }
 
-/// `moved`: the instructions are not in the order of the compiler.
+/// `blocks`: where labeled blocks may end.
 fn attempt(
     prog: &Program,
     f: &Function,
-    code: Code,
-    moved: bool,
+    code: &Code,
+    blocks: &[u32],
     parent: Option<&Env>,
     role: Role,
     depth: usize,
 ) -> FuncOut {
     AGAIN.with(|a| a.set(a.get().saturating_sub(1)));
-    let mut eng = Eng::new(prog, f, code, parent, role);
+    let mut eng = Eng::new(prog, f, code.clone(), parent, role);
+    eng.blocks = blocks.to_vec();
     eng.nest = depth;
     let n = eng.code.insns.len();
     let mut body = Vec::new();
@@ -81,8 +112,10 @@ fn attempt(
         }
     } else {
         let _ = eng.region(0, n, Vec::new(), &mut body);
-        if moved {
-            eng.trouble += eng.left_out(&body);
+        let lost = eng.left_out(&body);
+        if lost > 0 {
+            eng.trouble += lost;
+            eng.warn("part of the code is missing in the output");
         }
     }
     let mut params = eng.params();
@@ -102,6 +135,7 @@ fn attempt(
         closure_names: eng.env.closure_names,
         warnings: eng.warnings,
         trouble: eng.trouble,
+        wanted: eng.wanted,
         globals: eng.globals,
         declared_globals: eng.declared_globals,
     }
@@ -170,7 +204,12 @@ impl<'a> Eng<'a> {
         let acts = |op: Op| {
             matches!(op, Op::Call | Op::CallMethod | Op::CallConstructor | Op::PutVar | Op::PutField | Op::PutArrayEl)
         };
-        let unread = |k: usize| state[k] != 0 && !self.read[k] && acts(code[k].op);
+        // (`for await` calls `next` and `return` itself)
+        let own = |k: usize| {
+            let mut after = code[k + 1..].iter().map(|i| i.op).filter(|op| *op != Op::Await);
+            matches!(after.next(), Some(Op::IteratorGetValueDone | Op::IteratorCheckObject))
+        };
+        let unread = |k: usize| state[k] != 0 && !self.read[k] && acts(code[k].op) && !own(k);
         // (`[...rest]` and `yield*` are loops too)
         let hidden = |w: &[crate::bytecode::insn::Insn]| {
             w[0].op == Op::ForOfNext && w[1].op == Op::IfTrue && w[2].op == Op::DefineArrayEl
@@ -330,6 +369,13 @@ impl<'a> Eng<'a> {
             // around it is left (functions recovered from memory)
             def.style = FuncStyle::Method;
         }
+        // (with other parameters only the class around it can make it strict)
+        let simple = def.params.iter().all(|p| {
+            !p.rest && p.default.is_none() && matches!(&p.pat, Pattern::Target(t) if matches!(**t, Expr::Id(_)))
+        });
+        if func.js_mode & !self.f.js_mode & 1 != 0 && simple {
+            def.body.insert(0, use_strict());
+        }
         let e = Expr::Func(Box::new(def));
         self.closure_cache.insert(func as *const Function as usize, e.clone());
         e
@@ -366,13 +412,24 @@ impl<'a> Eng<'a> {
     /// Build the class definition collected for `c`.
     pub fn build_class(&mut self, c: usize) -> ClassDef {
         let cb = ClassBuild::clone(&self.classes[c]);
+        // all code of a class is strict
         let mut members = cb.members.clone();
+        for m in &mut members {
+            if let ClassMemberKind::Method(_, d) = &mut m.kind {
+                already_strict(&mut d.body);
+            }
+        }
+        let initialiser = |k: usize| {
+            let mut body = self.funcs[k].body.clone();
+            already_strict(&mut body);
+            body
+        };
         let mut fields = Vec::new();
         if let Some(k) = cb.fields_init {
-            fields.extend(fields_from(&self.funcs[k].body, false));
+            fields.extend(fields_from(&initialiser(k), false));
         }
         for &k in &cb.static_init {
-            fields.extend(fields_from(&self.funcs[k].body, true));
+            fields.extend(fields_from(&initialiser(k), true));
         }
         // fields first (instance, then static), as written in most code
         let mut all = fields;
@@ -380,6 +437,7 @@ impl<'a> Eng<'a> {
         let ctor = cb.ctor.map(|k| self.funcs[k].clone()).and_then(|mut f| {
             f.name = None;
             f.style = FuncStyle::ClassConstructor;
+            already_strict(&mut f.body);
             if is_default_ctor(&f, cb.derived) {
                 None
             } else {
@@ -387,6 +445,18 @@ impl<'a> Eng<'a> {
             }
         });
         ClassDef { name: cb.name.clone(), extends: cb.extends.clone().map(Box::new), constructor: ctor, members: all }
+    }
+}
+
+/// The directive that makes a function strict.
+pub fn use_strict() -> Stmt {
+    Stmt::Expr(Expr::str("use strict"))
+}
+
+/// Leave out the directive where the code around is strict.
+fn already_strict(body: &mut Vec<Stmt>) {
+    if body.first() == Some(&use_strict()) {
+        body.remove(0);
     }
 }
 

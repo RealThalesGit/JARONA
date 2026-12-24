@@ -1198,9 +1198,11 @@ fn synthetic_root(funcs: Vec<(u64, Function)>, atoms: &mut AtomTable, d: Dialect
         }
     }
     bc.push(op("return_undef"));
+    // (a module, or a script that is strict as a whole)
+    let strict = !funcs.is_empty() && funcs.iter().all(|(_, f)| f.js_mode & 1 != 0);
     Function {
         flags: FuncFlags::default(),
-        js_mode: 0,
+        js_mode: u8::from(strict),
         name: 0,
         arg_count: 0,
         var_count: 0,

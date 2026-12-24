@@ -5,16 +5,26 @@ use std::collections::{HashMap, HashSet};
 
 use super::ast::*;
 use super::passes::{block_names, truthy, var_names};
+use super::restore::{BlockFunctions, Constants};
 use super::walk::Walk;
 use crate::bytecode::value::Program;
 use crate::bytecode::JsString;
 
-pub(super) fn tidy(prog: &Program, body: &mut [Stmt]) {
+pub(super) fn tidy(prog: &Program, body: &mut Vec<Stmt>) {
     Simplify.stmts(body);
+    let mut constants = Constants::default();
+    constants.stmts(body);
+    if constants.found {
+        Simplify.stmts(body);
+    }
     // names such as `a$1` that the script itself uses (bundlers make them)
     let original = prog.atoms.user.iter().map(|s| s.to_string_lossy()).filter(|s| s.contains('$')).collect();
+    let mut functions = BlockFunctions { original: &original };
+    functions.stmts(body);
+    functions.scope(body, &Names::default());
     let mut shorten = Shorten { original };
-    shorten.scope(body, block_names(body));
+    let names = block_names(body);
+    shorten.scope(body, names);
     shorten.each(body);
 }
 
@@ -79,6 +89,11 @@ fn simplify(e: &mut Expr) {
             Expr::Bool(b) => *e = Expr::Bool(!b),
             _ => truthy(x),
         },
+        Expr::Unary(UnOp::Neg, x) => {
+            if let Expr::Num(n) = &**x {
+                *e = Expr::Num(-n);
+            }
+        }
         Expr::Cond(test, ..) => truthy(test),
         // `x["name"]` -> `x.name`
         Expr::Index { obj, index, optional } => {
@@ -104,11 +119,11 @@ struct Shorten {
 
 /// The names in a piece of code, and how often they occur.
 #[derive(Default)]
-struct Names {
-    used: HashMap<String, usize>,
+pub(super) struct Names {
+    pub used: HashMap<String, usize>,
     /// Functions, classes, imports and exports, which `RenameAll` leaves
     /// alone.
-    fixed: HashMap<String, usize>,
+    pub fixed: HashMap<String, usize>,
 }
 
 impl Names {
@@ -116,7 +131,7 @@ impl Names {
         *self.fixed.entry(name.to_string()).or_default() += 1;
     }
 
-    fn count(&self, name: &str) -> usize {
+    pub fn count(&self, name: &str) -> usize {
         self.used.get(name).unwrap_or(&0) + self.fixed.get(name).unwrap_or(&0)
     }
 }
@@ -156,7 +171,7 @@ impl Walk for Names {
 }
 
 /// `i$1` -> `i`
-fn base_name(name: &str) -> Option<&str> {
+pub(super) fn base_name(name: &str) -> Option<&str> {
     let (base, n) = name.rsplit_once('$')?;
     (!base.is_empty() && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).then_some(base)
 }
@@ -181,7 +196,7 @@ fn declared_class<'a>(scope: &'a mut [Stmt], name: &str, own: &str) -> Option<&'
 }
 
 /// Several renamings at once (see `rename`).
-struct RenameAll(HashMap<String, String>);
+pub(super) struct RenameAll(pub HashMap<String, String>);
 
 impl Walk for RenameAll {
     fn id(&mut self, name: &mut String) {

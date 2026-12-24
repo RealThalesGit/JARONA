@@ -30,6 +30,7 @@ struct Snapshot {
     warnings: usize,
     funcs: usize,
     gotos: usize,
+    trouble: usize,
 }
 
 impl<'a> Eng<'a> {
@@ -46,6 +47,7 @@ impl<'a> Eng<'a> {
             warnings: self.warnings.len(),
             funcs: self.funcs.len(),
             gotos: self.gotos.len(),
+            trouble: self.trouble,
         }
     }
 
@@ -61,6 +63,7 @@ impl<'a> Eng<'a> {
         self.warnings.truncate(s.warnings);
         self.funcs.truncate(s.funcs);
         self.gotos.truncate(s.gotos);
+        self.trouble = s.trouble;
         self.pure_array.set(None);
     }
 
@@ -172,8 +175,10 @@ impl<'a> Eng<'a> {
         let mut i = start;
         let mut guard = 0usize;
         let mut held: Vec<Held> = Vec::new();
+        // where the labeled blocks opened here are in `out`
+        let mut opened: Vec<usize> = Vec::new();
 
-        loop {
+        let left = loop {
             guard += 1;
             self.steps += 1;
             if i >= end || guard > 200_000 || self.steps > MAX_STEPS {
@@ -208,6 +213,13 @@ impl<'a> Eng<'a> {
                     pending.push(v.id);
                 }
             }
+            if held.is_empty() && pending.is_empty() {
+                if let Some(t) = self.block_from(i, end, st.len()) {
+                    self.labeled_block(i, t, &st, out, &mut opened);
+                    i = t;
+                    continue;
+                }
+            }
             // loops
             if !self.active_loops.contains(&i) {
                 if let Some(b) = self.find_backedge(i, end) {
@@ -225,6 +237,12 @@ impl<'a> Eng<'a> {
             // a value left on the stack across a `try` (the discriminant of
             // `switch (x) { default: try ... }`) is evaluated before it:
             // the try's regions would each evaluate it again
+            if self.leaves_with_values(i, end) {
+                let test = st.last().map(|v| v.id);
+                let below: Vec<u32> =
+                    pending.iter().copied().filter(|&id| Some(id) != tested && Some(id) != test).collect();
+                self.spill_all(&below, &mut st, out);
+            }
             if self.code.insns[i].op == Op::Catch {
                 self.spill_all(&pending, &mut st, out);
             }
@@ -250,6 +268,75 @@ impl<'a> Eng<'a> {
                 }
                 Flow::Stop => break None,
             }
+        };
+        for k in opened {
+            let Some((Stmt::Labeled(_, s), next)) = out[k..].split_first() else { continue };
+            let Stmt::Block(b) = &**s else { continue };
+            let mut names = super::passes::block_names(b);
+            names.extend(b.iter().filter_map(|s| match s {
+                Stmt::Func(d) => d.name.clone(),
+                _ => None,
+            }));
+            if !names.is_disjoint(&super::passes::used_ids(next)) {
+                self.warn("a variable is used outside its block");
+            }
+        }
+        left
+    }
+
+    /// The end of a labeled block to open at `i`: a target of `blocks`, if
+    /// the code up to it is only entered at `i`.
+    fn block_from(&self, i: usize, end: usize, height: usize) -> Option<usize> {
+        if self.blocks.is_empty() || self.pure_depth > 0 {
+            return None;
+        }
+        let closed = |t: usize| {
+            (i..t).all(|k| {
+                let x = &self.code.insns[k];
+                // (a `try` or a `finally` must not go on after it)
+                !(matches!(x.op, Op::Catch | Op::Gosub) && x.target.is_some_and(|h| self.idx(h) >= t))
+                    && self.jump_srcs[k].iter().all(|&s| s < t && (k == i || s >= i))
+            })
+        };
+        let targets = self.blocks.iter().filter(|&&pc| {
+            let open = |c: &Brk| c.block && c.break_pc == Some(pc);
+            !self.ctxs.iter().any(open)
+        });
+        targets
+            .map(|&pc| self.idx(pc))
+            .filter(|&t| {
+                t > i + 1
+                    && t <= end
+                    && self.depth.get(t).copied() == Some(height as i32)
+                    && self.jump_srcs.get(t).is_some_and(|s| s.iter().any(|&s| s >= i && s < t))
+                    && closed(t)
+            })
+            .max()
+    }
+
+    /// `L1: { ... break L1; ... }` for the code from `i` to `t`.
+    fn labeled_block(&mut self, i: usize, t: usize, st: &Stack, out: &mut Vec<Stmt>, opened: &mut Vec<usize>) {
+        let pc = self.pc(t);
+        self.ctxs.push(Brk {
+            block: true,
+            break_pc: Some(pc),
+            cont_pc: None,
+            label: None,
+            used_label: false,
+            is_loop: false,
+            head_pc: None,
+        });
+        let mut body = Vec::new();
+        self.region_exit(i, t, st.clone(), pc, &mut body);
+        let Some(ctx) = self.ctxs.pop() else { return };
+        let label = ctx.label.filter(|_| ctx.used_label);
+        // what comes before the first jump need not be in the block
+        let first = label.as_ref().and_then(|l| body.iter().position(|s| breaks_to(s, l))).unwrap_or(body.len());
+        let rest = body.split_off(first);
+        out.append(&mut body);
+        if let (Some(l), false) = (label, rest.is_empty()) {
+            opened.push(out.len());
+            out.push(Stmt::Labeled(l, Box::new(Stmt::Block(rest))));
         }
     }
 
@@ -465,7 +552,7 @@ impl<'a> Eng<'a> {
         for k in (0..n).rev() {
             let c = self.ctxs[k].clone();
             if c.break_pc.is_some_and(|b| self.same_target(b, target)) {
-                let innermost = k == n - 1;
+                let innermost = k == n - 1 && !c.block;
                 let label = if innermost { None } else { Some(self.ctx_label(k)) };
                 return Some(Stmt::Break(label));
             }
@@ -492,6 +579,9 @@ impl<'a> Eng<'a> {
     /// A jump to `t` with no structured form, kept as a comment.
     fn unstructured(&mut self, t: u32) -> Stmt {
         self.gotos.push(t);
+        if !self.wanted.contains(&t) {
+            self.wanted.push(t);
+        }
         self.trouble += 1;
         Stmt::Comment(format!("goto 0x{t:04x} (unstructured)"))
     }
@@ -858,7 +948,7 @@ impl<'a> Eng<'a> {
             return Flow::Goto(end);
         }
         self.consumed.insert(c.id);
-        let (ft, t, j, raw) = self.cond_chain(i, end, c, st);
+        let (mut ft, t, j, raw) = self.cond_chain(i, end, c, st);
         if let Some(v) = self.threaded_operand(i, j, end, &ft, t, st) {
             self.push(st, v);
             return Flow::Goto(end);
@@ -868,7 +958,7 @@ impl<'a> Eng<'a> {
         // In the last switch clause, `if (test) break; let x = ...`
         // must not become `if (!test) { let x = ... }` when test reads x.
         if t == end_pc
-            && self.ctxs.last().is_some_and(|ctx| !ctx.is_loop && ctx.break_pc == Some(t))
+            && self.ctxs.last().is_some_and(|ctx| !ctx.is_loop && !ctx.block && ctx.break_pc == Some(t))
             && self.code.insns[j..end].iter().any(|x| x.op == Op::PutLoc && self.tdz_reads.contains(&x.arg))
         {
             out.push(Stmt::If(negate(ft), vec![Stmt::Break(None)], None));
@@ -945,6 +1035,22 @@ impl<'a> Eng<'a> {
             (Some((_, b)), None) => (tix - 1, b),
             (None, _) => (tix, tix),
         };
+
+        // `x == null ? y : x` with a `throw` for each: the branch that leaves
+        // takes the value tested, which must not be evaluated again there
+        if self.always_leaves(j, then_end) && self.op_at(j) != Some(Op::Drop) {
+            if let Some(v) = st.iter().find(|v| Some(v.id) == tested && !v.e.is_pure()).cloned() {
+                let e = self.materialize(v.e);
+                if contains_expr(&ft, &e) {
+                    let tmp = self.new_tmp();
+                    replace_expr(&mut ft, &e, &Expr::id(&tmp));
+                    for x in st.iter_mut().filter(|x| x.id == v.id) {
+                        x.e = Expr::id(&tmp);
+                    }
+                    out.push(assign_stmt(&tmp, e));
+                }
+            }
+        }
 
         let mut then_out = Vec::new();
         // the then branch of if/else leaves through its trailing goto
@@ -1205,6 +1311,35 @@ impl<'a> Eng<'a> {
                 || (c.is_loop && c.cont_pc.is_some_and(|b| self.same_target(b, t)))
                 || (c.is_loop && c.head_pc.is_some_and(|b| self.same_target(b, t)))
         })
+    }
+
+    /// Does [from, to) end with `return` or `throw`, with no jump past it?
+    /// (`yield` has a `return` that is skipped)
+    fn always_leaves(&self, from: usize, to: usize) -> bool {
+        let end = self.pc(to);
+        from < to
+            && self.code.insns[to - 1].leaves()
+            && self.code.insns[from..to].iter().all(|x| x.op == Op::Gosub || x.target.map_or(true, |t| t < end))
+    }
+
+    /// Does the branch after the conditional jump `i` leave the function with
+    /// values from below the test?  The other branch needs them too.
+    fn leaves_with_values(&self, i: usize, end: usize) -> bool {
+        let ins = &self.code.insns[i];
+        let Some(to) = ins.target.filter(|_| ins.is_cond_jump()).map(|t| self.idx(t)) else { return false };
+        if to > end || !self.always_leaves(i + 1, to) {
+            return false;
+        }
+        let mut height = self.depth[i] - 1;
+        for k in (i + 1..to).filter(|&k| self.depth[k] >= 0) {
+            let left = self.depth[k] - stack_effect(&self.code.insns[k]).0;
+            if left < height && self.code.insns[k].op != Op::Drop {
+                return true;
+            }
+            // (`a && b`: `a` is dropped, `b` takes its place)
+            height = height.min(left);
+        }
+        false
     }
 
     /// Combine the two branches of a conditional.  `tested`: the value whose
@@ -1719,6 +1854,7 @@ impl<'a> Eng<'a> {
             });
         let cont_pc = self.pc(u);
         self.ctxs.push(Brk {
+            block: false,
             break_pc: Some(exit_pc),
             cont_pc: Some(cont_pc),
             label: None,
@@ -1986,6 +2122,7 @@ impl<'a> Eng<'a> {
             let tmps = (self.uses_tmp.len(), self.tmp_count);
             let cont_pc = self.pc(update.unwrap_or(h));
             self.ctxs.push(Brk {
+                block: false,
                 break_pc: Some(exit_pc),
                 cont_pc: Some(cont_pc),
                 label: None,
@@ -2258,6 +2395,7 @@ impl<'a> Eng<'a> {
         loop {
             let cont_pc = self.pc(c);
             self.ctxs.push(Brk {
+                block: false,
                 break_pc: Some(exit_pc),
                 cont_pc: Some(cont_pc),
                 label: None,
@@ -2467,6 +2605,7 @@ impl<'a> Eng<'a> {
         self.push(&mut body_st, iv);
         let break_pc = self.pc(b + 2);
         self.ctxs.push(Brk {
+            block: false,
             break_pc: Some(break_pc),
             cont_pc: Some(next_pc),
             label: None,
@@ -2759,6 +2898,7 @@ impl<'a> Eng<'a> {
         // every forward jump target seen so far.
         let start_scan = default_first.unwrap_or(i);
         let mut max_t = 0u32;
+        let mut max_all = 0u32;
         let mut brk = None;
         for q in start_scan..end {
             let x = &self.code.insns[q];
@@ -2779,7 +2919,11 @@ impl<'a> Eng<'a> {
                 // break/continue of enclosing statements leave the switch
                 // (so does `return`, by way of a `finally` block)
                 if t > x.pc && x.op != Op::Gosub && !self.jump_stmt_peek(t) {
-                    max_t = max_t.max(t);
+                    // (and so does a jump that dropped the discriminant)
+                    if !self.depth.get(self.idx(t)).is_some_and(|&d| d >= 0 && (d as usize) < d_depth) {
+                        max_t = max_t.max(t);
+                    }
+                    max_all = max_all.max(t);
                 }
             }
         }
@@ -2788,8 +2932,8 @@ impl<'a> Eng<'a> {
         // Or the clauses jump straight to a `return_undef` with the
         // discriminant left on the stack (threaded jumps): that is the
         // `break` target.
-        let ret_brk = if brk.is_none() && max_t > 0 && self.lands_on_return(max_t) {
-            let r = self.idx(max_t);
+        let ret_brk = if brk.is_none() && max_all > 0 && self.lands_on_return(max_all) {
+            let r = self.idx(max_all);
             (r < end && r >= groups.last().map(|g| g.2).unwrap_or(i + 1)).then_some(r)
         } else {
             None
@@ -2832,6 +2976,7 @@ impl<'a> Eng<'a> {
         self.consumed.insert(disc.id);
         let disc_e = self.materialize(disc.e.clone());
         self.ctxs.push(Brk {
+            block: false,
             break_pc: Some(brk_pc),
             cont_pc: None,
             label: None,
@@ -2869,6 +3014,21 @@ impl<'a> Eng<'a> {
             }
             let mut body = Vec::new();
             match entries.get(n + 1) {
+                // past the end: it drops the discriminant and jumps
+                _ if ei > brk => {
+                    let to = match (self.op_at(ei), self.code.insns.get(ei + 1)) {
+                        (Some(Op::Drop), Some(x)) => x.target.filter(|_| x.op == Op::Goto).unwrap_or(x.pc),
+                        _ => e,
+                    };
+                    let jump = self.jump_or_return(to);
+                    body.push(jump.unwrap_or_else(|| self.unstructured(to)));
+                }
+                // (the next clause is one of those)
+                Some(&nx) if self.idx(nx) > brk => {
+                    if self.region(ei, stop, st.clone(), &mut body).is_some() {
+                        body.push(Stmt::Break(None));
+                    }
+                }
                 Some(&nx) => {
                     let _ = self.region_exit(ei, stop, st.clone(), nx, &mut body);
                 }
@@ -3008,11 +3168,15 @@ impl<'a> Eng<'a> {
         // what follows is after `finally`, not in the block: there is only a
         // jump to it there
         if let Some(fa) = finally_at.map(|k| self.pc(k)) {
-            let ends = |w: &[crate::bytecode::insn::Insn]| {
-                let [call, drop, next] = w else { return true };
-                !(call.op == Op::Gosub && call.target == Some(fa) && drop.op == Op::Drop) || next.op == Op::Goto
+            let code = &self.code.insns[i..end_idx.max(i)];
+            let more = |k: usize| {
+                let called = code[k].op == Op::Gosub && code[k].target == Some(fa);
+                let next = code[k + 1..].iter().find(|x| !matches!(x.op, Op::CloseLoc | Op::Nop));
+                // (`throw` and `return` keep the value on the stack)
+                let mut after = code[k + 1..].iter().filter(|x| !matches!(x.op, Op::CloseLoc | Op::Nop)).skip(1);
+                called && next.is_some_and(|x| x.op == Op::Drop) && after.next().is_some_and(|x| x.op != Op::Goto)
             };
-            if !self.code.insns[i..end_idx.max(i)].windows(3).all(ends) {
+            if (0..code.len()).any(more) {
                 self.trouble += 1;
             }
         }
@@ -3163,6 +3327,15 @@ fn has_effects(stmts: &[Stmt]) -> bool {
         Stmt::Decl(_, ds) => ds.iter().any(|(_, init)| init.is_some()),
         _ => true,
     })
+}
+
+/// Is there a `break label` in `s`?
+fn breaks_to(s: &Stmt, label: &str) -> bool {
+    let mut found = false;
+    super::passes::visit_nested(std::slice::from_ref(s), &mut |s| {
+        found |= matches!(s, Stmt::Break(Some(l)) if l == label);
+    });
+    found
 }
 
 /// Label only breaks owned by this loop. Nested switches and loops own theirs.

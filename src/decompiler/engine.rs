@@ -101,6 +101,8 @@ pub struct Brk {
     pub label: Option<String>,
     pub used_label: bool,
     pub is_loop: bool,
+    /// A labeled block, which only a `break` with its label leaves.
+    pub block: bool,
     /// The header of a do-while loop: a jump to it from the body is a
     /// `continue` only in the loop's `while (true)` form (see
     /// `HEAD_CONTINUE`).
@@ -164,10 +166,18 @@ pub struct Eng<'a> {
     pub holding: bool,
     /// The value tested by this conditional jump and kept on the stack.
     pub tested: Option<u32>,
+    /// Objects and keys read while a copy stays on the stack (`note_read`).
+    pub places: std::collections::HashSet<u32>,
+    /// The store being done goes to such a place.
+    pub updates: bool,
     /// `cond_chain` may take operands with statements (`a || (x(), b)`).
     pub seq_operands: bool,
     /// Targets of the unstructured jumps emitted so far.
     pub gotos: Vec<u32>,
+    /// The same, with those of forms that were given up.
+    pub wanted: Vec<u32>,
+    /// Where labeled blocks may end.
+    pub blocks: Vec<u32>,
     pub declared: Vec<bool>,
     pub classes: Vec<Rc<ClassBuild>>,
     pub pats: Vec<PatBuild>,
@@ -215,6 +225,7 @@ pub fn sval_ids_contains(st: &Stack, id: u32) -> bool {
 impl<'a> Eng<'a> {
     pub fn new(prog: &'a Program, f: &'a Function, mut code: Code, parent: Option<&'a Env>, role: Role) -> Self {
         rewrite_delete_optional(&mut code);
+        rewrite_returned_updates(&mut code);
         rewrite_value_tests(&mut code);
         rewrite_moved_sources(&mut code);
         rewrite_yields(&mut code);
@@ -271,8 +282,12 @@ impl<'a> Eng<'a> {
             inside: false,
             holding: false,
             tested: None,
+            places: Default::default(),
+            updates: false,
             seq_operands: false,
             gotos: Vec::new(),
+            wanted: Vec::new(),
+            blocks: Vec::new(),
             declared: vec![false; f.vardefs.len()],
             classes: Vec::new(),
             pats: Vec::new(),
@@ -958,10 +973,6 @@ fn rewrite_yields(code: &mut Code) {
     }
 }
 
-/// `delete a?.b`: the short-circuit paths are `undefined; goto J` with
-/// `J: drop; push_true`, the normal path `delete; goto J+2`.  Make the
-/// short-circuit paths push `true` and jump past J so the usual
-/// optional-chain recognition applies.
 /// `dup; if_true J; drop` where J is a conditional jump that only tests
 /// the value (QuickJS's value form of `a || b` used as a condition): the
 /// outcome of J is known on the jump, so jump straight past it (or to its
@@ -995,6 +1006,7 @@ fn rewrite_value_tests(code: &mut Code) {
             code.insns[k].op = Op::Nop;
             code.insns[k + 1].target = Some(dest);
             code.insns[k + 2].op = Op::Nop;
+            skip_goto(code, k + 1);
             changed = true;
         }
         if !changed {
@@ -1003,6 +1015,47 @@ fn rewrite_value_tests(code: &mut Code) {
     }
 }
 
+/// `if_true T; goto E; <dead code>; T:` -> `if_false E; T:`
+/// (`(a || (0 && b)) ? c : d`).
+fn skip_goto(code: &mut Code, test: usize) {
+    let Some(to) = code.insns[test].target.map(|t| code.index_of(t)) else { return };
+    let Some(skip) = (test + 1..to).find(|&k| code.insns[k].op != Op::Nop) else { return };
+    let (pc, end) = (code.pc_of(skip), code.pc_of(to));
+    let entered = |i: &Insn| i.target.is_some_and(|t| t >= pc && t < end) && !(i.pc >= pc && i.pc < end);
+    if code.insns[skip].op != Op::Goto || code.insns.iter().any(entered) {
+        return;
+    }
+    code.insns[test].target = code.insns[skip].target;
+    code.insns[test].op = if code.insns[test].op == Op::IfTrue { Op::IfFalse } else { Op::IfTrue };
+    for i in &mut code.insns[skip..to] {
+        i.op = Op::Nop;
+        i.target = None;
+    }
+}
+
+/// `return o[k] ||= v` has a `return` for each outcome:
+///   put_array_el; return; E: nip; nip; return
+/// Leave one, as when the value is not returned.
+fn rewrite_returned_updates(code: &mut Code) {
+    use Op::{Goto, Nip, PutArrayEl, PutField, PutPrivateField, PutSuperValue, Return};
+    for k in 1..code.insns.len() {
+        let stored = matches!(code.insns[k - 1].op, PutField | PutArrayEl | PutPrivateField | PutSuperValue);
+        if code.insns[k].op != Return || !stored {
+            continue;
+        }
+        let nips = code.insns[k + 1..].iter().take_while(|i| i.op == Nip).count();
+        let end = k + 1 + nips;
+        if nips > 0 && code.insns.get(end).is_some_and(|i| i.op == Return) {
+            code.insns[k].op = Goto;
+            code.insns[k].target = Some(code.pc_of(end));
+        }
+    }
+}
+
+/// `delete a?.b`: the short-circuit paths are `undefined; goto J` with
+/// `J: drop; push_true`, the normal path `delete; goto J+2`.  Make the
+/// short-circuit paths push `true` and jump past J so the usual
+/// optional-chain recognition applies.
 fn rewrite_delete_optional(code: &mut Code) {
     let n = code.insns.len();
     for k in 1..n {

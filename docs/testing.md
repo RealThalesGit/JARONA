@@ -17,6 +17,8 @@ python3 tests/roundtrip.py tests/generate_program.py /path/to/quickjs
 python3 tests/roundtrip.py tests/generate_modern.py /path/to/quickjs [--strip]
 # Statements in a scrambled order, as obfuscators leave them.
 python3 tests/roundtrip.py tests/generate_flattened.py /path/to/quickjs [--strip]
+# Every combination of loop, `switch`, `try` or `if` with every jump.
+python3 tests/jumps.py /path/to/quickjs [--strip]
 # --first 100000 --count 5000: other seeds.
 # Shrink a failing example to a few lines.
 python3 tests/reduce.py target/roundtrip-xxxx/123/input.js /path/to/quickjs

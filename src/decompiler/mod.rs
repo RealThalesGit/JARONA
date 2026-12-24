@@ -6,6 +6,7 @@
 //! * `flow`    – order of the instructions: obfuscated or unusual code
 //! * `func`    – per-function driver, closures, classes
 //! * `passes`  – parameter recovery and clean-ups
+//! * `restore` – functions in blocks, tables of constants
 //! * `tidy`    – last touches: names, literals
 //! * `printer` – JavaScript output
 
@@ -20,6 +21,7 @@ pub mod names;
 pub mod passes;
 pub mod printer;
 mod rename;
+mod restore;
 mod stripped;
 mod tidy;
 mod walk;
@@ -104,7 +106,7 @@ pub fn decompile_script(prog: &Program, f: &Function) -> String {
     let out = func::decompile_function(prog, f, None, Role::Script, 0);
     let mut body = Vec::new();
     if f.js_mode & 1 != 0 {
-        body.push(Stmt::Expr(Expr::str("use strict")));
+        body.push(func::use_strict());
     }
     // `var` declarations never initialised in the code
     let mut vars = Vec::new();

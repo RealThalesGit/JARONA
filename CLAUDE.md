@@ -31,6 +31,7 @@ sh tests/run-tests.sh                                  # every output mode, no Q
 QJS_DIR=/path/to/quickjs sh tests/run-modules.sh       # also run-sanitize.sh, run-heap.sh
 sh tests/run-versions.sh /path/to/quickjs-A /path/to/quickjs-B     # several releases; STRIP=1 for no debug info
 python3 tests/roundtrip.py tests/generate_modern.py /path/to/quickjs [--strip]   # random programs
+python3 tests/jumps.py /path/to/quickjs [--strip]      # every loop/switch/try with every jump
 python3 tests/reduce.py target/roundtrip-xxxx/123/input.js /path/to/quickjs      # shrink a failure
 ```
 
@@ -51,10 +52,11 @@ They are detected per file by checking that atom references line up with the ato
 - `engine.rs`: symbolic stack, names and values. A stack entry (`SVal`) has an identity shared by the copies `dup` makes; `&&`/`||`/`??`, assignments used as values and `x++` are recognised through it.
 - `exec.rs`: what each instruction does (`step`), variable stores, destructuring patterns.
 - `control.rs`: turns instruction ranges into statements (`region`): conditionals, loops, `switch`, `try`, and compiler idioms (`idiom`).
-- `flow.rs`: the order of the instructions. `clean` undoes obfuscation (constants in sums, false conditions, flattening) in programs that show signs of it, for every release; when a function comes out with unstructured jumps or warnings (`Eng::trouble`), `func.rs` tries the equivalent `other_orders` and keeps the best.
+- `flow.rs`: the order of the instructions. `clean` undoes obfuscation (constants in sums, false conditions, flattening) in programs that show signs of it, for every release; when a function comes out with unstructured jumps or warnings (`Eng::trouble`), `func.rs` tries the equivalent `other_orders` and keeps the best. Jumps still left become `break`s out of labeled blocks (`Eng::blocks`), and `left_out` counts what a changed order would lose.
 - `dispatch.rs`: turns the other forms of flattening (`let`, `switch (state)`, `"2|0|1".split("|")`) into the one `flow.rs` follows. It changes nothing unless the whole order is found.
 - `func.rs`: drives a function, its closures and classes.
 - `passes.rs`: clean-up on the finished syntax tree (`ast.rs`), such as parameters and `for` loops.
+- `restore.rs`: on the whole script: functions declared in blocks (the compiler makes them twice) and tables of constants (`t[3]` becomes the value).
 - `tidy.rs`: last touches on the whole script (`i$1` back to `i`, split strings), before `printer.rs`.
 - `stripped.rs`: rebuilds the variable table of functions without debug information. It modifies the `Program`, so disassemble before decompiling if you need both.
 

@@ -618,6 +618,7 @@ impl<'a> Eng<'a> {
                 self.push(st, v)
             }
             GetField => {
+                self.note_read(st, 1);
                 let o = self.popx(st);
                 let e = self.member_atom(o, ins.atom);
                 self.push(st, e)
@@ -629,10 +630,12 @@ impl<'a> Eng<'a> {
                 self.consumed.insert(o.id);
                 let oe = self.materialize(o.e.clone());
                 let e = self.member_atom(oe, ins.atom);
+                self.places.insert(o.id);
                 st.push(o);
                 self.push(st, e)
             }
             GetLength => {
+                self.note_read(st, 1);
                 let o = self.popx(st);
                 self.push(st, member(o, JsString::from_str("length")))
             }
@@ -656,12 +659,14 @@ impl<'a> Eng<'a> {
                         }
                     }
                 }
+                self.updates = self.was_read(st, 1);
                 let o = self.popx(st);
                 let t = self.member_atom(o, ins.atom);
                 self.store_lhs(t, v, st, out);
             }
             GetPrivateField => {
                 let name = self.popx(st);
+                self.note_read(st, 1);
                 let o = self.popx(st);
                 let e = Expr::Private { obj: Box::new(o), name: private_name(&name), optional: false };
                 self.push(st, e)
@@ -669,6 +674,7 @@ impl<'a> Eng<'a> {
             PutPrivateField => {
                 let name = self.popx(st);
                 let v = self.pop(st);
+                self.updates = self.was_read(st, 1);
                 let o = self.popx(st);
                 let t = Expr::Private { obj: Box::new(o), name: private_name(&name), optional: false };
                 self.store_lhs(t, v, st, out);
@@ -685,6 +691,7 @@ impl<'a> Eng<'a> {
                 self.push(st, Expr::PrivateIn(private_name(&name), Box::new(o)))
             }
             GetArrayEl => {
+                self.note_read(st, 2);
                 let p = self.popx(st);
                 let o = self.popx(st);
                 let e = index_expr(o, p);
@@ -695,6 +702,7 @@ impl<'a> Eng<'a> {
                 let p = self.pop(st);
                 let o = self.pop(st);
                 st.extend([o.clone(), p.clone(), o, p]);
+                self.note_read(st, 2);
                 let p = self.popx(st);
                 let o = self.popx(st);
                 let e = index_expr(o, p);
@@ -711,12 +719,14 @@ impl<'a> Eng<'a> {
             }
             PutArrayEl => {
                 let v = self.pop(st);
+                self.updates = self.was_read(st, 2);
                 let p = self.popx(st);
                 let o = self.popx(st);
                 let t = index_expr(o, p);
                 self.store_lhs(t, v, st, out);
             }
             GetSuperValue => {
+                self.note_read(st, 1);
                 let p = self.popx(st);
                 let _o = self.pop(st);
                 let _this = self.pop(st);
@@ -724,6 +734,7 @@ impl<'a> Eng<'a> {
             }
             PutSuperValue => {
                 let v = self.pop(st);
+                self.updates = self.was_read(st, 1);
                 let p = self.popx(st);
                 let _o = self.pop(st);
                 let _this = self.pop(st);
@@ -1310,8 +1321,8 @@ impl<'a> Eng<'a> {
         // x++ / ++x
         if let Some(m) = self.mk_of(&v.e).cloned() {
             match m {
-                Mk::PostNew(pair, x, inc) if *x == target => {
-                    let upd = Expr::Update { inc, prefix: false, arg: x };
+                Mk::PostNew(pair, x, inc) if holds(&x, &target) => {
+                    let upd = update(*x, target.clone(), inc, false);
                     self.replace_post_old(pair, upd, st, out);
                     // `set_*` keeps the new value: `c++ & c`
                     if keep {
@@ -1319,8 +1330,8 @@ impl<'a> Eng<'a> {
                     }
                     return;
                 }
-                Mk::IncOf(x, inc) if *x == target => {
-                    let upd = Expr::Update { inc, prefix: true, arg: x };
+                Mk::IncOf(x, inc) if holds(&x, &target) => {
+                    let upd = update(*x, target, inc, true);
                     self.finish_value(upd, v.id, keep, st, out);
                     return;
                 }
@@ -1391,6 +1402,7 @@ impl<'a> Eng<'a> {
 
     /// Store into an arbitrary assignment target (member, reference).
     pub fn store_lhs(&mut self, target: Expr, v: SVal, st: &mut Stack, out: &mut Vec<Stmt>) {
+        let updates = std::mem::take(&mut self.updates);
         if let Some(Mk::IterValue(slot)) = self.mk_of(&v.e).cloned() {
             self.loop_bind[slot] = Some(ForBinding { decl: None, pat: Pattern::Target(Box::new(target)) });
             return;
@@ -1400,13 +1412,13 @@ impl<'a> Eng<'a> {
         }
         if let Some(m) = self.mk_of(&v.e).cloned() {
             match m {
-                Mk::PostNew(pair, x, inc) if *x == target => {
-                    let upd = Expr::Update { inc, prefix: false, arg: x };
+                Mk::PostNew(pair, x, inc) if holds(&x, &target) => {
+                    let upd = update(*x, target, inc, false);
                     self.replace_post_old(pair, upd, st, out);
                     return;
                 }
-                Mk::IncOf(x, inc) if *x == target => {
-                    let upd = Expr::Update { inc, prefix: true, arg: x };
+                Mk::IncOf(x, inc) if holds(&x, &target) => {
+                    let upd = update(*x, target, inc, true);
                     self.finish_value(upd, v.id, false, st, out);
                     return;
                 }
@@ -1414,6 +1426,7 @@ impl<'a> Eng<'a> {
             }
         }
         let value = self.val(v.clone());
+        self.updates = updates;
         self.finish_store(Pattern::Target(Box::new(target)), None, value, v.id, false, false, st, out);
     }
 
@@ -1537,6 +1550,21 @@ impl<'a> Eng<'a> {
         }
     }
 
+    /// The object and the key on top of the stack (`n` values) are about to be
+    /// read.  A store with copies of them updates that place: `o[f()] += x`
+    /// calls `f` once, unlike `o[f()] = o[f()] + x`.
+    pub fn note_read(&mut self, st: &Stack, n: usize) {
+        let Some(at) = st.len().checked_sub(n) else { return };
+        let ids: Vec<u32> = st[at..].iter().map(|v| v.id).collect();
+        if ids.iter().all(|id| st[..at].iter().any(|v| v.id == *id)) {
+            self.places.extend(ids);
+        }
+    }
+
+    fn was_read(&self, st: &Stack, n: usize) -> bool {
+        st.len() >= n && st[st.len() - n..].iter().all(|v| self.places.contains(&v.id))
+    }
+
     /// Complete an assignment `target = value`.
     #[allow(clippy::too_many_arguments)]
     fn finish_store(
@@ -1557,7 +1585,8 @@ impl<'a> Eng<'a> {
             _ => None,
         };
         // compound assignment `x = x op y` -> `x op= y`
-        let (op, value) = compound(&target_expr, value);
+        let updates = std::mem::take(&mut self.updates);
+        let (op, value) = compound(&target_expr, value, updates);
         // the assignment becomes a statement ahead of the pending values
         if !as_value && self.has_own_values(id, st) {
             if decl.is_none() {
@@ -1987,8 +2016,9 @@ fn private_name(e: &Expr) -> String {
     }
 }
 
-/// `x = x op y` -> (`op`, y)
-fn compound(target: &Option<Expr>, value: Expr) -> (&'static str, Expr) {
+/// `x = x op y` -> (`op`, y).  `updates`: the value comes from this very
+/// place, whose object and key were evaluated once.
+fn compound(target: &Option<Expr>, value: Expr, updates: bool) -> (&'static str, Expr) {
     let Some(t) = target else { return ("", value) };
     let pure_target = match t {
         Expr::Id(_) => true,
@@ -1997,7 +2027,7 @@ fn compound(target: &Option<Expr>, value: Expr) -> (&'static str, Expr) {
         Expr::Private { obj, .. } => matches!(**obj, Expr::Id(_) | Expr::This),
         _ => false,
     };
-    if !pure_target {
+    if !pure_target && !updates {
         return ("", value);
     }
     match value {
@@ -2111,4 +2141,21 @@ fn reads(e: &Expr, target: &Expr) -> bool {
     let mut hit = false;
     super::passes::visit_expr(e, &mut |x| hit |= x == target);
     hit
+}
+
+/// Is `x` what `target` holds?  A variable just assigned stays on the stack
+/// for its next use: `(c = f(), c++)`.
+fn holds(x: &Expr, target: &Expr) -> bool {
+    *x == *target
+        || matches!((x, target), (Expr::Assign(_, p, _), Expr::Id(_)) if matches!(&**p, Pattern::Target(t) if **t == *target))
+}
+
+/// `target++` and the like, after the assignment `x` may be.
+fn update(x: Expr, target: Expr, inc: bool, prefix: bool) -> Expr {
+    let first = (x != target).then_some(x);
+    let step = Expr::Update { inc, prefix, arg: Box::new(target) };
+    match first {
+        Some(x) => Expr::Seq(vec![x, step]),
+        None => step,
+    }
 }

@@ -53,27 +53,32 @@ pub(super) trait Walk {
     }
 
     fn pat(&mut self, p: &mut Pattern) {
-        let rest = match p {
-            Pattern::Target(e) => return self.expr(e),
-            Pattern::Array(els, rest) => {
-                els.iter_mut().flatten().for_each(|e| self.elem(e));
-                rest
-            }
-            Pattern::Object(props, rest) => {
-                for (k, e) in props {
-                    self.key(k);
-                    self.elem(e);
-                }
-                rest
-            }
-        };
-        if let Some(r) = rest {
-            self.pat(r);
-        }
+        pat(self, p);
     }
 
     fn expr(&mut self, e: &mut Expr) {
         expr(self, e);
+    }
+}
+
+/// Visit the parts of a pattern.
+pub(super) fn pat<W: Walk + ?Sized>(w: &mut W, p: &mut Pattern) {
+    let rest = match p {
+        Pattern::Target(e) => return w.expr(e),
+        Pattern::Array(els, rest) => {
+            els.iter_mut().flatten().for_each(|e| w.elem(e));
+            rest
+        }
+        Pattern::Object(props, rest) => {
+            for (k, e) in props {
+                w.key(k);
+                w.elem(e);
+            }
+            rest
+        }
+    };
+    if let Some(r) = rest {
+        w.pat(r);
     }
 }
 

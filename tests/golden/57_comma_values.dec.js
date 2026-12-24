@@ -217,7 +217,7 @@ const box = { x: 1, y: 4 };
 const list = [3, 4, 5];
 log.push(localCommas(3), commas([3, 4, 5], 1, 2));
 log.push(tag`a${f(5), 4}b${delete box.zz, "x" in box, 6}`);
-log.push(`${list.concat(1), list.length}-${f(6), box.y}`);
+log.push(`${(list.concat(1), list.length)}-${(f(6), box.y)}`);
 log.push({ a: (f(7), 1), b: (f(8), [2, ...list, (f(9), 3)]) }.b.join());
 for (const v of [0, 1]) {
   for (const x of conditional(v, f, list)) {

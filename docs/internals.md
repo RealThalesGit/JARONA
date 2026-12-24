@@ -87,6 +87,7 @@ src/
     ├── passes.rs        parameter recovery and clean-up passes
     ├── stripped.rs      variables of functions without debug information
     ├── rename.rs        renaming of a variable
+    ├── restore.rs       functions in blocks, tables of constants
     ├── tidy.rs          last touches: shorter names, plain literals
     ├── walk.rs          mutable walk over the syntax tree
     ├── ast.rs           JavaScript syntax tree

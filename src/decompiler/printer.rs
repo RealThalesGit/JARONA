@@ -850,7 +850,7 @@ impl Printer {
                     self.out.push_str(&escape_js(q, Quote::Backtick));
                     if let Some(e) = exprs.get(i) {
                         self.out.push_str("${");
-                        self.expr(e, P_SEQ);
+                        self.expr(e, P_ASSIGN);
                         self.out.push('}');
                     }
                 }

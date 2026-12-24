@@ -1174,7 +1174,7 @@ pub(super) fn var_names(body: &[Stmt], names: &mut Vec<String>) {
 
 /// Visit every statement of `body`, nested ones included (not into
 /// functions).
-fn visit_nested(body: &[Stmt], f: &mut dyn FnMut(&Stmt)) {
+pub(super) fn visit_nested(body: &[Stmt], f: &mut dyn FnMut(&Stmt)) {
     for s in body {
         f(s);
         match s {
