@@ -258,12 +258,16 @@ fn restore(f: &mut Function, atoms: &AtomTable, be: bool, budget: &mut usize) {
     if !f.unreadable && !f.vardefs.is_empty() && !f.flags.has_debug && f.vardefs.iter().all(|v| v.name == 0) {
         let code = Code::of(f, be);
         name_prologue(f, &code.insns, atoms);
-        name_class_parts(f, &code.insns, atoms, be);
-        // the dead zone of `let` and `const` starts with this instruction
-        for ins in code.insns.iter().filter(|i| i.op == Op::SetLocUninitialized) {
-            if let Some(v) = local(f, ins) {
-                v.is_lexical = true;
-                v.scope_level = 1;
+        // (the code as it was too: the output may keep what `clean` left out)
+        let original = f.clean.is_some().then(|| Code::original(f, be));
+        for code in [Some(code), original].into_iter().flatten() {
+            name_class_parts(f, &code.insns, atoms, be);
+            // the dead zone of `let` and `const` starts with this instruction
+            for ins in code.insns.iter().filter(|i| i.op == Op::SetLocUninitialized) {
+                if let Some(v) = local(f, ins) {
+                    v.is_lexical = true;
+                    v.scope_level = 1;
+                }
             }
         }
     }
@@ -396,7 +400,8 @@ fn name_class_parts(f: &mut Function, code: &[Insn], atoms: &AtomTable, be: bool
                 dead.insert(ins.arg);
                 continue;
             }
-            Op::DefineClass => {
+            // (the name of a computed one is that of its key, and not bound)
+            Op::DefineClass | Op::DefineClassComputed => {
                 open.push((ins.atom, dead.clone()));
                 continue;
             }

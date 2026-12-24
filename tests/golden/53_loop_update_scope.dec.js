@@ -84,17 +84,18 @@ function a6() {
 function a7() {
   let u = 0;
   for (let i = 0; i < 4; i++) {
-    if (i != 1) {
-      class K {
-        g() {
-          return i;
-        }
-      }
-      if (i == 2) {
-        u += 100;
-      }
-      u += new K().g();
+    if (i == 1) {
+      continue;
     }
+    class K {
+      g() {
+        return i;
+      }
+    }
+    if (i == 2) {
+      u += 100;
+    }
+    u += new K().g();
   }
   return u;
 }

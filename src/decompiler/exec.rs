@@ -130,7 +130,6 @@ impl<'a> Eng<'a> {
         Expr::Call { callee: Box::new(callee), args, optional: false }
     }
 
-    /// Call of `func` with an explicit `this`.
     /// Is what comes before instruction `i` a read that throws when the
     /// variable does not exist, or not yet (or `typeof` that)?
     fn may_throw(&self, i: usize) -> bool {
@@ -333,8 +332,9 @@ impl<'a> Eng<'a> {
                     && !sval_ids_contains(st, v.id)
                 {
                     out.push(Stmt::Expr(v.e));
-                } else if self.may_throw(i) && is_read(&v.e) && !self.has_own_values(v.id, st) {
+                } else if self.may_throw(i) && is_read(&v.e) {
                     // `try { ObjC; } catch (e) { ... }`: throws if missing
+                    self.inside |= self.has_own_values(v.id, st);
                     out.push(Stmt::Expr(v.e));
                 } else {
                     self.drop_value(v, st, out);
@@ -665,7 +665,23 @@ impl<'a> Eng<'a> {
                     Some(Mk::Ref(t)) => (**t).clone(),
                     _ => Expr::Raw("/* ref */ undefined".into()),
                 };
-                self.store_lhs(target, v, st, out);
+                // `var { x: p } = o;` stores through a reference in sloppy code
+                let local = match &target {
+                    Expr::Id(n) if self.in_with.is_empty() => (self.arg_count()..self.declared.len())
+                        .find(|&k| self.env.vardef_names[k] == *n)
+                        .filter(|&k| !self.declared[k] && !self.f.vardefs[k].is_lexical),
+                    _ => None,
+                };
+                let var = local.map(Var::Local);
+                if var.is_none()
+                    || !self.pattern_store(
+                        Pattern::Target(Box::new(target.clone())),
+                        var.as_ref().map(|v| (v, false)),
+                        &v,
+                    )
+                {
+                    self.store_lhs(target, v, st, out);
+                }
             }
             DefineVar | CheckDefineVar => {
                 if ins.op == DefineVar {
@@ -911,9 +927,7 @@ impl<'a> Eng<'a> {
             DefineClass | DefineClassComputed => {
                 let ctor = self.popx(st);
                 let parent = self.popx(st);
-                if ins.op == DefineClassComputed {
-                    let _k = self.pop(st);
-                }
+                // (DefineClassComputed: the key under them stays, for `define_array_el`)
                 self.define_class(ins.atom, ins.arg2, parent, ctor, st);
             }
             GetLoc | GetLocCheck | GetLocCheckthis => self.rd(self.local(ins.arg), st),
@@ -922,7 +936,9 @@ impl<'a> Eng<'a> {
             PutLoc | PutLocCheck | PutLocCheckInit | SetLoc => {
                 let v = self.pop(st);
                 let var = self.local(ins.arg);
-                self.store_var(var, ins.op == PutLocCheckInit, v, ins.op == SetLoc, st, out);
+                if ins.op == SetLoc || !self.field_key(&var, &v, st) {
+                    self.store_var(var, ins.op == PutLocCheckInit, v, ins.op == SetLoc, st, out);
+                }
             }
             PutArg | SetArg => {
                 let v = self.pop(st);
@@ -1482,7 +1498,14 @@ impl<'a> Eng<'a> {
                 // starts with that value)
                 let args = &self.env.vardef_names[..self.arg_count()];
                 let own = self.env.func_name.as_ref() == Some(&name);
-                if i < self.declared.len() && self.f.vardefs[i].scope_level == 0 && (args.contains(&name) || own) {
+                // (or of a variable in the pattern of a parameter)
+                let bound = (args.len()..self.declared.len()).any(|k| {
+                    k != i && self.declared[k] && self.env.vardef_names[k] == name && self.f.vardefs[k].is_lexical
+                });
+                if i < self.declared.len()
+                    && self.f.vardefs[i].scope_level == 0
+                    && (args.contains(&name) || own || bound)
+                {
                     self.declared[i] = true;
                 }
             }
@@ -1926,6 +1949,24 @@ impl<'a> Eng<'a> {
         let proto_m = self.mk(Mk::ClassProto(c));
         self.push(st, ctor_m);
         self.push(st, proto_m);
+    }
+
+    /// Is this the computed key of a field, on its way to a variable of the
+    /// compiler?  The class keeps it.
+    fn field_key(&mut self, var: &Var, v: &SVal, st: &Stack) -> bool {
+        if self.cur == 0 || self.op_at(self.cur - 1) != Some(Op::ToPropkey) {
+            return false;
+        }
+        // nothing but the class and its prototype is under it
+        let Some(Mk::ClassCtor(c) | Mk::ClassProto(c)) = st.last().and_then(|v| self.mk_of(&v.e)) else {
+            return false;
+        };
+        let c = *c;
+        let variable = self.var_name(var);
+        let key = self.val(v.clone());
+        let class = Rc::make_mut(&mut self.classes[c]);
+        class.field_keys.push(FieldKey { variable, key, before: class.members.len() });
+        true
     }
 
     fn current_class(&self, st: &Stack) -> Option<usize> {

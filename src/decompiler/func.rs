@@ -7,6 +7,7 @@ use crate::bytecode::insn::Code;
 use crate::bytecode::opcodes::{Era, Op};
 use crate::bytecode::value::{Function, Program, Value};
 use std::cell::Cell;
+use std::collections::VecDeque;
 
 /// Result of decompiling one function.
 pub struct FuncOut {
@@ -496,12 +497,14 @@ impl<'a> Eng<'a> {
         if let Some(k) = cb.fields_init {
             fields.extend(fields_from(&initialiser(k), false));
         }
+        let mut statics = Vec::new();
         for &k in &cb.static_init {
-            fields.extend(fields_from(&initialiser(k), true));
+            statics.extend(fields_from(&initialiser(k), true));
         }
-        // fields first (instance, then static), as written in most code
-        let mut all = fields;
-        all.append(&mut members);
+        let (all, lost) = in_key_order(fields, statics, members, cb.field_keys);
+        if lost > 0 {
+            self.warn(&format!("{lost} computed key(s) of a class without their field"));
+        }
         let ctor = cb.ctor.map(|k| self.funcs[k].clone()).and_then(|mut f| {
             f.name = None;
             f.style = FuncStyle::ClassConstructor;
@@ -531,6 +534,46 @@ impl<'a> Eng<'a> {
         }
         class
     }
+}
+
+/// The members of a class, with the fields first (instance, then static) as
+/// in most code.  Keys are evaluated in the order of the members, so a field
+/// with a computed one goes where that is.  The rest: keys of no field.
+fn in_key_order(
+    fields: Vec<ClassMember>,
+    statics: Vec<ClassMember>,
+    methods: Vec<ClassMember>,
+    keys: Vec<FieldKey>,
+) -> (Vec<ClassMember>, usize) {
+    let is = |m: &ClassMember, name: &str| matches!(&m.key, PropKey::Computed(k) if matches!(&**k, Expr::Id(n) if n == name));
+    let mut lists = [VecDeque::from(fields), VecDeque::from(statics)];
+    let mut all = Vec::new();
+    let mut lost = 0;
+    let mut methods = methods.into_iter();
+    let mut taken = 0;
+    for key in keys {
+        let place = lists.iter().position(|l| l.iter().any(|m| is(m, &key.variable)));
+        let Some(list) = place.map(|l| &mut lists[l]) else {
+            lost += 1;
+            continue;
+        };
+        all.extend(methods.by_ref().take(key.before.saturating_sub(taken)));
+        taken = taken.max(key.before);
+        // the fields of a kind get their values in this order
+        while let Some(mut m) = list.pop_front() {
+            let found = is(&m, &key.variable);
+            if found {
+                m.key = PropKey::Computed(Box::new(key.key.clone()));
+            }
+            all.push(m);
+            if found {
+                break;
+            }
+        }
+    }
+    let [fields, statics] = lists;
+    all.extend(fields.into_iter().chain(statics).chain(methods));
+    (all, lost)
 }
 
 /// The directive that makes a function strict.

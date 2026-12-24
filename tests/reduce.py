@@ -22,7 +22,7 @@ def differs(text):
             # a variable whose declaration was removed is no finding
             if expected.returncode or b"is not defined" in expected.stderr + expected.stdout:
                 return False
-            if run(qjsc, "-c", "-o", "a.c", "a.js").returncode:
+            if run(qjsc, *strip, "-c", "-o", "a.c", "a.js").returncode:
                 return False
             run(binary, "-d", "a.c", "-o", "b.js")
         except subprocess.TimeoutExpired:
@@ -74,11 +74,18 @@ if __name__ == "__main__":
     parser.add_argument("source", type=Path)
     parser.add_argument("quickjs", type=Path)
     parser.add_argument("--binary", type=Path, default=Path("target/release/jarona-decompile"))
+    parser.add_argument("--strip", action="store_true", help="compile without debug information")
     parser.add_argument("--timeout", type=float, default=1)
     args = parser.parse_args()
     qjs, qjsc = (args.quickjs.resolve() / tool for tool in ("qjs", "qjsc"))
     binary = args.binary.resolve()
-    source = args.source.read_text()
+    source, strip = args.source.read_text(), []
+    if args.strip:
+        # (an option of the later releases, a directive before)
+        if b"-s " in subprocess.run([qjsc, "-h"], capture_output=True).stdout:
+            strip = ["-s"]
+        else:
+            source = '"use strip";\n' + source
     if not differs(source):
         raise SystemExit("the program does not behave differently")
     print("\n".join(reduce(source.split("\n"))))

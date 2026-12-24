@@ -1,6 +1,6 @@
 //! Clean-up passes over a decompiled function body.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use super::ast::*;
 use super::engine::*;
@@ -368,6 +368,39 @@ pub fn walk_blocks_mut(body: &mut Vec<Stmt>, f: &mut dyn FnMut(&mut Vec<Stmt>)) 
     f(body);
 }
 
+/// The loop `while (i < n) { ... if (c) { X; i++; } else { Y; break; } }`:
+/// the update goes to the end, as `if (!c) { Y; break; } X; i++;`.
+fn update_last(test: &Expr, body: &mut Vec<Stmt>) {
+    let updates = |b: &[Stmt]| {
+        let Some(Stmt::Expr(e)) = b.last() else { return false };
+        updated_var(e).is_some_and(|n| {
+            let mut seen = false;
+            visit_expr(test, &mut |x| seen |= matches!(x, Expr::Id(m) if m == n));
+            seen
+        })
+    };
+    let leaves = |b: &[Stmt]| matches!(b.last(), Some(Stmt::Break(_) | Stmt::Return(_) | Stmt::Throw(_)));
+    let Some(Stmt::If(_, then, Some(els))) = body.last() else { return };
+    let first = updates(then) && leaves(els);
+    if !first && !(updates(els) && leaves(then)) {
+        return;
+    }
+    let names = block_names(if first { then } else { els });
+    let before = &body[..body.len() - 1];
+    if !names.is_disjoint(&block_names(before)) || !names.is_disjoint(&used_ids(before)) {
+        return;
+    }
+    let Some(Stmt::If(c, then, Some(els))) = body.pop() else { unreachable!() };
+    let (c, exit, rest) = if first { (negate(c), els, then) } else { (c, then, els) };
+    if names.iter().any(|n| used_ids(&[Stmt::Expr(c.clone())]).contains(n) || used_ids(&exit).contains(n)) {
+        // (they are other variables there)
+        body.push(Stmt::If(c, exit, Some(rest)));
+        return;
+    }
+    body.push(Stmt::If(c, exit, None));
+    body.extend(rest);
+}
+
 /// In loop bodies, `if (c) { X; continue; } Y` (Y up to the end of the
 /// body) becomes `if (c) { X } else { Y }`: jump threading turns the end of
 /// an `if` branch inside a loop into a jump to the loop header.
@@ -642,19 +675,20 @@ fn is_written(params: &[Param], body: &[Stmt], skip: usize, name: &str) -> bool 
 
 fn prologue_params(eng: &Eng, params: &mut [Param], body: &mut Vec<Stmt>) {
     let names: Vec<String> = params.iter().map(|p| single_target(&p.pat).unwrap_or("").to_string()).collect();
-    // With a default anywhere, QuickJS copies every parameter before the body
-    // starts: the first copy of each is the parameter itself.
-    let all_copied = body.iter().any(|s| match s {
+    let stripped = is_stripped(eng.f);
+    // (`length` did not count the patterns, which have no name)
+    let early = eng.f.dialect.era() <= Era::Q2020_09;
+    // With a default anywhere, QuickJS since 2020-11 copies every parameter
+    // before the body starts: the first copy of each is the parameter itself.
+    let has_defaults = body.iter().any(|s| match s {
         Stmt::Decl(_, ds) => {
             ds.iter().any(|(_, v)| v.as_ref().is_some_and(|v| names.iter().any(|n| default_of(v, n).is_some())))
         }
         _ => false,
     });
+    let all_copied = has_defaults && !early;
     let mut copied = vec![false; params.len()];
-    let stripped = is_stripped(eng.f);
-    // (`length` did not count the patterns, which have no name)
-    let early = eng.f.dialect.era() <= Era::Q2020_09 && !stripped;
-    let is_pattern = |i: usize| early && names[i].starts_with("_arg");
+    let is_pattern = |i: usize| early && !stripped && names[i].starts_with("_arg");
     let counted = |i: usize| (0..i).filter(|k| !is_pattern(*k)).count();
     let k = 0;
     while k < body.len() {
@@ -699,6 +733,13 @@ fn prologue_params(eng: &Eng, params: &mut [Param], body: &mut Vec<Stmt>) {
             }
         };
         let i = names.iter().position(|x| *x == arg).unwrap();
+        // (`a = b` between two parameters)
+        let bound = super::exec::pattern_names(&target);
+        let others =
+            params.iter().enumerate().filter(|(k, _)| *k != i).flat_map(|(_, p)| super::exec::pattern_names(&p.pat));
+        if others.into_iter().any(|n| bound.contains(&n)) {
+            break;
+        }
         // the function's `length` ends at the first default
         if default.is_some() {
             let before = !is_pattern(i) && counted(i) < eng.f.defined_arg_count as usize;
@@ -772,8 +813,379 @@ fn prologue_params(eng: &Eng, params: &mut [Param], body: &mut Vec<Stmt>) {
 
 // ---------------------------------------------------------------- loops --
 
+/// What closures see of the variables declared before loops.
+struct Rounds {
+    /// One binding for the whole loop: `for (let ...)` would renew it.
+    shared: HashSet<String>,
+    /// A new binding for each round, made right before the update, and the
+    /// variables that the update stores, if there is one.
+    renewed: HashMap<String, Option<HashSet<String>>>,
+}
+
+/// `let i = 0; while (c) { ... }`, where each round has its own `i`, is a
+/// `for (let i = 0; c; ...) { ... }`.
+fn renewed_loops(body: &mut Vec<Stmt>, rounds: &Rounds) {
+    if rounds.renewed.is_empty() {
+        return;
+    }
+    let mut k = 0;
+    while k < body.len() {
+        let first = first_renewed(body, k, rounds);
+        if let Some(first) = first {
+            let mut ds: Declarators = Vec::new();
+            for s in body.drain(first..k) {
+                if let Stmt::Decl(_, d) = s {
+                    ds.extend(d);
+                }
+            }
+            k = first;
+            let (label, target) = match &mut body[k] {
+                Stmt::Labeled(l, s) => (Some(l.clone()), &mut **s),
+                s => (None, s),
+            };
+            if let Stmt::While(c, b) = target {
+                let update = take_update(b, &ds, rounds, label.as_deref());
+                exits_first(b);
+                let c = std::mem::replace(c, Expr::Undefined);
+                let test = (c != Expr::Bool(true)).then_some(c);
+                *target = Stmt::For(Some(ForInit::Decl(DeclKind::Let, ds)), test, update, std::mem::take(b));
+            }
+        }
+        k += 1;
+    }
+}
+
+/// Where the declarations of the variables that the loop `body[k]` renews
+/// start, if it can be written with them.
+fn first_renewed(body: &[Stmt], k: usize, rounds: &Rounds) -> Option<usize> {
+    let (label, inner) = match &body[k] {
+        Stmt::Labeled(l, s) => (Some(l.as_str()), &**s),
+        s => (None, s),
+    };
+    let Stmt::While(_, b) = inner else { return None };
+    let later = used_ids(&body[k + 1..]);
+    let renewed = |s: &Stmt| match s {
+        Stmt::Decl(DeclKind::Let, ds) => ds.iter().all(|(p, _)| {
+            let names = super::exec::pattern_names(p);
+            !names.is_empty() && names.iter().all(|n| rounds.renewed.contains_key(n) && !later.contains(n))
+        }),
+        _ => false,
+    };
+    let first = body[..k].iter().rposition(|s| !renewed(s)).map_or(0, |i| i + 1);
+    let ds: Declarators = body[first..k]
+        .iter()
+        .flat_map(|s| match s {
+            Stmt::Decl(_, d) => d.clone(),
+            _ => Vec::new(),
+        })
+        .collect();
+    let updated = ds.iter().flat_map(|(p, _)| super::exec::pattern_names(p)).any(|n| rounds.renewed[&n].is_some());
+    let ok = first < k && (!updated || take_update(&mut b.clone(), &ds, rounds, label).is_some());
+    ok.then_some(first)
+}
+
+/// Take the update out of the body of a loop that renews `ds`: the same
+/// statements wherever a round ends.
+fn take_update(body: &mut Vec<Stmt>, ds: &Declarators, rounds: &Rounds, label: Option<&str>) -> Option<Expr> {
+    let names = ds.iter().flat_map(|(p, _)| super::exec::pattern_names(p));
+    let stored: HashSet<&String> = names.filter_map(|n| rounds.renewed.get(&n)?.as_ref()).flatten().collect();
+    if stored.is_empty() || label.is_some_and(|l| continues_to(body, l)) {
+        return None;
+    }
+    let mut update = None;
+    if !without_update(body, true, &stored, &mut update) {
+        return None;
+    }
+    let mut update: Vec<Expr> = update?;
+    let own = block_names(body);
+    if update.iter().any(|e| !used_ids(&[Stmt::Expr(e.clone())]).is_disjoint(&own)) {
+        return None;
+    }
+    Some(if update.len() == 1 { update.remove(0) } else { Expr::Seq(update) })
+}
+
+/// In QuickJS, `continue` skips the new binding that a round of `for (let ...)`
+/// ends with.  Where the program has none, the end of the round is reached
+/// another way: `if (a) { if (b) continue; X } Y` -> `if (a) { if (!b) X } else Y`.
+fn end_rounds(s: &mut Stmt, rounds: &Rounds, labels: &mut u32) {
+    let mut label = if let Stmt::Labeled(l, _) = &*s { Some(l.clone()) } else { None };
+    let target = if let Stmt::Labeled(_, x) = &mut *s { &mut **x } else { &mut *s };
+    let Stmt::For(Some(ForInit::Decl(_, ds)), _, _, b) = target else { return };
+    let mut names = ds.iter().flat_map(|(p, _)| super::exec::pattern_names(p));
+    if !names.any(|n| rounds.renewed.contains_key(&n)) {
+        return;
+    }
+    let end = Stmt::Continue(label.as_ref().map(|l| format!("{ROUND_END}{l}")));
+    if !ends_round(b, &end) {
+        return;
+    }
+    let mut new = b.clone();
+    if !falls_to_end(&mut new, &end) {
+        new = b.clone();
+        let mut fresh = || {
+            *labels += 1;
+            format!("L{labels}")
+        };
+        let block = fresh();
+        let to_block = Stmt::Break(Some(block.clone()));
+        each_end(&mut new, &end, true, &mut |s| *s = to_block.clone());
+        // (see `continue_to_cond`: a plain `break` would leave the block)
+        let outer = label.clone().unwrap_or_else(fresh);
+        if super::control::label_breaks(&mut new, &outer) {
+            label = Some(outer);
+        }
+        new = vec![Stmt::Labeled(block, Box::new(Stmt::Block(new)))];
+    }
+    *b = new;
+    let mut used = false;
+    walk_blocks_mut(b, &mut |b| {
+        let to = |s: &Stmt| matches!(s, Stmt::Break(l) | Stmt::Continue(l) if l.is_some() && *l == label);
+        used |= b.iter().any(to);
+    });
+    let target = std::mem::replace(target, Stmt::Block(Vec::new()));
+    *s = match label.filter(|_| used) {
+        Some(l) => Stmt::Labeled(l, Box::new(target)),
+        None => target,
+    };
+}
+
+/// Call `f` for the statements of `body` that end the round: a `continue`
+/// outside the loops in it (`own`), or `end`, the one with a label.
+fn each_end(body: &mut [Stmt], end: &Stmt, own: bool, f: &mut dyn FnMut(&mut Stmt)) {
+    for s in body {
+        match s {
+            Stmt::If(_, a, b) => {
+                each_end(a, end, own, f);
+                each_end(b.as_deref_mut().unwrap_or_default(), end, own, f);
+            }
+            Stmt::Block(b) => each_end(b, end, own, f),
+            Stmt::Labeled(_, x) => each_end(std::slice::from_mut(&mut **x), end, own, f),
+            Stmt::Switch(_, cases) => cases.iter_mut().for_each(|c| each_end(&mut c.body, end, own, f)),
+            Stmt::Try(b, c, last) => {
+                each_end(b, end, own, f);
+                each_end(c.as_mut().map(|(_, b)| &mut b[..]).unwrap_or_default(), end, own, f);
+                each_end(last.as_deref_mut().unwrap_or_default(), end, own, f);
+            }
+            Stmt::While(_, b)
+            | Stmt::DoWhile(b, _)
+            | Stmt::For(_, _, _, b)
+            | Stmt::ForIn(_, _, b)
+            | Stmt::ForOf(_, _, b, _) => each_end(b, end, false, f),
+            s if (own && *s == Stmt::Continue(None)) || (*s == *end && *s != Stmt::Continue(None)) => f(s),
+            _ => {}
+        }
+    }
+}
+
+fn ends_round(body: &[Stmt], end: &Stmt) -> bool {
+    let mut found = false;
+    each_end(&mut body.to_vec(), end, true, &mut |_| found = true);
+    found
+}
+
+/// The `break`s of `body` that leave the loop it is the body of.
+fn own_breaks(body: &mut [Stmt], f: &mut dyn FnMut(&mut Vec<Stmt>, usize)) {
+    for s in body {
+        match s {
+            Stmt::If(_, a, b) => {
+                breaks_in(a, f);
+                if let Some(b) = b {
+                    breaks_in(b, f);
+                }
+            }
+            Stmt::Block(b) => breaks_in(b, f),
+            Stmt::Labeled(_, x) => own_breaks(std::slice::from_mut(&mut **x), f),
+            Stmt::Try(b, c, last) => {
+                breaks_in(b, f);
+                if let Some((_, b)) = c {
+                    breaks_in(b, f);
+                }
+                if let Some(b) = last {
+                    breaks_in(b, f);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn breaks_in(b: &mut Vec<Stmt>, f: &mut dyn FnMut(&mut Vec<Stmt>, usize)) {
+    own_breaks(b, f);
+    if let Some(k) = b.iter().position(|s| *s == Stmt::Break(None)) {
+        f(b, k);
+    }
+}
+
+fn count_breaks(b: &[Stmt]) -> usize {
+    let mut n = 0;
+    breaks_in(&mut b.to_vec(), &mut |_, _| n += 1);
+    n
+}
+
+/// Does nothing that follows `b` run after it?
+fn never_falls(b: &[Stmt]) -> bool {
+    match b.last() {
+        Some(Stmt::While(Expr::Bool(true), b) | Stmt::For(_, None, _, b)) => count_breaks(b) == 0,
+        _ => block_terminates(b),
+    }
+}
+
+/// Write `body`, at the end of a round, without what ends the round there
+/// (see [`each_end`]).  False where that takes a label.
+fn falls_to_end(body: &mut Vec<Stmt>, end: &Stmt) -> bool {
+    let Some(k) = body.iter().position(|s| ends_round(std::slice::from_ref(s), end)) else { return true };
+    let mut rest = body.split_off(k + 1);
+    let clash =
+        |a: &[Stmt], b: &[Stmt]| !block_names(a).is_disjoint(&used_ids(b)) || !block_names(b).is_disjoint(&used_ids(a));
+    match &mut body[k] {
+        Stmt::Continue(_) => {
+            body.pop();
+            true
+        }
+        Stmt::If(c, then, els) => {
+            let mut other = els.take().unwrap_or_default();
+            if !rest.is_empty() {
+                let to = match (never_falls(then), never_falls(&other)) {
+                    (true, _) => &mut other,
+                    (_, true) => &mut *then,
+                    _ => return false,
+                };
+                if clash(to, &rest) {
+                    return false;
+                }
+                to.append(&mut rest);
+            }
+            if !falls_to_end(then, end) || !falls_to_end(&mut other, end) {
+                return false;
+            }
+            if then.is_empty() && !other.is_empty() {
+                *c = negate(std::mem::replace(c, Expr::Undefined));
+                *then = std::mem::take(&mut other);
+            }
+            *els = (!other.is_empty()).then_some(other);
+            true
+        }
+        Stmt::Block(b) => rest.is_empty() && falls_to_end(b, end),
+        s @ (Stmt::While(..) | Stmt::DoWhile(..) | Stmt::For(..) | Stmt::ForIn(..) | Stmt::ForOf(..)) => {
+            // `do { A; if (b) END } while (c); X` -> `while (true) { A; if (b) break; if (!c) { X } }`
+            if !rest.is_empty() {
+                if count_breaks(&rest) > 0 || ends_round(&rest, end) || has_own_continue(&rest) {
+                    return false;
+                }
+                if !never_falls(&rest) {
+                    rest.push(Stmt::Break(None));
+                }
+                match s {
+                    Stmt::DoWhile(b, c) if count_breaks(b) == 0 && !has_own_continue(b) && !clash(b, &rest) => {
+                        let mut b = std::mem::take(b);
+                        b.push(Stmt::If(negate(c.clone()), rest, None));
+                        *s = Stmt::While(Expr::Bool(true), b);
+                    }
+                    Stmt::While(Expr::Bool(true), b) | Stmt::For(_, None, _, b)
+                        if count_breaks(b) == 1 && !clash(b, &rest) =>
+                    {
+                        breaks_in(b, &mut |b, k| {
+                            b.truncate(k);
+                            b.append(&mut rest);
+                        });
+                    }
+                    _ => return false,
+                }
+            }
+            let (Stmt::While(_, b)
+            | Stmt::DoWhile(b, _)
+            | Stmt::For(_, _, _, b)
+            | Stmt::ForIn(_, _, b)
+            | Stmt::ForOf(_, _, b, _)) = s
+            else {
+                return false;
+            };
+            own_continue_ends(b, end, &mut |s| *s = Stmt::Break(None));
+            !ends_round(std::slice::from_ref(s), end)
+        }
+        _ => false,
+    }
+}
+
+/// Those of [`each_end`] with the label, where a `break` leaves the loop
+/// with the body `body`.
+fn own_continue_ends(body: &mut [Stmt], end: &Stmt, f: &mut dyn FnMut(&mut Stmt)) {
+    for s in body {
+        match s {
+            Stmt::If(_, a, b) => {
+                own_continue_ends(a, end, f);
+                own_continue_ends(b.as_deref_mut().unwrap_or_default(), end, f);
+            }
+            Stmt::Block(b) => own_continue_ends(b, end, f),
+            Stmt::Try(b, c, last) => {
+                own_continue_ends(b, end, f);
+                own_continue_ends(c.as_mut().map(|(_, b)| &mut b[..]).unwrap_or_default(), end, f);
+                own_continue_ends(last.as_deref_mut().unwrap_or_default(), end, f);
+            }
+            s if s == end => f(s),
+            _ => {}
+        }
+    }
+}
+
+fn continues_to(body: &[Stmt], label: &str) -> bool {
+    let mut found = false;
+    walk_blocks_mut(&mut body.to_vec(), &mut |b| {
+        found |= b.iter().any(|s| matches!(s, Stmt::Continue(Some(l)) if l.trim_start_matches(ROUND_END) == label));
+    });
+    found
+}
+
+/// Remove the update from the ends of the round in `body`: its own
+/// `continue`s, and its end if the round ends there (`last`).
+fn without_update(body: &mut Vec<Stmt>, last: bool, stored: &HashSet<&String>, update: &mut Option<Vec<Expr>>) -> bool {
+    let n = body.len();
+    for (i, s) in body.iter_mut().enumerate() {
+        let last = last && i + 1 == n;
+        let ok = match s {
+            Stmt::If(_, a, b) => {
+                (!last || b.is_some())
+                    && without_update(a, last, stored, update)
+                    && b.as_mut().map_or(true, |b| without_update(b, last, stored, update))
+            }
+            Stmt::Block(b) => without_update(b, last, stored, update),
+            Stmt::Continue(l) if is_own(l) => i + 1 == n,
+            s => !has_own_continue(std::slice::from_ref(s)),
+        };
+        if !ok {
+            return false;
+        }
+    }
+    let end = match body.last() {
+        Some(Stmt::Continue(l)) if is_own(l) => n - 1,
+        Some(Stmt::Break(_) | Stmt::Return(_) | Stmt::Throw(_) | Stmt::Continue(_)) => return true,
+        Some(Stmt::If(..) | Stmt::Block(_)) if last => return true,
+        _ if last => n,
+        _ => return true,
+    };
+    let mut seen = HashSet::new();
+    let start = body[..end]
+        .iter()
+        .rposition(|s| match s {
+            Stmt::Expr(e) => !stepped_var(e).is_some_and(|v| stored.iter().any(|s| *s == v) && seen.insert(v)),
+            _ => true,
+        })
+        .map_or(0, |i| i + 1);
+    let exprs = body[start..end].iter().filter_map(|s| match s {
+        Stmt::Expr(e) => Some(e.clone()),
+        _ => None,
+    });
+    let exprs: Vec<Expr> = exprs.collect();
+    if exprs.is_empty() || update.as_ref().is_some_and(|u| *u != exprs) {
+        return false;
+    }
+    *update = Some(exprs);
+    body.drain(start..end);
+    true
+}
+
 /// `let i = 0; for (; c; u) {}` -> `for (let i = 0; c; u) {}`
-fn form_for_loops(body: &mut Vec<Stmt>, mergeable: &HashSet<String>) {
+fn form_for_loops(body: &mut Vec<Stmt>, mergeable: &HashSet<String>, rounds: &Rounds) {
     let mut k = 0;
     while k + 1 < body.len() {
         let next_is_for = match &body[k + 1] {
@@ -785,7 +1197,7 @@ fn form_for_loops(body: &mut Vec<Stmt>, mergeable: &HashSet<String>) {
             Stmt::Decl(kind, ds) if *kind != DeclKind::Var && next_is_for => {
                 let names: Vec<String> = ds.iter().flat_map(|(p, _)| super::exec::pattern_names(p)).collect();
                 let later = used_ids(&body[k + 2..]);
-                !names.is_empty() && names.iter().all(|n| !later.contains(n))
+                !names.is_empty() && names.iter().all(|n| !later.contains(n) && !rounds.shared.contains(n))
             }
             _ => false,
         };
@@ -830,13 +1242,18 @@ fn form_for_loops(body: &mut Vec<Stmt>, mergeable: &HashSet<String>) {
     }
 }
 
+/// Is a `continue` with this label one of the loop it stands in?
+fn is_own(label: &Option<String>) -> bool {
+    label.as_ref().map_or(true, |l| l == OWN_CONTINUE)
+}
+
 /// Replace the `continue`s of `body` that target the loop owning it with
 /// `by`.  Returns whether one was inside a `finally` block.
 pub fn own_continue_replace(body: &mut [Stmt], by: &Stmt, in_finally: bool) -> bool {
     let mut fin = false;
     for s in body.iter_mut() {
         match s {
-            Stmt::Continue(None) => {
+            Stmt::Continue(l) if is_own(l) => {
                 *s = by.clone();
                 fin |= in_finally;
             }
@@ -917,7 +1334,7 @@ pub fn head_continues(body: &mut [Stmt], fix: bool, own: Option<&str>) -> bool {
 /// Does `body` contain a `continue` that targets the loop owning it?
 pub fn has_own_continue(body: &[Stmt]) -> bool {
     body.iter().any(|s| match s {
-        Stmt::Continue(None) => true,
+        Stmt::Continue(l) => is_own(l),
         Stmt::If(_, a, b) => has_own_continue(a) || b.as_ref().is_some_and(|b| has_own_continue(b)),
         Stmt::Block(b) => has_own_continue(b),
         Stmt::Labeled(_, s) => {
@@ -960,6 +1377,9 @@ fn updated_var(e: &Expr) -> Option<&str> {
 fn while_to_for(body: &mut Vec<Stmt>, mergeable: &HashSet<String>) {
     let mut k = 0;
     while k < body.len() {
+        if let Stmt::While(c, b) = &mut body[k] {
+            update_last(c, b);
+        }
         let convert = match &body[k] {
             Stmt::While(_, b) if bound_to_block(b, &b[b.len().saturating_sub(1)..]) > 0 => false,
             Stmt::While(c, b) if b.len() >= 2 && !has_own_continue(b) => match b.last() {
@@ -1458,8 +1878,13 @@ pub fn function_body(eng: &mut Eng, params: &mut [Param], body: &mut Vec<Stmt>) 
         mergeable.remove(n);
     }
     // closures see one binding per iteration: only `for (let ...)` does that
-    for i in eng.per_iteration() {
-        mergeable.extend(eng.env.vardef_names.get(i).cloned());
+    let mut rounds = Rounds { shared: captured, renewed: HashMap::new() };
+    for (i, stored) in eng.per_iteration() {
+        let name = |i: usize| eng.env.vardef_names.get(i).cloned();
+        let Some(n) = name(i) else { continue };
+        mergeable.insert(n.clone());
+        rounds.shared.remove(&n);
+        rounds.renewed.insert(n, stored.map(|s| s.into_iter().filter_map(name).collect()));
     }
     // trailing `return;` / `return this;` in constructors
     if matches!(eng.role, Role::ClassCtor { .. }) && matches!(body.last(), Some(Stmt::Return(Some(Expr::This)))) {
@@ -1476,17 +1901,31 @@ pub fn function_body(eng: &mut Eng, params: &mut [Param], body: &mut Vec<Stmt>) 
         continue_to_else(b);
         cleanup(b);
         tests_first(b);
-        form_for_loops(b, &mergeable);
+        form_for_loops(b, &mergeable, &rounds);
+        renewed_loops(b, &rounds);
         while_to_for(b, &mergeable);
         absorb_inits(b);
-        super::tidy::inline_field_keys(b);
         prefix_updates(b);
         merge_nested_ifs(b);
     });
+    let mut labels = eng.label_count;
+    walk_blocks_mut(body, &mut |b| {
+        for s in b.iter_mut() {
+            end_rounds(s, &rounds, &mut labels);
+        }
+    });
+    eng.label_count = labels;
     // (the passes of an enclosing block still change the inner ones)
     walk_blocks_mut(body, &mut |b| {
         unreached_jumps(b);
         bool_contexts(b);
+    });
+    walk_blocks_mut(body, &mut |b| {
+        for s in b.iter_mut() {
+            if let Stmt::Continue(l) = s {
+                *l = l.take().filter(|l| l != OWN_CONTINUE).map(|l| l.trim_start_matches(ROUND_END).to_string());
+            }
+        }
     });
     // locals that are used but never declared
     let used = used_ids(body);

@@ -90,6 +90,15 @@ const key = k => {
   return k;
 };
 class Parts {
+  get #twice() {
+    return this.#value * 2;
+  }
+  set #twice(v) {
+    this.#value = v / 2;
+  }
+  static #next() {
+    return ++Parts.#count;
+  }
   #value = 1;
   [key("a")] = 1;
   static #count = 5;
@@ -100,15 +109,6 @@ class Parts {
   }
   static {
     this.other = typeof hidden;
-  }
-  get #twice() {
-    return this.#value * 2;
-  }
-  set #twice(v) {
-    this.#value = v / 2;
-  }
-  static #next() {
-    return ++Parts.#count;
   }
   change() {
     this.#twice = 10;

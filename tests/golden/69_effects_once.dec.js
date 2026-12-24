@@ -46,7 +46,7 @@ function later(list) {
   return w;
 }
 function swap(c) {
-  let v;
+  var v;
   [v, c] = [c, v];
   return [v, c];
 }

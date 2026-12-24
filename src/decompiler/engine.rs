@@ -87,12 +87,23 @@ pub struct PatBuild {
     pub fresh: Vec<Expr>,
 }
 
+/// The computed key of a field, which the compiler keeps in a variable for
+/// the function that makes the fields.
+#[derive(Clone, Debug)]
+pub struct FieldKey {
+    pub variable: String,
+    pub key: Expr,
+    /// The number of methods before it: keys are evaluated in order.
+    pub before: usize,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct ClassBuild {
     pub name: Option<String>,
     pub extends: Option<Expr>,
     pub ctor: Option<usize>,
     pub members: Vec<ClassMember>,
+    pub field_keys: Vec<FieldKey>,
     pub fields_init: Option<usize>,
     pub static_init: Vec<usize>,
     pub derived: bool,
@@ -112,11 +123,23 @@ pub struct Brk {
     /// `continue` only in the loop's `while (true)` form (see
     /// `HEAD_CONTINUE`).
     pub head_pc: Option<u32>,
+    /// Where the rounds of a loop that renews its variables end (see
+    /// [`Eng::renewed`]).  A `continue` goes to `cont_pc`, after that.
+    pub round_pc: Option<u32>,
 }
 
 /// Label prefix of a `continue` to a do-while loop's header, rewritten when
 /// the loop takes its `while (true)` form.
 pub const HEAD_CONTINUE: &str = "\u{1}";
+
+/// Label of a `continue` of the program in a loop that renews its variables
+/// (without functions made there, or in another engine, it is like the end of
+/// the round; QuickJS does not renew them after a `continue`).
+pub const OWN_CONTINUE: &str = "\u{2}";
+
+/// Label prefix of the `continue` that stands for the end of a round of an
+/// outer loop: its variables are renewed there.
+pub const ROUND_END: &str = "\u{3}";
 
 /// Where a variable lives.
 #[derive(Clone, Debug, PartialEq)]
@@ -157,6 +180,8 @@ pub struct Eng<'a> {
     pub internals: Vec<Mk>,
     next_id: u32,
     pub consumed: HashSet<u32>,
+    /// The instructions that end a round (see [`Eng::renewed`]).
+    pub rounds: HashSet<usize>,
     /// Jumps that `threaded_operand` made part of a value.
     pub threaded: HashSet<usize>,
     pub ctxs: Vec<Brk>,
@@ -290,6 +315,7 @@ impl<'a> Eng<'a> {
             internals: Vec::new(),
             next_id: 1,
             consumed: HashSet::new(),
+            rounds: HashSet::new(),
             threaded: HashSet::new(),
             ctxs: Vec::new(),
             active_loops: Vec::new(),
@@ -331,6 +357,7 @@ impl<'a> Eng<'a> {
             pure_array: Cell::new(None),
             home_of: std::collections::HashMap::new(),
         };
+        e.rounds = (0..e.code.insns.len()).filter(|&c| e.renewed(c).is_some()).collect();
         e.depth = e.compute_depth();
         e.env = e.build_env();
         e.declare_2026_globals();
@@ -761,6 +788,8 @@ impl<'a> Eng<'a> {
                         Some(t) if t != pc => pc = t,
                         _ => return pc,
                     },
+                    // (the end of a round is not where `continue` goes)
+                    Op::CloseLoc if self.rounds.contains(&i) && !self.rounds.contains(&(i + 1)) => return pc,
                     Op::Nop | Op::CloseLoc => pc = self.pc(i + 1),
                     _ => return pc,
                 },
@@ -772,8 +801,31 @@ impl<'a> Eng<'a> {
 
     /// Variables declared before a loop that renews them for each iteration
     /// (`for (let ...)` with closures): `close_loc` right before the update.
-    pub fn per_iteration(&self) -> Vec<usize> {
-        (0..self.code.insns.len()).filter_map(|c| self.renewed(c)).map(|v| v + self.arg_count()).collect()
+    /// With each, what the update stores, if there is an update.
+    pub fn per_iteration(&self) -> Vec<(usize, Option<Vec<usize>>)> {
+        let insns = &self.code.insns;
+        let args = self.arg_count();
+        let next_round = |c: usize| {
+            let v = self.renewed(c)?;
+            let b = (c..insns.len()).find(|&k| insns[k].target.is_some())?;
+            let h = self.idx(insns[b].target?);
+            // (without a test, the update is at the start and `goto` enters
+            // the loop after it)
+            let entry = h.checked_sub(1).map(|k| &insns[k]).filter(|x| x.op == Op::Goto);
+            let body = entry.and_then(|x| x.target).map(|t| self.idx(t)).filter(|&k| k > h && k < c);
+            let update: Vec<&Insn> = (insns[c..b].iter().chain(&insns[h..body.unwrap_or(h)]))
+                .filter(|x| !matches!(x.op, Op::CloseLoc | Op::Nop))
+                .collect();
+            let stores = |x: &&&Insn| {
+                matches!(
+                    x.op,
+                    Op::PutLoc | Op::SetLoc | Op::PutLocCheck | Op::SetLocCheck | Op::IncLoc | Op::DecLoc | Op::AddLoc
+                )
+            };
+            let stored = || update.iter().filter(stores).map(|x| x.arg as usize + args).collect();
+            Some((v + args, (!update.is_empty()).then(stored)))
+        };
+        (0..insns.len()).filter_map(next_round).collect()
     }
 
     /// The local that instruction `c` gives a new binding for the next round
@@ -788,6 +840,13 @@ impl<'a> Eng<'a> {
         let h = insns[b].target.filter(|&t| t <= insns[c].pc).map(|t| self.idx(t))?;
         let own = insns[h..=b].iter().any(|x| x.op == Op::SetLocUninitialized && x.arg == v);
         (!own).then_some(v as usize)
+    }
+
+    /// The instruction that ends the rounds of the loop with the header `h`
+    /// and the back jump `b`, if it renews variables.
+    pub fn round_end(&self, h: usize, b: usize) -> Option<usize> {
+        let plain = |k: &usize| self.code.insns[*k].target.is_none();
+        (h..b).rev().take_while(plain).find(|k| self.rounds.contains(k))
     }
 
     pub fn same_target(&self, a: u32, b: u32) -> bool {
@@ -875,13 +934,32 @@ impl<'a> Eng<'a> {
         let e = self.materialize(e);
         match &e {
             Expr::Internal(_) => {}
-            _ if self.is_idle(&e) => {}
+            // (a read alone is seen to in `Drop`)
+            _ if self.is_idle(&e) && (matches!(e, Expr::Id(_)) || !self.may_be_missing(&e)) => {}
             Expr::Seq(items) => {
                 for x in items.clone() {
                     self.emit_effect(x, out);
                 }
             }
             _ => out.push(Stmt::Expr(e)),
+        }
+    }
+
+    /// Does the idle expression `e` read a global, which throws where there is
+    /// none (`x === 2`, unlike `typeof x`)?
+    pub fn may_be_missing(&self, e: &Expr) -> bool {
+        match e {
+            Expr::Id(n) => {
+                let outer = self.env.closure_names.iter().position(|x| x == n);
+                // (QuickJS 2026 has the globals there too)
+                let bound = outer.is_some_and(|k| self.f.closure_vars.get(k).map_or(true, |cv| !cv.is_global()));
+                let known = bound || self.declared_globals.contains(n) || self.uses_tmp.contains(n);
+                !known && !self.env.vardef_names.contains(n)
+            }
+            Expr::Unary(UnOp::Not, x) => self.may_be_missing(x),
+            Expr::Bin(_, a, b) => self.may_be_missing(a) || self.may_be_missing(b),
+            Expr::Array(xs) => xs.iter().flatten().any(|x| self.may_be_missing(x)),
+            _ => false,
         }
     }
 

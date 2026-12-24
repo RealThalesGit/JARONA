@@ -54,7 +54,7 @@ jarona-decompile --verify /path/to/quickjs app.bin -o app.js
 ```
 
 ```text
-info: --verify: 6 function(s): 3 with the same instructions, 2 with others that use the same
+info: --verify: 6 function(s): 3 with the same instructions, 2 with others that do the same
 warning: --verify: update (function #5, line 18 of app.js)
     only in the original: 10
     only in the output: 11
@@ -62,16 +62,16 @@ error: --verify: 1 function(s) to look at: a difference may be an error, or the 
 ```
 
 - *The same instructions*: the function compiles to the same code.
-- *Others that use the same*: the same calls, names, values and operators, the
-  same number of times, in code that is not identical. Another release of
-  QuickJS does this, as does undoing obfuscation.
+- *Others that do the same*: the same calls, names, values and operators, the
+  same number of times, and the same steps after each step and each outcome of
+  a condition, in code that is not identical. Another release of QuickJS does
+  this, as does undoing obfuscation.
 - Every other function is listed with what differs. The exit status is then 1,
   as it is when the output does not compile.
 
-It is a check, not a proof. It does not see one variable used in place of
-another. For functions without the same instructions it does not see a
-condition that is reversed, a `break` that is missing or things in another
-order either. A difference is not always an error: the decompiler
+It is a check, not a proof: it finds most errors, but does not see one variable
+used in place of another, nor some conditions that are reversed or `break`s that are missing between
+similar statements. A difference is not always an error: the decompiler
 writes `a || (a = {})` as `a ||= {}` and leaves out code that cannot run.
 
 Best is the release the script was compiled with (`-s` shows it), as more

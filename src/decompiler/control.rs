@@ -396,6 +396,7 @@ impl<'a> Eng<'a> {
             used_label: false,
             is_loop: false,
             head_pc: None,
+            round_pc: None,
         });
         let mut body = Vec::new();
         self.region_exit(i, t, st.clone(), pc, &mut body);
@@ -657,9 +658,15 @@ impl<'a> Eng<'a> {
                 let label = if innermost { None } else { Some(self.ctx_label(k)) };
                 return Some(Stmt::Break(label));
             }
-            if c.is_loop && c.cont_pc.is_some_and(|b| self.same_target(b, target)) {
+            let ends_round = c.round_pc.is_some_and(|b| self.same_target(b, target));
+            if c.is_loop && (ends_round || c.cont_pc.is_some_and(|b| self.same_target(b, target))) {
                 let innermost_loop = self.ctxs[k + 1..].iter().all(|x| !x.is_loop);
-                let label = if innermost_loop { None } else { Some(self.ctx_label(k)) };
+                let label = match innermost_loop {
+                    true if ends_round || c.round_pc.is_none() => None,
+                    true => Some(OWN_CONTINUE.to_string()),
+                    false if ends_round => Some(format!("{ROUND_END}{}", self.ctx_label(k))),
+                    false => Some(self.ctx_label(k)),
+                };
                 return Some(Stmt::Continue(label));
             }
             if c.is_loop && c.head_pc.is_some_and(|b| self.same_target(b, target)) {
@@ -709,8 +716,11 @@ impl<'a> Eng<'a> {
             // a loop body that ends in a nested loop: its end is where the
             // next round starts, the code there is where `break` leads
             let round = exit.filter(|&pc| !self.same_target(pc, target));
-            let breaks =
-                |c: &Brk| c.is_loop && c.cont_pc == round && c.break_pc.is_some_and(|b| self.same_target(b, target));
+            let breaks = |c: &Brk| {
+                c.is_loop
+                    && c.round_pc.or(c.cont_pc) == round
+                    && c.break_pc.is_some_and(|b| self.same_target(b, target))
+            };
             return round.is_none() || !self.ctxs.last().is_some_and(breaks);
         }
         exit.is_some_and(|pc| self.same_target(pc, target))
@@ -1311,7 +1321,8 @@ impl<'a> Eng<'a> {
         // A break/continue through a finally block ends in a goto to
         // the enclosing loop. Other paths can still skip the else arm.
         let leaves_loop = last.op == Op::Goto && last.target.is_some_and(|t| self.jump_stmt_peek(t));
-        if !back && !leaves_loop && !last.leaves() {
+        // (or with a `finally` block, without the dead jump after it)
+        if !back && !leaves_loop && !last.leaves() && last.op != Op::Ret {
             return None;
         }
         let mut join = None;
@@ -1347,7 +1358,6 @@ impl<'a> Eng<'a> {
         Some((e, e_pc))
     }
 
-    /// Would a jump to `t` be a break/continue? (no side effects)
     /// Is [a, b) entered only at `a` and left only at `b` (forward jumps
     /// inside it allowed)?
     fn self_contained(&self, a: usize, b: usize) -> bool {
@@ -1418,10 +1428,12 @@ impl<'a> Eng<'a> {
             && self.code.insns[ti - 1].target.is_some_and(|e| e > t)
     }
 
+    /// Would a jump to `t` be a break/continue? (no side effects)
     fn jump_stmt_peek(&self, t: u32) -> bool {
         self.ctxs.iter().any(|c| {
             c.break_pc.is_some_and(|b| self.same_target(b, t))
                 || (c.is_loop && c.cont_pc.is_some_and(|b| self.same_target(b, t)))
+                || (c.is_loop && c.round_pc.is_some_and(|b| self.same_target(b, t)))
                 || (c.is_loop && c.head_pc.is_some_and(|b| self.same_target(b, t)))
         })
     }
@@ -1630,7 +1642,7 @@ impl<'a> Eng<'a> {
         if let Expr::Unary(UnOp::Not, inner) = c {
             return Expr::Cond(inner, Box::new(fv), Box::new(tv));
         }
-        if tv == fv && c.is_pure() {
+        if tv == fv && c.is_pure() && !self.may_be_missing(&c) {
             return tv;
         }
         Expr::Cond(Box::new(c), Box::new(tv), Box::new(fv))
@@ -2010,6 +2022,7 @@ impl<'a> Eng<'a> {
             used_label: false,
             is_loop: true,
             head_pc: None,
+            round_pc: self.round_end(u, b).map(|k| self.pc(k)),
         });
         let mut body = Vec::new();
         let falls = if looped {
@@ -2190,11 +2203,15 @@ impl<'a> Eng<'a> {
         for u in cands {
             // the variables of the iteration end right before the update
             let close = (u..b).rev().find(|&k| self.code.insns[k].op == Op::CloseLoc);
-            let u = close.unwrap_or(u);
+            // (a `continue` goes past the end of the round)
+            let after_round = |k: usize| k > 0 && self.rounds.contains(&(k - 1));
+            let u = close.unwrap_or(if after_round(u) { u - 1 } else { u });
             // straight-line code with no other entry
             let ok = (u..b).all(|k| {
                 let x = &self.code.insns[k];
-                x.target.is_none() && !(x.leaves() || x.op == Op::Ret) && (k == u || self.jump_srcs[k].is_empty())
+                x.target.is_none()
+                    && !(x.leaves() || x.op == Op::Ret)
+                    && (k == u || self.jump_srcs[k].is_empty() || (k == u + 1 && after_round(k)))
             });
             // a jump to the back jump itself skips the update: a `continue`
             let skips = self.jump_srcs[b].iter().any(|&s| s >= h && s < u);
@@ -2270,14 +2287,16 @@ impl<'a> Eng<'a> {
             let snap = self.save();
             let tmps = (self.uses_tmp.len(), self.tmp_count);
             let cont_pc = self.pc(update.unwrap_or(h));
+            let round = self.round_end(h, b);
             self.ctxs.push(Brk {
                 block: false,
                 break_pc: Some(exit_pc),
-                cont_pc: Some(cont_pc),
+                cont_pc: Some(round.map_or(cont_pc, |k| self.pc(k + 1))),
                 label: None,
                 used_label: false,
                 is_loop: true,
                 head_pc: None,
+                round_pc: round.map(|k| self.pc(k)),
             });
             let mut body = Vec::new();
             if let Some(body_end) = tail {
@@ -2553,6 +2572,7 @@ impl<'a> Eng<'a> {
                 used_label: false,
                 is_loop: true,
                 head_pc: (hpc != cont_pc).then_some(hpc),
+                round_pc: None,
             });
             body = Vec::new();
             declared_before = self.declared.clone();
@@ -2763,6 +2783,7 @@ impl<'a> Eng<'a> {
             used_label: false,
             is_loop: true,
             head_pc: None,
+            round_pc: None,
         });
         let mut body = Vec::new();
         self.active_loops.push(i + 2);
@@ -3175,6 +3196,7 @@ impl<'a> Eng<'a> {
             used_label: false,
             is_loop: false,
             head_pc: None,
+            round_pc: None,
         });
         let mut cases: Vec<SwitchCase> = Vec::new();
         for (n, &e) in entries.iter().enumerate() {
@@ -3541,7 +3563,7 @@ fn breaks_to(s: &Stmt, label: &str) -> bool {
 }
 
 /// Label only breaks owned by this loop. Nested switches and loops own theirs.
-fn label_breaks(body: &mut [Stmt], label: &str) -> bool {
+pub fn label_breaks(body: &mut [Stmt], label: &str) -> bool {
     let mut changed = false;
     for stmt in body {
         match stmt {

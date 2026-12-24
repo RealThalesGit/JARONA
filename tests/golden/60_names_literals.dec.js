@@ -144,10 +144,7 @@ function original(a) {
   say(a$3, a$1);
   return a$1;
 }
-function patterns(_arg0, ...s) {
-  let p;
-  var r;
-  ({ p, q: [r] } = _arg0);
+function patterns({ p, q: [r] }, ...s) {
   for (const [p, r] of [[1, 2]]) {
     say(p, r);
   }
@@ -173,12 +170,11 @@ function literals(o, x) {
   say(x < 3, x > 3, x <= 3, x >= 3, x == "1", x == null, typeof x == "number");
   const { name: n = 5 } = o;
   const p = { ["__proto__"]: 1, ab: 2, "c d": 3 };
-  const _static_computed_field_0 = "stat";
   class K {
-    static [_static_computed_field_0] = 2;
     ["constructor"]() {
       return 1;
     }
+    static stat = 2;
     mn() {
       return 3;
     }

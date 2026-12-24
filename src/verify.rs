@@ -7,15 +7,19 @@
 //! program can be written in more than one way.  So a function that is not the
 //! same is compared by what it uses: calls, names, values and operators, each
 //! with the number of times.  That finds what was lost, added or changed, but
-//! not things in another order: it is a check, not a proof.
+//! not things in another order: for those, `steps` has what follows what.  It is
+//! a check, not a proof.
+
+mod steps;
 
 use crate::bytecode::insn::{Code, Insn};
 use crate::bytecode::opcodes::Op;
 use crate::bytecode::value::{Function, Program, Value};
 use crate::bytecode::{parse_qjsc_c_source, value::parse_program};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use steps::steps;
 
 /// What a function uses, and how many times it is written.
 type Uses = BTreeMap<String, usize>;
@@ -34,7 +38,7 @@ pub struct Report {
     pub functions: usize,
     /// With the same instructions and constants.
     pub same: usize,
-    /// With other instructions that use the same.
+    /// With other instructions that use the same, in the same order.
     pub alike: usize,
     /// ... once their obfuscation is undone.
     pub cleaned: usize,
@@ -195,10 +199,28 @@ fn compare(old_prog: &Program, old: &Value, new_prog: &Program, new: &Value) -> 
     }
     for clean in [false, true] {
         rest.retain(|f| {
-            let Some(k) = by_uses.get_mut(&uses(old_prog, f, clean)).and_then(Vec::pop) else { return true };
+            let Some(same) = by_uses.get_mut(&uses(old_prog, f, clean)).filter(|s| !s.is_empty()) else { return true };
+            // of the ones that use the same, the one that does it in this order
+            const TRIED: usize = 20;
+            let code = if clean { Code::of(f, old_prog.big_endian) } else { Code::original(f, old_prog.big_endian) };
+            let before = steps(old_prog, &code);
+            let after = |k: usize| {
+                left[k].map_or_else(BTreeSet::new, |n| steps(new_prog, &Code::original(n, new_prog.big_endian)))
+            };
+            let found = same.iter().rev().take(TRIED).position(|k| after(*k) == before);
+            let k = same.remove(same.len() - 1 - found.unwrap_or(0));
+            if found.is_some() {
+                report.alike += 1;
+                report.cleaned += usize::from(clean);
+            } else {
+                let after = after(k);
+                report.different.push(Difference {
+                    name: place(old_prog, f, old_prog.atoms.text(f.name)),
+                    lost: before.difference(&after).cloned().collect(),
+                    added: after.difference(&before).cloned().collect(),
+                });
+            }
             left[k] = None;
-            report.alike += 1;
-            report.cleaned += usize::from(clean);
             false
         });
     }
@@ -454,7 +476,7 @@ fn operator(op: &str) -> &'static str {
         // a condition may be written the other way round
         "lt" | "gte" => "`<` or `>=`",
         "gt" | "lte" => "`>` or `<=`",
-        "eq" | "neq" => EQUAL,
+        "eq" | "neq" | "is_undefined_or_null" => EQUAL,
         "strict_eq" | "strict_neq" | "is_undefined" | "is_null" => SAME,
         "typeof_is_function" => IS_FUNCTION,
         "typeof_is_undefined" => IS_UNDEFINED,
@@ -493,7 +515,7 @@ fn reachable(code: &Code) -> Vec<&Insn> {
         }
         let to = i.target.map(|t| code.index_of(t));
         if i.is_cond_jump() {
-            if let Some(value) = constant(&insns[..k]) {
+            if let Some(value) = constant(insns[..k].iter()) {
                 let jumps = value == (i.op == Op::IfTrue);
                 todo.push(if jumps { to.unwrap_or(k + 1) } else { k + 1 });
                 continue;
@@ -507,15 +529,26 @@ fn reachable(code: &Code) -> Vec<&Insn> {
     insns.iter().zip(seen).filter(|(_, s)| *s).map(|(i, _)| i).collect()
 }
 
-/// `true`, `!false`: the condition that the code ends with, if it is one.
-fn constant(code: &[Insn]) -> Option<bool> {
-    let nots = code.iter().rev().take_while(|i| i.op.info().name == "lnot").count();
-    let value = match code.get(code.len().checked_sub(nots + 1)?)?.op.info().name {
-        "push_true" => true,
-        "push_false" => false,
-        _ => return None,
-    };
-    Some(value ^ (nots % 2 == 1))
+/// `true`, `!false`, `!![]`: the condition that the code ends with, if it is
+/// known.
+fn constant<'a>(code: impl DoubleEndedIterator<Item = &'a Insn>) -> Option<bool> {
+    let mut code = code.rev();
+    let mut not = false;
+    loop {
+        let i = code.next()?;
+        let value = match i.op {
+            Op::PushTrue => true,
+            Op::PushFalse => false,
+            Op::PushI32 => i.arg != 0,
+            Op::ArrayFrom if i.arg == 0 => true,
+            _ if i.op.info().name == "lnot" => {
+                not = !not;
+                continue;
+            }
+            _ => return None,
+        };
+        return Some(value ^ not);
+    }
 }
 
 #[cfg(test)]
@@ -575,5 +608,40 @@ mod tests {
             }
         }
         assert!(changed > 3);
+    }
+
+    /// Jumps on the opposite condition: the same instructions otherwise.
+    #[test]
+    fn reversed_conditions_are_found() {
+        let (mut changed, mut missed) = (0, 0);
+        for name in ["16_switch_flow", "42_minified", "55_loop_exits"] {
+            let old = fixture(name);
+            for at in 1..=old.functions().len() {
+                let mut new = fixture(name);
+                let be = new.big_endian;
+                let mut done = false;
+                each(&mut new.values[0], &mut |f| {
+                    let code = Code::original(f, be);
+                    let raw = |i: &&Insn| f.dialect.info(f.bytecode[i.pc as usize]).name;
+                    let compared = code.insns.iter().find(|i| matches!(raw(i), "lt" | "gt" | "strict_eq"));
+                    if let (true, Some(i)) = (f.index == at, compared) {
+                        let opposite = match raw(&i) {
+                            "lt" => "gte",
+                            "gt" => "lte",
+                            _ => "strict_neq",
+                        };
+                        let to = (0..=255).find(|op| f.dialect.info(*op).name == opposite).unwrap();
+                        f.bytecode[i.pc as usize] = to;
+                        done = true;
+                    }
+                });
+                let found = !check(&old, &new).is_ok();
+                assert!(done || !found, "{name}: function {at}");
+                changed += usize::from(done);
+                missed += usize::from(done && !found);
+            }
+        }
+        // (not where both outcomes go on with the same kind of step)
+        assert!(changed > 10 && missed * 10 <= changed, "{missed} of {changed}");
     }
 }

@@ -18,12 +18,13 @@ function two(x) {
 }
 function three(x) {
   for (let i = 0; i < 2; i++) {
-    if (!i) {
-      function h() {
-        return i;
-      }
-      log(h());
+    if (i) {
+      continue;
     }
+    function h() {
+      return i;
+    }
+    log(h());
   }
   log(h());
 }

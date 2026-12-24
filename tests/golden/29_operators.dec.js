@@ -2,6 +2,8 @@ const a = 2;
 const b = 3;
 const c = 4;
 console.log(a + b * c, (a + b) * c, a ** b ** 2, (-a) ** 2, -(a ** 2));
+a;
+b;
 console.log(a - (b - c), a - b - c, a / (b * c), c);
 console.log(typeof a, typeof undefinedThing, undefined, !a, ~b, -c, +"5");
 const o = { k: 1, m: 2 };

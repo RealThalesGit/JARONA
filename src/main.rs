@@ -395,7 +395,7 @@ fn report(r: &verify::Report) -> Result<(), String> {
         }
     };
     eprintln!(
-        "info: --verify: {} function(s): {} with the same instructions, {} with others that use the same",
+        "info: --verify: {} function(s): {} with the same instructions, {} with others that do the same",
         r.functions, r.same, r.alike
     );
     if r.cleaned > 0 {
@@ -410,9 +410,9 @@ fn report(r: &verify::Report) -> Result<(), String> {
         eprintln!("warning: --verify: {}", d.name);
         for (title, list) in [("only in the original", &d.lost), ("only in the output", &d.added)] {
             if !list.is_empty() {
-                let more = if list.len() > ITEMS { ", ..." } else { "" };
+                let more = if list.len() > ITEMS { "; ..." } else { "" };
                 let list: Vec<String> = list.iter().take(ITEMS).map(|i| short(i)).collect();
-                eprintln!("    {title}: {}{more}", list.join(", "));
+                eprintln!("    {title}: {}{more}", list.join("; "));
             }
         }
     }
