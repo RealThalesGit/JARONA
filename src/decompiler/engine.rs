@@ -181,6 +181,8 @@ pub struct Eng<'a> {
     pub warnings: Vec<String>,
     /// Number of places where the output may not do what the code does.
     pub trouble: usize,
+    /// The instructions that were read: see `left_out`.
+    pub read: Vec<bool>,
     /// Instruction being decompiled (for warnings).
     pub cur: usize,
     pub uses_tmp: Vec<String>,
@@ -246,6 +248,7 @@ impl<'a> Eng<'a> {
                 }
             }
         }
+        let read = vec![false; code.insns.len()];
         let mut e = Eng {
             prog,
             f,
@@ -280,6 +283,7 @@ impl<'a> Eng<'a> {
             declared_globals: HashSet::new(),
             warnings: Vec::new(),
             trouble: 0,
+            read,
             cur: 0,
             uses_tmp: Vec::new(),
             exits: Vec::new(),

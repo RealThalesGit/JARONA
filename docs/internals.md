@@ -82,6 +82,7 @@ src/
     ├── exec.rs          semantics of every instruction, stores, patterns
     ├── control.rs       regions, conditionals, loops, switch, try, idioms
     ├── flow.rs          order of the instructions: undoes obfuscation, retries
+    ├── dispatch.rs      scrambled statements: `switch`, `let`, lists of strings
     ├── func.rs          per-function driver, closures, classes
     ├── passes.rs        parameter recovery and clean-up passes
     ├── stripped.rs      variables of functions without debug information

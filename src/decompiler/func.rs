@@ -35,15 +35,15 @@ pub fn allow_attempts() {
 /// orders are tried, for one that gives statements only.
 pub fn decompile_function(prog: &Program, f: &Function, parent: Option<&Env>, role: Role, depth: usize) -> FuncOut {
     let be = prog.big_endian;
-    let mut best = attempt(prog, f, Code::of(f, be), parent, role, depth);
+    let mut best = attempt(prog, f, Code::of(f, be), f.clean.is_some(), parent, role, depth);
     if best.trouble > 0 && !f.unreadable {
         // (what was not obfuscated may be worse after the clean-up)
-        let original = f.clean.iter().map(|_| Code::original(f, be));
-        for code in original.chain(super::flow::other_orders(f, be)) {
+        let original = f.clean.iter().map(|_| (Code::original(f, be), false));
+        for (code, moved) in super::flow::other_orders(f, be).map(|c| (c, true)).chain(original) {
             if best.trouble == 0 || AGAIN.with(|a| a.get()) == 0 {
                 break;
             }
-            let new = attempt(prog, f, code, parent, role, depth);
+            let new = attempt(prog, f, code, moved, parent, role, depth);
             if new.trouble < best.trouble {
                 best = new;
             }
@@ -52,7 +52,16 @@ pub fn decompile_function(prog: &Program, f: &Function, parent: Option<&Env>, ro
     best
 }
 
-fn attempt(prog: &Program, f: &Function, code: Code, parent: Option<&Env>, role: Role, depth: usize) -> FuncOut {
+/// `moved`: the instructions are not in the order of the compiler.
+fn attempt(
+    prog: &Program,
+    f: &Function,
+    code: Code,
+    moved: bool,
+    parent: Option<&Env>,
+    role: Role,
+    depth: usize,
+) -> FuncOut {
     AGAIN.with(|a| a.set(a.get().saturating_sub(1)));
     let mut eng = Eng::new(prog, f, code, parent, role);
     eng.nest = depth;
@@ -72,6 +81,9 @@ fn attempt(prog: &Program, f: &Function, code: Code, parent: Option<&Env>, role:
         }
     } else {
         let _ = eng.region(0, n, Vec::new(), &mut body);
+        if moved {
+            eng.trouble += eng.left_out(&body);
+        }
     }
     let mut params = eng.params();
     super::passes::function_body(&mut eng, &mut params, &mut body);
@@ -95,6 +107,25 @@ fn attempt(prog: &Program, f: &Function, code: Code, parent: Option<&Env>, role:
     }
 }
 
+/// The loops of `body`, without those of functions in it.
+fn loops(body: &[Stmt]) -> usize {
+    body.iter()
+        .map(|s| match s {
+            Stmt::While(_, b)
+            | Stmt::DoWhile(b, _)
+            | Stmt::For(.., b)
+            | Stmt::ForIn(_, _, b)
+            | Stmt::ForOf(_, _, b, _) => 1 + loops(b),
+            Stmt::If(_, a, b) => loops(a) + b.as_ref().map_or(0, |b| loops(b)),
+            Stmt::Labeled(_, s) => loops(std::slice::from_ref(&**s)),
+            Stmt::Block(b) => loops(b),
+            Stmt::Switch(_, cases) => cases.iter().map(|c| loops(&c.body)).sum(),
+            Stmt::Try(b, c, f) => loops(b) + c.as_ref().map_or(0, |c| loops(&c.1)) + f.as_ref().map_or(0, |f| loops(f)),
+            _ => 0,
+        })
+        .sum()
+}
+
 /// The ordinary `var name = function () { ... }` emitted for a prologue store.
 fn declaration_name(stmt: &Stmt) -> Option<&str> {
     let Stmt::Decl(DeclKind::Var, ds) = stmt else { return None };
@@ -104,6 +135,52 @@ fn declaration_name(stmt: &Stmt) -> Option<&str> {
 }
 
 impl<'a> Eng<'a> {
+    /// How much of what the code can do is not in `body`.  The shapes the
+    /// decompiler looks for are those of the compiler: in code whose order
+    /// changed, what is around them could be left out without a sign.
+    fn left_out(&self, body: &[Stmt]) -> usize {
+        let code = &self.code.insns;
+        // depth first: 1 for what leads to the current instruction, 2 for the rest
+        let mut state = vec![0u8; code.len()];
+        let mut heads = std::collections::HashSet::new();
+        let mut todo = vec![(0, false)];
+        while let Some((k, done)) = todo.pop() {
+            if k >= code.len() {
+                continue;
+            }
+            if done {
+                state[k] = 2;
+                continue;
+            }
+            match state[k] {
+                1 => {
+                    heads.insert(k);
+                    continue;
+                }
+                2 => continue,
+                _ => state[k] = 1,
+            }
+            todo.push((k, true));
+            let i = &code[k];
+            if i.op != Op::Goto && i.op != Op::Ret && !i.leaves() {
+                todo.push((k + 1, false));
+            }
+            todo.extend(i.target.map(|t| (self.idx(t), false)));
+        }
+        let acts = |op: Op| {
+            matches!(op, Op::Call | Op::CallMethod | Op::CallConstructor | Op::PutVar | Op::PutField | Op::PutArrayEl)
+        };
+        let unread = |k: usize| state[k] != 0 && !self.read[k] && acts(code[k].op);
+        // (`[...rest]` and `yield*` are loops too)
+        let hidden = |w: &[crate::bytecode::insn::Insn]| {
+            w[0].op == Op::ForOfNext && w[1].op == Op::IfTrue && w[2].op == Op::DefineArrayEl
+        };
+        let hidden = code.windows(3).filter(|w| hidden(w)).count();
+        let delegates = code.iter().any(|i| matches!(i.op, Op::YieldStar | Op::AsyncYieldStar));
+        let lost = if delegates { 0 } else { heads.len().saturating_sub(loops(body) + hidden) };
+        (0..code.len()).filter(|k| unread(*k)).count() + lost
+    }
+
     /// QuickJS keeps duplicate declarations in source order in the pool,
     /// but emits a prologue store only for the last declaration of a name.
     fn restore_declarations(&mut self, body: &mut Vec<Stmt>) {

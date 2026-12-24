@@ -10,15 +10,17 @@
 //! - [`other_orders`] gives equivalent code to try when a function has jumps
 //!   that no statement stands for.
 
+use super::dispatch::{compares_numbers, has_list, undo, Constants, STEP};
 use crate::bytecode::insn::{Code, Insn};
 use crate::bytecode::opcodes::{Fmt, Op};
 use crate::bytecode::value::{Function, Program, Value};
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// The instruction that each target is.
-type Labels = HashMap<u32, usize>;
+pub type Labels = HashMap<u32, usize>;
 
-fn ins(op: Op, arg: i32) -> Insn {
+pub fn ins(op: Op, arg: i32) -> Insn {
     Insn { pc: 0, op, arg, atom: 0, arg2: 0, target: None }
 }
 
@@ -51,9 +53,10 @@ const BINARY: [&str; 20] = [
 
 /// Undo the obfuscation of the functions of `prog`, if it has any.
 pub fn clean(prog: &mut Program) {
-    let be = prog.big_endian;
-    let roots = |prog: &mut Program, work: &mut dyn FnMut(&mut Function)| {
-        for v in &mut prog.values {
+    let Program { atoms, values, big_endian: be, .. } = prog;
+    let (atoms, be) = (&*atoms, *be);
+    let mut roots = |work: &mut dyn FnMut(&mut Function)| {
+        for v in values.iter_mut() {
             match v {
                 Value::Module(m) => each(&mut m.func, work),
                 Value::Function(f) => each(f, work),
@@ -62,18 +65,29 @@ pub fn clean(prog: &mut Program) {
         }
     };
     let mut found = 0;
-    roots(prog, &mut |f| {
+    roots(&mut |f| {
         if found < SIGNS && !f.unreadable {
             found += obfuscation(&Code::of(f, be).insns);
         }
     });
     if found >= SIGNS {
-        roots(prog, &mut |f| {
+        roots(&mut |f| {
             if !f.unreadable {
-                f.clean = rewrite(f, be, simplify);
+                let constants = Constants { atoms, cpool: &f.cpool };
+                f.clean = rewrite(f, be, |code, labels, captured| simplify(code, labels, captured, &constants));
             }
         });
+        return;
     }
+    // (a list of strings says nothing about the rest)
+    roots(&mut |f| {
+        let constants = Constants { atoms, cpool: &f.cpool };
+        if !f.unreadable && has_list(&Code::of(f, be).insns, &constants) {
+            let found = Cell::new(false);
+            let new = rewrite(f, be, |code, labels, captured| found.set(in_order(code, labels, captured, &constants)));
+            f.clean = new.filter(|_| found.get());
+        }
+    });
 }
 
 fn each(f: &mut Function, work: &mut dyn FnMut(&mut Function)) {
@@ -88,12 +102,14 @@ fn each(f: &mut Function, work: &mut dyn FnMut(&mut Function)) {
 /// Someone may write `x != x`, once or twice.
 const SIGNS: usize = 3;
 
-/// Signs that no one writes: a variable compared with many large numbers and a
-/// condition on a calculation with constants are enough, one with a variable
+/// Signs that no one writes: a variable that gets many large numbers and is
+/// compared with them, statements in the order of a list, and a condition on a calculation with constants are enough, one with a variable
 /// and itself is not.
 fn obfuscation(code: &[Insn]) -> usize {
     let mut signs = 0;
-    let mut compared: HashMap<i32, HashSet<i32>> = HashMap::new();
+    if compares_numbers(code, 4) {
+        return SIGNS;
+    }
     for (k, i) in code.iter().enumerate() {
         let calculated = |k: usize| k > 0 && BINARY.contains(&op_name(&code[k - 1]));
         if i.is_cond_jump() && calculated(k) {
@@ -101,20 +117,6 @@ fn obfuscation(code: &[Insn]) -> usize {
             if let Some((at, _)) = value(&code[from..k], 0) {
                 let constants = !code[from + at..k].iter().any(|i| op_name(i).starts_with("get_"));
                 signs += if constants { SIGNS } else { 1 };
-            }
-        }
-        if let [a, b, test, ..] = &code[k..] {
-            let (number, variable) = if a.op == Op::PushI32 { (a, b) } else { (b, a) };
-            if number.op == Op::PushI32
-                && variable.op == Op::GetLoc
-                && number.arg.unsigned_abs() > 0xffff
-                && ["strict_eq", "eq", "sub", "xor", "strict_neq", "neq"].contains(&op_name(test))
-            {
-                let numbers = compared.entry(variable.arg).or_default();
-                numbers.insert(number.arg);
-                if numbers.len() >= 4 {
-                    return SIGNS;
-                }
             }
         }
     }
@@ -315,15 +317,29 @@ fn copy_exits(code: &mut Vec<Insn>, labels: &mut Labels) {
     compact(code, labels);
 }
 
-/// Compute what does not depend on the input: obfuscators hide constants in
-/// sums and adds conditions that are always true or always false.  Then leave
-/// out what cannot be reached any more.
-fn simplify(code: &mut Vec<Insn>, labels: &mut Labels, captured: &[u16]) {
-    compute(code, labels);
-    // (one round can show what the next one needs)
+/// Variables of one function whose statements are put in order by [`undo`].
+const ROUNDS: usize = 32;
+
+/// Undo the scrambled orders [`undo`] knows.  Was there one?
+fn in_order(code: &mut Vec<Insn>, labels: &mut Labels, captured: &[u16], constants: &Constants) -> bool {
     let limit = 8 * code.len() + 4096;
+    // (one round can show what the next one needs)
+    for round in 0..ROUNDS {
+        let Some(new) = undo(code, labels, captured, constants, limit) else { return round > 0 };
+        (*code, *labels) = new;
+    }
+    true
+}
+
+/// Compute what does not depend on the input: obfuscators hide constants in
+/// sums and add conditions that are always true or always false.  Then leave
+/// out what cannot be reached any more.
+fn simplify(code: &mut Vec<Insn>, labels: &mut Labels, captured: &[u16], constants: &Constants) {
+    compute(code, labels);
+    let limit = 8 * code.len() + 4096;
+    in_order(code, labels, captured, constants);
     for _ in 0..4 {
-        let Some(new) = unflatten(code, labels, captured, limit) else { break };
+        let Some(new) = unflatten(code, labels, captured, None, limit) else { break };
         (*code, *labels) = new;
         compute(code, labels);
     }
@@ -357,7 +373,7 @@ fn unread_numbers(code: &mut Vec<Insn>, labels: &mut Labels, captured: &[u16]) {
     compact(code, labels);
 }
 
-fn remove(code: &mut Vec<Insn>, labels: &mut Labels, gone: &[bool]) {
+pub fn remove(code: &mut Vec<Insn>, labels: &mut Labels, gone: &[bool]) {
     let mut to = Vec::with_capacity(code.len() + 1);
     let mut kept = 0;
     for gone in gone {
@@ -462,7 +478,7 @@ fn close_handlers(code: &mut Vec<Insn>, labels: &mut Labels) {
 
 /// Instructions in more than any real function: beyond, some work whose time
 /// grows with the square of their number is not done.
-const MANY: usize = 100_000;
+pub const MANY: usize = 100_000;
 
 /// Some compilers have one place that gives `undefined` for all of
 /// `a?.b?.c`; that of QuickJS has one for each `?.`.
@@ -498,7 +514,7 @@ fn split_optional(code: &mut Vec<Insn>, labels: &mut Labels) {
     compute(code, labels);
 }
 
-fn compute(code: &mut Vec<Insn>, labels: &mut Labels) {
+pub fn compute(code: &mut Vec<Insn>, labels: &mut Labels) {
     let used: HashSet<u32> = code.iter().filter_map(|i| i.target).collect();
     labels.retain(|l, _| used.contains(l));
     let targets: HashSet<usize> = labels.values().copied().collect();
@@ -589,7 +605,7 @@ impl Known {
     }
 }
 
-fn op_name(i: &Insn) -> &'static str {
+pub fn op_name(i: &Insn) -> &'static str {
     i.op.info().name
 }
 
@@ -609,6 +625,8 @@ fn value(code: &[Insn], depth: usize) -> Option<(usize, Known)> {
             Known::Variable(last.op, last.arg)
         }
         "dup" => one()?.1,
+        // `![]`
+        "array_from" if last.arg == 0 => Known::Like(true),
         // (never empty)
         "typeof" => return one().map(|(at, _)| (at, Known::Like(true))),
         "lnot" => {
@@ -726,8 +744,15 @@ fn large_number(code: &[Insn], k: usize, is_target: &HashSet<usize>) -> Option<i
 /// An obfuscator hides the order of the statements of some functions: a variable
 /// holds the number of the next one, for a list of conditions to find.
 /// Follow the values of such variables, and put the code found in the order a
-/// compiler would.  `None` if there is nothing of the kind.
-fn unflatten(code: &[Insn], labels: &Labels, captured: &[u16], limit: usize) -> Option<(Vec<Insn>, Labels)> {
+/// compiler would.  `None` if there is nothing of the kind.  `only`: follow
+/// that variable, and no other.
+pub fn unflatten(
+    code: &[Insn],
+    labels: &Labels,
+    captured: &[u16],
+    only: Option<u16>,
+    limit: usize,
+) -> Option<(Vec<Insn>, Labels)> {
     let target = |i: &Insn| i.target.and_then(|t| labels.get(&t)).copied();
     let is_target: HashSet<usize> = code.iter().filter_map(target).collect();
     let number = |k: usize| large_number(code, k, &is_target);
@@ -744,10 +769,16 @@ fn unflatten(code: &[Insn], labels: &Labels, captured: &[u16], limit: usize) -> 
         match name {
             "get_loc" => {}
             "put_loc" | "set_loc" => s.0 |= number(k).is_some(),
+            "inc_loc" if i.arg2 == STEP => {}
             _ => s.1 = false,
         }
     }
-    let mut state: Vec<u16> = state.into_iter().filter(|s| s.1 == (true, true)).map(|s| s.0).take(63).collect();
+    let mut state: Vec<u16> = state
+        .into_iter()
+        .filter(|s| s.1 == (true, true) && only.map_or(true, |v| v == s.0))
+        .map(|s| s.0)
+        .take(63)
+        .collect();
     // The function may start with a condition on a variable that has no value
     // yet: it comes last.
     let (mut k, mut before) = (0, Vec::new());
@@ -769,7 +800,7 @@ fn unflatten(code: &[Insn], labels: &Labels, captured: &[u16], limit: usize) -> 
     };
     let tested =
         |k: usize| ["if_true", "if_false", "lnot"].iter().any(|n| code.get(k + 1).is_some_and(|i| op_name(i) == *n));
-    let unset = unset.filter(|_| tested(k));
+    let unset = unset.filter(|_| only.is_none() && tested(k));
     let numbers_end = state.len();
     state.extend(unset);
     let state_of = |i: &Insn, name: &str| {
@@ -835,7 +866,7 @@ fn reorder(
             if let Some(s) = state_of(i, "put_loc").or_else(|| state_of(i, "set_loc")) {
                 l &= !(1 << s);
             }
-            if let Some(s) = state_of(i, "get_loc") {
+            if let Some(s) = state_of(i, "get_loc").or_else(|| state_of(i, "inc_loc")) {
                 l |= 1 << s;
             }
             changed |= std::mem::replace(&mut live[k], l) != l;
@@ -874,6 +905,11 @@ fn reorder(
                 break;
             }
             k += 1;
+            if i.op == Op::IncLoc && i.arg2 == STEP {
+                let v = values.get_mut(&state_of(i, "inc_loc")?)?.as_mut()?;
+                *v = v.checked_add(1)?;
+                continue;
+            }
             match state_of(i, "get_loc").and_then(|s| values.get(&s)) {
                 Some(Some(v)) => part.code.push(ins(Op::PushI32, *v)),
                 Some(None) => part.code.push(ins(Op::Undefined, 0)),
@@ -903,19 +939,23 @@ fn reorder(
                         k = to;
                         break;
                     }
-                    // (anything can have happened before a handler, or in `finally`)
-                    let known = if op_name(&last).starts_with("if_") { values.clone() } else { Values::new() };
+                    // (what is changed before a handler, or in `finally`, can have
+                    // any value then)
+                    let mut known = if last.op == Op::Gosub { Values::new() } else { values.clone() };
+                    if matches!(last.op, Op::Catch | Op::Gosub) {
+                        let from = if last.op == Op::Catch { k } else { to };
+                        let changed = changed_inside(code, labels, from, &state);
+                        let kept = if last.op == Op::Catch { &mut known } else { &mut values };
+                        kept.retain(|s, _| changed >> *s & 1 == 0);
+                    }
                     let to = if last.op == Op::Catch {
                         // (each `try` has a handler of its own)
                         parts.push(Part::default());
-                        todo.push((parts.len() - 1, to, Values::new()));
+                        todo.push((parts.len() - 1, to, known));
                         parts.len() - 1
                     } else {
                         part_at(to, &known, &mut parts, &mut todo)
                     };
-                    if op_name(&last) == "gosub" {
-                        values.clear();
-                    }
                     part.branch = Some((last, to));
                     break;
                 }
@@ -1049,6 +1089,9 @@ fn reorder(
             place_handler(n, &contents, &next, &mut order);
         }
     }
+    if worth {
+        place_finally(&contents, &next, &mut order);
+    }
     let (mut out, mut at) = (Vec::new(), HashMap::new());
     for (k, &n) in order.iter().enumerate() {
         at.insert(n as u32, out.len());
@@ -1097,6 +1140,39 @@ fn reorder(
     to.push(kept.len());
     at.values_mut().for_each(|a| *a = to[*a]);
     Some((kept, at))
+}
+
+/// Which variables of `state` can change from instruction `from` until what is
+/// on top of the stack there is taken off: in a `try` block, or in `finally`.
+fn changed_inside(code: &[Insn], labels: &Labels, from: usize, state: &[u16]) -> u64 {
+    let (mut changed, mut seen, mut todo) = (0, HashMap::new(), vec![(from, 1)]);
+    while let Some((k, height)) = todo.pop() {
+        let Some(i) = code.get(k) else { return u64::MAX };
+        match seen.insert(k, height) {
+            Some(old) if old == height => continue,
+            Some(_) => return u64::MAX,
+            None => {}
+        }
+        let name = op_name(i);
+        // (closures may use the one without a value)
+        if name.contains("loc") && !name.starts_with("get_") || name.starts_with("fclosure") {
+            let is = |v: &u16| name.starts_with("fclosure") || i32::from(*v) == i.arg;
+            changed |= state.iter().enumerate().filter(|(_, v)| is(v)).fold(0, |all, (s, _)| all | 1 << s);
+        }
+        let (pop, push) = stack_effect(i);
+        if height <= pop && i.op != Op::Dup || i.op == Op::NipCatch {
+            continue;
+        }
+        let height = height - pop + push;
+        if let Some(to) = i.target {
+            let Some(to) = labels.get(&to) else { return u64::MAX };
+            todo.push((*to, height + i32::from(i.op == Op::Gosub)));
+        }
+        if i.op != Op::Goto && !leaves(name) {
+            todo.push((k + 1, height));
+        }
+    }
+    changed
 }
 
 /// For each part of a program, the first one that does the same and comes from
@@ -1167,7 +1243,18 @@ fn protected<'a>(
                     ends.push((back, 1));
                 }
             }
-            Some(end) => ends.push((m, (end + 1).min(code.len()))),
+            Some(end) => {
+                ends.push((m, (end + 1).min(code.len())));
+                // (the call of `finally` can be a part of its own)
+                let [None, Some(call)] = next(m) else { continue };
+                let calls = matches!(part(call), ([i], Some(b)) if i.op == Op::Undefined && b.op == Op::Gosub);
+                if end + 1 >= code.len() && calls && inside.insert(call) {
+                    let back = next(call)[1].filter(|b| part(*b).0.first().is_some_and(|i| i.op == Op::Drop));
+                    if let Some(back) = back.filter(|b| inside.insert(*b)) {
+                        ends.push((back, 1));
+                    }
+                }
+            }
             None => {
                 for m in next(m).into_iter().flatten() {
                     if m != n && inside.insert(m) {
@@ -1217,6 +1304,49 @@ fn place_handler(n: usize, code: &[(&[Insn], Option<&Insn>)], next: Edges, order
         order.splice(last + 1..last + 1, moved);
     } else {
         order.extend(moved);
+    }
+}
+
+/// Put each `finally` block after what calls it for an exception
+/// (`gosub; throw`), where QuickJS has it.
+fn place_finally(code: &[(&[Insn], Option<&Insn>)], next: Edges, order: &mut Vec<usize>) {
+    let calls = |n: usize| code[n].1.is_some_and(|b| b.op == Op::Gosub).then(|| next(n));
+    let rethrows = |n: usize| matches!(code[n], ([i], None) if i.op == Op::Throw);
+    let handlers: Vec<_> = order
+        .iter()
+        .filter(|n| code[**n].0.is_empty())
+        .filter_map(|n| match calls(*n)? {
+            [Some(block), Some(after)] if rethrows(after) => Some((block, after)),
+            _ => None,
+        })
+        .collect();
+    for (block, after) in handlers {
+        // the parts that only the block leads to
+        let (mut inside, mut todo) = (HashSet::from([block]), vec![block]);
+        while let Some(n) = todo.pop() {
+            todo.extend(next(n).into_iter().flatten().filter(|m| inside.insert(*m)));
+        }
+        loop {
+            let shared: Vec<usize> = order
+                .iter()
+                .filter(|n| !inside.contains(n))
+                .flat_map(|n| next(*n).into_iter().flatten())
+                .filter(|m| *m != block && inside.contains(m))
+                .collect();
+            if shared.is_empty() {
+                break;
+            }
+            shared.iter().for_each(|m| {
+                inside.remove(m);
+            });
+        }
+        if inside.contains(&after) {
+            continue;
+        }
+        let moved: Vec<usize> = order.iter().copied().filter(|n| inside.contains(n)).collect();
+        order.retain(|n| !inside.contains(n));
+        let at = order.iter().position(|n| *n == after).map_or(order.len(), |k| k + 1);
+        order.splice(at..at, moved);
     }
 }
 
@@ -1343,19 +1473,28 @@ fn in_loops(count: usize, next: Edges) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bytecode::value::AtomTable;
+    use crate::bytecode::Flavor;
 
     type Way = fn(&mut Vec<Insn>, &mut Labels);
+
+    const NO_ATOMS: AtomTable = AtomTable { user: Vec::new(), first_atom: 0, flavor: Flavor::Vanilla };
+    const NOTHING: Constants = Constants { atoms: &NO_ATOMS, cpool: &[] };
 
     /// `way` on code whose targets are instruction numbers, as text.
     fn after(way: Way, mut code: Vec<Insn>) -> Vec<String> {
         let mut labels = (0..code.len()).map(|k| (k as u32, k)).collect();
         way(&mut code, &mut labels);
-        let shown = |i: &Insn| match i.target.map(|t| labels[&t]) {
+        shown(&code, &labels)
+    }
+
+    fn shown(code: &[Insn], labels: &Labels) -> Vec<String> {
+        let text = |i: &Insn| match i.target.map(|t| labels[&t]) {
             Some(at) => format!("{} {at}", op_name(i)),
             None if i.arg != 0 => format!("{} {}", op_name(i), i.arg),
             None => op_name(i).to_string(),
         };
-        code.iter().map(shown).collect()
+        code.iter().map(text).collect()
     }
 
     fn number(v: i32) -> Insn {
@@ -1394,11 +1533,68 @@ mod tests {
     #[test]
     fn flattened_code() {
         assert!(obfuscation(&maze()) > 0);
-        let got = after(|c, l| simplify(c, l, &[]), maze());
+        let got = after(|c, l| simplify(c, l, &[], &NOTHING), maze());
         assert_eq!(got, ["get_arg", "call", "drop", "push_i32 1", "return"]);
         // a variable that closures use is left alone
-        let got = after(|c, l| simplify(c, l, &[2]), maze());
+        let got = after(|c, l| simplify(c, l, &[2], &NOTHING), maze());
         assert!(got.contains(&"get_loc 2".to_string()), "{got:?}");
+    }
+
+    /// let s = 5; for (;;) switch (s) { case 6: return 1; case 5: a(); s = 6; break; default: return }
+    fn small_switch(numbers: [i32; 2]) -> Vec<Insn> {
+        let [first, second] = numbers;
+        vec![
+            ins(Op::SetLocUninitialized, 2),
+            number(first),
+            ins(Op::PutLoc, 2),
+            // 3: the value that is compared
+            ins(Op::GetLocCheck, 2),
+            ins(Op::Dup, 0),
+            number(second),
+            ins(Op::StrictEq, 0),
+            jump(Op::IfTrue, 14),
+            ins(Op::Dup, 0),
+            number(first),
+            ins(Op::StrictEq, 0),
+            jump(Op::IfTrue, 17),
+            ins(Op::Drop, 0),
+            ins(Op::ReturnUndef, 0),
+            // 14
+            ins(Op::Drop, 0),
+            number(1),
+            ins(Op::Return, 0),
+            // 17
+            ins(Op::Drop, 0),
+            ins(Op::GetArg, 0),
+            ins(Op::Call, 0),
+            ins(Op::Drop, 0),
+            number(second),
+            ins(Op::PutLocCheck, 2),
+            jump(Op::Goto, 3),
+        ]
+    }
+
+    #[test]
+    fn switches_and_let() {
+        let undone = |code: Vec<Insn>, captured: &[u16]| {
+            let mut labels = (0..code.len()).map(|k| (k as u32, k)).collect();
+            let mut code = code;
+            simplify(&mut code, &mut labels, captured, &NOTHING);
+            shown(&code, &labels)
+        };
+        for numbers in [[5, 6], [812_345, 734_567]] {
+            let got = undone(small_switch(numbers), &[]);
+            assert_eq!(got, ["get_arg", "call", "drop", "push_i32 1", "return"]);
+            // closures use the variable, or something else does
+            let got = undone(small_switch(numbers), &[2]);
+            assert!(got.iter().any(|i| i.starts_with("get_loc")), "{got:?}");
+            let mut other = small_switch(numbers);
+            other[18] = ins(Op::GetLocCheck, 2);
+            let got = undone(other, &[]);
+            assert!(got.iter().any(|i| i.starts_with("get_loc")), "{got:?}");
+        }
+        // small numbers are no sign of obfuscation
+        assert_eq!(obfuscation(&small_switch([5, 6])), 0);
     }
 
     #[test]
@@ -1497,7 +1693,7 @@ mod tests {
                     op => ins(op, random(3) as i32),
                 })
                 .collect();
-            let ways: [Way; 4] = [|c, l| simplify(c, l, &[]), straighten, exits_last, copy_exits];
+            let ways: [Way; 4] = [|c, l| simplify(c, l, &[], &NOTHING), straighten, exits_last, copy_exits];
             for way in ways {
                 after(way, code.clone());
             }

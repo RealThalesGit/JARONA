@@ -167,6 +167,7 @@ impl<'a> Eng<'a> {
     // ------------------------------------------------------------ step --
 
     pub fn step(&mut self, i: usize, end: usize, st: &mut Stack, out: &mut Vec<Stmt>) -> Flow {
+        self.read[i] = true;
         let ins = self.code.insns[i].clone();
         use Op::*;
         match ins.op {

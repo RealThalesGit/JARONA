@@ -11,6 +11,7 @@
 
 pub mod ast;
 pub mod control;
+mod dispatch;
 pub mod engine;
 pub mod exec;
 mod flow;

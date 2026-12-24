@@ -2440,6 +2440,14 @@ impl<'a> Eng<'a> {
         if close >= self.code.insns.len().max(end) {
             return None;
         }
+        // (before `return`, QuickJS leaves out the last `drop`)
+        let returns = self.op_at(close) == Some(Op::ReturnUndef);
+        let cleans = matches!(self.op_at(close), None | Some(Op::Drop | Op::IteratorClose));
+        if self.op_at(b + 1) != Some(Op::Drop) || !(returns || cleans) {
+            // code in another order: something else would be left out
+            self.warn("the end of a loop is not after it");
+            return None;
+        }
         let obj = self.pop(st);
         let obj_e = self.materialize(obj.e);
         let mut body_st = st.clone();
@@ -2476,25 +2484,36 @@ impl<'a> Eng<'a> {
             .unwrap_or(ForBinding { decl: Some(DeclKind::Const), pat: Pattern::Target(Box::new(Expr::id("_unused"))) });
         let stmt = if is_in { Stmt::ForIn(binding, obj_e, body) } else { Stmt::ForOf(binding, obj_e, body, is_await) };
         out.push(self.wrap_label(ctx, stmt));
-        Some(Flow::Goto(close + 1))
+        Some(Flow::Goto(if returns { close } else { close + 1 }))
     }
 
     // ---------------------------------------------------------- idioms --
 
     pub fn idiom(&mut self, i: usize, end: usize, st: &mut Stack, out: &mut Vec<Stmt>) -> Option<Flow> {
         let ins = self.code.insns[i].clone();
-        match ins.op {
-            Op::ForInStart | Op::ForOfStart | Op::ForAwaitOfStart => {
-                if let Some(f) = self.yield_star(i, st) {
-                    return Some(f);
-                }
-                self.for_in_of(i, end, st, out)
-            }
+        let whole = match ins.op {
+            Op::ForInStart | Op::ForOfStart | Op::ForAwaitOfStart => self.yield_star(i, st),
             Op::ArrayFrom if ins.arg == 0 => self.array_rest(i, st),
             Op::GetVarRef | Op::GetVarRefCheck | Op::GetLoc | Op::GetLocCheck => self.fields_init_call(i),
+            _ => None,
+        };
+        if let Some(flow) = whole {
+            // (all of its instructions are known)
+            if let Flow::Goto(to) = flow {
+                let to = to.min(self.read.len());
+                self.read[i.min(to)..to].fill(true);
+            }
+            return Some(flow);
+        }
+        match ins.op {
+            Op::ForInStart | Op::ForOfStart | Op::ForAwaitOfStart => self.for_in_of(i, end, st, out),
             Op::Dup => self.switch_op(i, end, st, out),
             Op::PushThis if i == 0 && self.role == Role::Module => self.module_prologue(st, out),
-            Op::CallMethod => self.static_init_call(&ins, st),
+            Op::CallMethod => {
+                let flow = self.static_init_call(&ins, st)?;
+                self.read[i] = true;
+                Some(flow)
+            }
             _ => None,
         }
     }
@@ -2934,6 +2953,8 @@ impl<'a> Eng<'a> {
         }
         // the finally block ends with `ret`
         let mut fin_end = None;
+        // does it end with `break` or the like?
+        let mut leaves = false;
         let mut try_end = end_idx;
         if let Some(fa) = finally_at {
             let d = self.depth.get(fa).copied().unwrap_or(-1);
@@ -2954,6 +2975,7 @@ impl<'a> Eng<'a> {
                     // (past the region: the handlers of a loop's last try)
                     let lim = if fa >= end { self.code.insns.len() } else { end };
                     let stop = (fa + 1..lim).find(|&k| self.jump_srcs[k].iter().any(|&s| s < fa)).unwrap_or(lim);
+                    let stop = self.finally_leaves(fa, stop, st.len()).unwrap_or(stop);
                     fin_end = Some(stop);
                     try_end = try_end.max(stop);
                 }
@@ -2983,6 +3005,17 @@ impl<'a> Eng<'a> {
         } else {
             self.pc(try_end)
         };
+        // what follows is after `finally`, not in the block: there is only a
+        // jump to it there
+        if let Some(fa) = finally_at.map(|k| self.pc(k)) {
+            let ends = |w: &[crate::bytecode::insn::Insn]| {
+                let [call, drop, next] = w else { return true };
+                !(call.op == Op::Gosub && call.target == Some(fa) && drop.op == Op::Drop) || next.op == Op::Goto
+            };
+            if !self.code.insns[i..end_idx.max(i)].windows(3).all(ends) {
+                self.trouble += 1;
+            }
+        }
         // try block
         let mut body_st = st.clone();
         let m = self.mk(Mk::CatchOffset);
@@ -3031,6 +3064,7 @@ impl<'a> Eng<'a> {
         }
         // finally
         let mut finally = None;
+        let mut label = None;
         if let (Some(fa), Some(fe)) = (finally_at, fin_end) {
             // the finally block runs with the completion value (or the
             // exception) and the return address on the stack
@@ -3041,23 +3075,28 @@ impl<'a> Eng<'a> {
                 self.push(&mut fst, m);
             }
             let mut fbody = Vec::new();
-            let _ = self.region(fa, fe, fst, &mut fbody);
-            if fe > fa
-                && self.op_at(fe) != Some(Op::Ret)
-                && self.op_at(fe - 1) == Some(Op::Goto)
-                && self.code.insns[fe - 1].target == Some(self.pc(fe))
-            {
-                if let Some(stmt) = self.jump_stmt(self.pc(fe)) {
-                    fbody.push(stmt);
-                }
+            let falls = self.region(fa, fe, fst, &mut fbody).is_some();
+            // it never completes normally: what looks like that is a jump
+            leaves = falls && self.op_at(fe) != Some(Op::Ret);
+            if leaves {
+                let stmt = self.jump_stmt(self.pc(fe)).unwrap_or_else(|| {
+                    let l = self.new_label();
+                    label = Some(l.clone());
+                    Stmt::Break(Some(l))
+                });
+                fbody.push(stmt);
             }
             finally = Some(fbody);
         }
         if catch.is_none() && finally.is_none() {
             finally = Some(Vec::new());
         }
-        out.push(Stmt::Try(body, catch, finally));
-        let reach = after_body.is_some() || after_catch.is_some();
+        let stmt = Stmt::Try(body, catch, finally);
+        out.push(match label {
+            Some(l) => Stmt::Labeled(l, Box::new(Stmt::Block(vec![stmt]))),
+            None => stmt,
+        });
+        let reach = after_body.is_some() || after_catch.is_some() || leaves;
         if past_end {
             return if reach { Flow::Goto(end) } else { Flow::Stop };
         }
@@ -3071,6 +3110,24 @@ impl<'a> Eng<'a> {
             return Flow::Stop;
         }
         Flow::Goto(try_end)
+    }
+
+    /// Where the `finally` block at `from`, which never completes normally,
+    /// goes on with what follows the `try` statement: it takes the values of
+    /// the statement (more than `height`) off the stack first.
+    fn finally_leaves(&self, from: usize, stop: usize, height: usize) -> Option<usize> {
+        let height = i32::try_from(height).ok()?;
+        let k =
+            (from + 1..=stop).find(|&k| self.op_at(k - 1) == Some(Op::Drop) && self.depth.get(k) == Some(&height))?;
+        // not with a jump, which says where it goes, nor when it leaves a
+        // statement around too
+        match self.code.insns[k..stop].iter().position(|x| x.op != Op::Drop) {
+            Some(0) if self.op_at(k) == Some(Op::Goto) || self.code.insns[k].leaves() => return None,
+            Some(0) | None => {}
+            Some(_) => return None,
+        }
+        let inside = |s: &usize| (from..k).contains(s);
+        (!(k + 1..self.code.insns.len()).any(|t| self.jump_srcs[t].iter().any(inside))).then_some(k)
     }
 
     /// Region whose normal exit is a jump to `exit_pc`.

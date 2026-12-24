@@ -76,8 +76,8 @@ if __name__ == "__main__":
     qjs, qjsc = (args.quickjs.resolve() / tool for tool in ("qjs", "qjsc"))
     binary = args.binary.resolve()
     probe = subprocess.run([qjs, "-e", "class A { static {} }"], capture_output=True)
-    # (generate_program.py writes nothing that recent)
-    modern = probe.returncode == 0 or args.generator.name == "generate_program.py"
+    # (only generate_modern.py writes anything that recent)
+    modern = probe.returncode == 0 or args.generator.name != "generate_modern.py"
     directive, strip_option = "", []
     if args.strip:
         # QuickJS 2025 replaced the directive by an option of qjsc

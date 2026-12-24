@@ -26,25 +26,10 @@ function lookup(i) {
   return table()[i];
 }
 function flat(log) {
-  const order = "2|0|3|1".split("|");
-  let n = 0;
-  while (true) {
-    switch (order[n++]) {
-      case "0":
-        log.push("zero");
-        continue;
-      case "1":
-        log.push("one");
-        continue;
-      case "2":
-        log.push("two");
-        continue;
-      case "3":
-        log.push("three");
-        continue;
-    }
-    break;
-  }
+  log.push("two");
+  log.push("zero");
+  log.push("three");
+  log.push("one");
   return log;
 }
 function bump(x) {
