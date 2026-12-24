@@ -225,6 +225,11 @@ impl<'a> Eng<'a> {
                     pending.push(v.id);
                 }
             }
+            if let Some(t) = self.with_end(i, end) {
+                self.with_block(i, t, &mut st, out);
+                i = t;
+                continue;
+            }
             if held.is_empty() && pending.is_empty() {
                 if let Some(t) = self.block_from(i, end, st.len()) {
                     self.labeled_block(i, t, &st, out, &mut opened);
@@ -324,6 +329,59 @@ impl<'a> Eng<'a> {
                     && closed(t)
             })
             .max()
+    }
+
+    /// Does the store at `i` start `with (o) { ... }`?  The object is kept in
+    /// a variable that each name of the body is first looked up in; the body
+    /// goes on to the last of them, at least.
+    fn with_end(&self, i: usize, end: usize) -> Option<usize> {
+        let ins = &self.code.insns[i];
+        if !matches!(ins.op, Op::SetLoc | Op::PutLoc) || i == 0 || self.op_at(i - 1) != Some(Op::ToObject) {
+            return None;
+        }
+        let last = *self.with_uses.get(&ins.arg)?;
+        let height = self.depth[i] - 1;
+        // the first place after it that no jump into or out of the body crosses
+        let (mut t, mut k) = (last + 1, i + 1);
+        while t <= end {
+            while k < t {
+                for &s in &self.jump_srcs[k] {
+                    if s <= i {
+                        return None;
+                    }
+                    t = t.max(s + 1);
+                }
+                // (one that leaves the region is a `break`, `continue`, ...)
+                if let Some(to) = self.code.insns.get(k)?.target.map(|to| self.idx(to)).filter(|&to| to < end) {
+                    t = t.max(to);
+                }
+                k += 1;
+            }
+            if t <= end && (t == self.code.insns.len() || self.depth[t] == height || self.depth[t] < 0) {
+                return Some(t);
+            }
+            t += 1;
+        }
+        None
+    }
+
+    /// `with (o) { ... }` for the code after the store at `i`, up to `t`: a
+    /// block labeled `with` that starts with the object (as `...o`, which is
+    /// no statement otherwise).
+    fn with_block(&mut self, i: usize, t: usize, st: &mut Stack, out: &mut Vec<Stmt>) {
+        let ins = self.code.insns[i].clone();
+        let o = self.popx(st);
+        let name = self.read_var(&Var::Local(self.arg_count() + ins.arg as usize));
+        self.in_with.push(name.clone());
+        let mut inner = st.clone();
+        if ins.op == Op::SetLoc {
+            self.push(&mut inner, name);
+        }
+        let mut body = vec![Stmt::Expr(Expr::Spread(Box::new(o)))];
+        if let Some(s) = self.region(i + 1, t, inner, &mut body) {
+            *st = s;
+        }
+        out.push(Stmt::Labeled("with".into(), Box::new(Stmt::Block(body))));
     }
 
     /// `L1: { ... break L1; ... }` for the code from `i` to `t`.
@@ -557,6 +615,21 @@ impl<'a> Eng<'a> {
                 let _ = v;
                 let m = self.mk(Mk::ForInEnum);
                 self.push(st, m);
+                Flow::Next
+            }
+            // `with (o) f(x)` looks for `f` and `x` in `o` first: the code
+            // after this names them (see `with_block`)
+            Op::WithGetVar
+            | Op::WithPutVar
+            | Op::WithDeleteVar
+            | Op::WithMakeRef
+            | Op::WithGetRef
+            | Op::WithGetRefUndef => {
+                let o = self.pop(st);
+                let outer = i > 0 && self.op_at(i - 1) == Some(Op::GetVarRef);
+                if ins.arg2 == 1 && !outer && !self.in_with.contains(&o.e) {
+                    self.warn("a name is looked up in an unknown `with` object");
+                }
                 Flow::Next
             }
             _ => {
@@ -1714,7 +1787,8 @@ impl<'a> Eng<'a> {
         // code after the back jump that only the loop reaches, followed by
         // the loop exit (`switch (...) {...} break;` of flattened code)
         let tail = if after != b + 1 {
-            None
+            // (the last `continue` stands in that `try`)
+            self.loop_tail(h, b).filter(|&e| back.op == Op::Goto && !open && e > after)
         } else if let Some(e) = self.switch_past_backedge(h, b, end) {
             Some(self.body_past_backedge(h, h, b, e, end).unwrap_or(e))
         } else {
@@ -2245,7 +2319,9 @@ impl<'a> Eng<'a> {
             // without a `continue`, only an update of what the condition
             // tests tells a `for` from the end of a `while` body
             let tested = cond.as_ref().map(|c| super::passes::used_ids(&[Stmt::Expr(c.clone())])).unwrap_or_default();
-            if !ctx.used_label && !super::passes::has_own_continue(&body) {
+            // (what follows a new binding belongs to the next round)
+            let next_round = update.is_some_and(|u| self.renewed(u).is_some());
+            if !next_round && !ctx.used_label && !super::passes::has_own_continue(&body) {
                 let steps = |e: &Expr| super::passes::stepped_var(e).is_some_and(|n| tested.contains(n));
                 let ends = |e: &Expr| super::passes::stepped_var(e).is_none();
                 let tail = exprs.iter().rposition(ends).map_or(0, |k| k + 1);
@@ -2696,6 +2772,46 @@ impl<'a> Eng<'a> {
         Some(Flow::Goto(if returns { close } else { close + 1 }))
     }
 
+    /// `return x` in a loop of an asynchronous generator, which waits for the
+    /// iterator to close:
+    ///   nip_catch; nip; swap; get_field2 return; dup; is_undefined_or_null;
+    ///   if_true A; call_method 0; iterator_check_object; await; goto B;
+    ///   A: drop; B: drop
+    /// The value stays on the stack.
+    fn return_from_loop(&mut self, i: usize, st: &mut Stack) -> Option<Flow> {
+        let first: &[Op] = match self.op_at(i)? {
+            Op::NipCatch => &[Op::NipCatch, Op::Nip, Op::Swap],
+            // (up to 2023)
+            _ => &[Op::IteratorCloseReturn, Op::Drop, Op::Drop],
+        };
+        let rest = [
+            Op::GetField2,
+            Op::Dup,
+            Op::IsUndefinedOrNull,
+            Op::IfTrue,
+            Op::CallMethod,
+            Op::IteratorCheckObject,
+            Op::Await,
+            Op::Goto,
+            Op::Drop,
+            Op::Drop,
+        ];
+        let same = first.iter().chain(&rest).enumerate().all(|(k, op)| self.op_at(i + k) == Some(*op));
+        let get = self.insn(i + first.len())?;
+        if !same || self.prog.atoms.text(get.atom) != "return" {
+            return None;
+        }
+        let v = self.pop(st);
+        while let Some(x) = st.pop() {
+            if matches!(self.mk_of(&x.e), Some(Mk::CatchOffset)) {
+                break;
+            }
+        }
+        st.truncate(st.len().saturating_sub(2));
+        st.push(v);
+        Some(Flow::Goto(i + first.len() + rest.len()))
+    }
+
     // ---------------------------------------------------------- idioms --
 
     pub fn idiom(&mut self, i: usize, end: usize, st: &mut Stack, out: &mut Vec<Stmt>) -> Option<Flow> {
@@ -2704,6 +2820,7 @@ impl<'a> Eng<'a> {
             Op::ForInStart | Op::ForOfStart | Op::ForAwaitOfStart => self.yield_star(i, st),
             Op::ArrayFrom if ins.arg == 0 => self.array_rest(i, st),
             Op::GetVarRef | Op::GetVarRefCheck | Op::GetLoc | Op::GetLocCheck => self.fields_init_call(i),
+            Op::NipCatch | Op::IteratorCloseReturn => self.return_from_loop(i, st),
             _ => None,
         };
         if let Some(flow) = whole {
@@ -2742,7 +2859,7 @@ impl<'a> Eng<'a> {
         let f = st.pop().unwrap();
         let _this = st.pop().unwrap();
         if let Expr::Func(fd) = f.e {
-            let k = self.store_func(*fd);
+            let k = self.store_func(fd);
             Rc::make_mut(&mut self.classes[c]).static_init.push(k);
         }
         self.push(st, Expr::Undefined);
@@ -2862,10 +2979,7 @@ impl<'a> Eng<'a> {
             // (an empty last clause at the end of the switch: the optimiser
             // turns `strict_eq; if_false L; L: drop` into `strict_eq; drop`)
             let mut q = j + 1;
-            while q < end
-                && !(self.code.insns[q].op == Op::StrictEq
-                    && matches!(self.op_at(q + 1), Some(Op::IfTrue | Op::IfFalse | Op::Drop)))
-            {
+            while q < end && !self.tests_case(q) {
                 if self.code.insns[q].target.is_some() {
                     return None;
                 }
@@ -2878,6 +2992,9 @@ impl<'a> Eng<'a> {
             let d = s.last()?.clone();
             s.push(d);
             let mut s2 = self.try_pure(j + 1, q, &s)?;
+            if self.code.insns[q].op == Op::IsNull {
+                self.push(&mut s2, Expr::Null);
+            }
             // The test may only push its value: the discriminant and its
             // copy stay untouched.  (A `dup` that feeds an assignment, as
             // in `switch ((x += 1) | 0)`, can reach the same depth by
@@ -3124,12 +3241,22 @@ impl<'a> Eng<'a> {
         Some(Flow::Goto(brk + 1))
     }
 
+    /// Does instruction `q` compare the value of a `switch` with a case?
+    /// (`is_undefined` is a default value: `case undefined` becomes an `if`)
+    fn tests_case(&self, q: usize) -> bool {
+        let next = self.op_at(q + 1);
+        match self.code.insns[q].op {
+            Op::StrictEq | Op::IsNull => matches!(next, Some(Op::IfTrue | Op::IfFalse | Op::Drop)),
+            _ => false,
+        }
+    }
+
     fn case_group_peek(&mut self, k: usize, end: usize) -> bool {
         // dup ... strict_eq if_*
         let mut q = k + 1;
         while q < end && q < k + 64 {
             let x = &self.code.insns[q];
-            if x.op == Op::StrictEq && matches!(self.op_at(q + 1), Some(Op::IfTrue | Op::IfFalse | Op::Drop)) {
+            if self.tests_case(q) {
                 return true;
             }
             if x.target.is_some() {

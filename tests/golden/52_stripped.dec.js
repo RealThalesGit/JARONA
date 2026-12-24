@@ -30,13 +30,13 @@ function f6(_arg8_0, ..._arg8_1) {
   _arg8_1 = [1];
   return _arg8_0 + _v8_0.length + _arg8_1.length;
 }
-function f7(_arg10_0, _arg10_1) {
-  var _v10_0 = function() {
-    for (_arg10_0 of [5]) {}
+function f7(a, _arg10_1) {
+  var g = function() {
+    for (a of [5]) {}
   };
-  var _v10_1 = _arg10_0;
-  _v10_0();
-  return _arg10_0 + ":" + _arg10_1 + ":" + _v10_1;
+  var _v10_1 = a;
+  g();
+  return a + ":" + _arg10_1 + ":" + _v10_1;
 }
 function f8(_arg11_0, _arg11_1 = 1, _arg11_2 = _arg11_1 + _arg11_0) {
   return _arg11_0 + _arg11_1 * _arg11_2;

@@ -4,6 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::ast::*;
+use super::names::is_valid_binding;
 use super::passes::{block_names, truthy, var_names};
 use super::restore::{BlockFunctions, Constants};
 use super::walk::Walk;
@@ -26,6 +27,252 @@ pub(super) fn tidy(prog: &Program, body: &mut Vec<Stmt>) {
     let names = block_names(body);
     shorten.scope(body, names);
     shorten.each(body);
+    let mut known = AnyName(false);
+    known.stmts(body);
+    if known.0 {
+        FunctionNames::default().stmts(body);
+    }
+}
+
+// ------------------------------------------------------ function names --
+
+/// Is the name of any function known?  A modified runtime may keep none.
+struct AnyName(bool);
+
+impl Walk for AnyName {
+    fn func(&mut self, d: &mut FuncDef) {
+        self.0 |= d.called.as_ref().is_some_and(|n| !n.is_empty());
+        super::walk::func(self, d);
+    }
+}
+
+/// `.name` of the functions without a name in the output.  Where a function
+/// is assigned decides it, unless the source said otherwise.
+#[derive(Default)]
+struct FunctionNames {
+    /// The name that a function would get in the place looked at.
+    place: Option<String>,
+}
+
+impl FunctionNames {
+    fn at(&mut self, place: Option<String>, e: &mut Expr) {
+        self.place = place;
+        self.expr(e);
+    }
+
+    fn settle(e: &mut Expr, place: &str) {
+        let Expr::Func(d) = e else { return };
+        let Some(called) = d.called.as_deref().filter(|n| *n != place && d.name.is_none()) else { return };
+        if called.is_empty() {
+            let f = std::mem::replace(e, Expr::Undefined);
+            *e = Expr::Seq(vec![Expr::Num(0.0), f]);
+        } else if d.style == FuncStyle::Normal && is_valid_binding(called) {
+            // (what the code calls by that name is something else)
+            let called = called.to_string();
+            let mut inside = Names::default();
+            inside.func(d);
+            if inside.count(&called) == 0 {
+                d.name = Some(called);
+            }
+        }
+    }
+}
+
+fn target_name(p: &Pattern) -> Option<String> {
+    match p {
+        Pattern::Target(t) => match &**t {
+            Expr::Id(n) => Some(n.clone()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+impl Walk for FunctionNames {
+    fn expr(&mut self, e: &mut Expr) {
+        let place = self.place.take().unwrap_or_default();
+        match e {
+            Expr::Assign("" | "&&" | "||" | "??", p, v) => {
+                self.pat(p);
+                self.at(target_name(p), v);
+            }
+            Expr::Object(props) => {
+                for p in props {
+                    match p {
+                        Prop::KeyValue(k, v) => {
+                            self.key(k);
+                            self.at(key_name(k), v);
+                            // a computed key names it too
+                            if let (PropKey::Computed(_), Expr::Seq(xs)) = (&*k, &mut *v) {
+                                if let [Expr::Num(_), Expr::Func(_)] = xs.as_slice() {
+                                    *v = xs.pop().unwrap_or(Expr::Undefined);
+                                }
+                            }
+                        }
+                        Prop::Method(k, _, d) => {
+                            self.key(k);
+                            self.func(d);
+                        }
+                        Prop::Spread(x) | Prop::Proto(x) => self.expr(x),
+                        Prop::Shorthand(_) => {}
+                    }
+                }
+            }
+            _ => super::walk::expr(self, e),
+        }
+        Self::settle(e, &place);
+    }
+
+    fn decls(&mut self, ds: &mut [(Pattern, Option<Expr>)]) {
+        for (p, v) in ds {
+            self.pat(p);
+            if let Some(v) = v {
+                self.at(target_name(p), v);
+            }
+        }
+    }
+
+    fn elem(&mut self, x: &mut PatElem) {
+        self.pat(&mut x.pat);
+        if let Some(v) = &mut x.default {
+            self.at(target_name(&x.pat), v);
+        }
+    }
+
+    fn func(&mut self, d: &mut FuncDef) {
+        for p in &mut d.params {
+            self.pat(&mut p.pat);
+            if let Some(v) = &mut p.default {
+                self.at(target_name(&p.pat), v);
+            }
+        }
+        self.stmts(&mut d.body);
+    }
+
+    fn class(&mut self, c: &mut ClassDef) {
+        if let Some(e) = &mut c.extends {
+            self.expr(e);
+        }
+        if let Some(d) = &mut c.constructor {
+            self.func(d);
+        }
+        for m in &mut c.members {
+            self.key(&mut m.key);
+            match &mut m.kind {
+                ClassMemberKind::Field(Some(v)) => self.at(key_name(&m.key), v),
+                ClassMemberKind::Field(None) => {}
+                ClassMemberKind::Method(_, d) => self.func(d),
+                ClassMemberKind::StaticBlock(b) => self.stmts(b),
+            }
+        }
+    }
+
+    fn stmt(&mut self, s: &mut Stmt) {
+        match s {
+            Stmt::ExportDefault(e) => self.at(Some("default".into()), e),
+            s => super::walk::stmt(self, s),
+        }
+    }
+}
+
+fn key_name(k: &PropKey) -> Option<String> {
+    match k {
+        PropKey::Name(n) => Some(n.to_string_lossy()),
+        PropKey::Private(n) => Some(format!("#{n}")),
+        PropKey::Computed(_) => None,
+    }
+}
+
+// ---------------------------------------------------------- field keys --
+
+/// `const k = f(); class C { [k] = 1; }` for `class C { [f()] = 1; }`: the
+/// compiler keeps the computed keys of fields in variables.
+pub(super) fn inline_field_keys(body: &mut Vec<Stmt>) {
+    for at in (1..body.len()).rev() {
+        let start = (0..at).rev().take_while(|&k| constant(&body[k]).is_some()).last().unwrap_or(at);
+        if start == at {
+            continue;
+        }
+        let Some(class) = class_of(&mut body[at]) else { continue };
+        // the keys are evaluated in this order
+        let keys: Vec<Option<String>> = class
+            .members
+            .iter()
+            .filter_map(|m| match &m.key {
+                PropKey::Computed(k) if !k.is_literal() => Some(match &**k {
+                    Expr::Id(n) => Some(n.clone()),
+                    _ => None,
+                }),
+                _ => None,
+            })
+            .collect();
+        // (written by the compiler, or whose own names are lost)
+        let made = |n: &str| {
+            n.contains("computed_field_")
+                || n.strip_prefix("_v").is_some_and(|n| n.starts_with(|c: char| c.is_ascii_digit()))
+        };
+        if !keys.iter().flatten().all(|n| made(n)) {
+            continue;
+        }
+        let names: Vec<Option<String>> = body[start..at].iter().map(|s| constant(s).map(str::to_string)).collect();
+        if keys.is_empty() || names.len() < keys.len() || names[names.len() - keys.len()..] != keys {
+            continue;
+        }
+        let mut uses = Names::default();
+        uses.stmts(body);
+        // (one is the declaration)
+        if keys.iter().flatten().any(|n| uses.count(n) != 2) {
+            continue;
+        }
+        let mut values: Vec<Expr> = body
+            .drain(at - keys.len()..at)
+            .filter_map(|s| match s {
+                Stmt::Decl(_, mut ds) => ds.pop().and_then(|d| d.1),
+                _ => None,
+            })
+            .collect();
+        values.reverse();
+        let Some(class) = class_of(&mut body[at - keys.len()]) else { unreachable!() };
+        for m in &mut class.members {
+            if let PropKey::Computed(k) = &mut m.key {
+                if !k.is_literal() {
+                    if let Some(v) = values.pop() {
+                        **k = v;
+                    }
+                }
+            }
+        }
+        super::func::strict_keys(class);
+        return inline_field_keys(body);
+    }
+}
+
+/// The name of `const name = value;`.
+fn constant(s: &Stmt) -> Option<&str> {
+    let Stmt::Decl(DeclKind::Const, ds) = s else { return None };
+    let [(Pattern::Target(t), Some(_))] = ds.as_slice() else { return None };
+    match &**t {
+        Expr::Id(n) => Some(n),
+        _ => None,
+    }
+}
+
+/// The class that a statement defines first of all.
+fn class_of(s: &mut Stmt) -> Option<&mut ClassDef> {
+    let e = match s {
+        Stmt::Class(c) => return Some(c),
+        Stmt::Decl(_, ds) => ds.first_mut()?.1.as_mut()?,
+        Stmt::Return(Some(e)) | Stmt::ExportDefault(e) => e,
+        Stmt::Expr(e) => match e {
+            Expr::Assign("", _, v) => v,
+            e => e,
+        },
+        _ => return None,
+    };
+    match e {
+        Expr::Class(c) => Some(c),
+        _ => None,
+    }
 }
 
 // --------------------------------------------------------- expressions --
@@ -42,8 +289,10 @@ impl Walk for Simplify {
     fn key(&mut self, k: &mut PropKey) {
         if let PropKey::Computed(x) = k {
             self.expr(x);
-            // (these three mean something else without the brackets)
-            let special = |s: &JsString| ["__proto__", "constructor", "prototype"].iter().any(|n| s.eq_str(n));
+            // (these mean something else without the brackets, the last one
+            // only to QuickJS)
+            let special =
+                |s: &JsString| ["__proto__", "constructor", "prototype", "#constructor"].iter().any(|n| s.eq_str(n));
             if let Expr::Str(s) = &**x {
                 if !special(s) {
                     *k = PropKey::Name(s.clone());
@@ -219,10 +468,7 @@ impl Shorten {
         long.dedup();
         let mut names = Names::default();
         names.stmts(scope);
-        // direct `eval` sees every name
-        if names.used.contains_key("eval") {
-            return;
-        }
+        // (a direct `eval` asks for the names of the source: the short ones)
         let mut to = HashMap::new();
         for n in long {
             let Some(base) = base_name(&n).map(str::to_string) else { continue };
@@ -278,13 +524,14 @@ impl Walk for Shorten {
                 is_async: false,
                 is_generator: false,
                 style: d.style,
+                called: None,
             };
             let mut inner = std::mem::replace(d, empty);
             let name = inner.name.take();
-            let mut scope = [Stmt::Func(Box::new(inner))];
+            let mut scope = [Stmt::Func(Shared::new(inner))];
             self.scope(&mut scope, declared);
             let [Stmt::Func(inner)] = scope else { unreachable!() };
-            *d = *inner;
+            *d = inner.into_inner();
             d.name = name;
         }
         for p in &mut d.params {

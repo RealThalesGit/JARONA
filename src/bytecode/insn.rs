@@ -87,7 +87,10 @@ impl Code {
                     insn.atom = rd_u32(p, be);
                     insn.arg2 = rd_u16(&p[4..], be) as u32;
                 }
-                Fmt::atom_label_u8 | Fmt::atom_label_u16 => insn.atom = rd_u32(p, be),
+                Fmt::atom_label_u8 | Fmt::atom_label_u16 => {
+                    insn.atom = rd_u32(p, be);
+                    insn.arg2 = p.get(8).map_or(0, |&b| u32::from(b));
+                }
                 _ => {}
             }
             if let Some(t) = label_target(info, bc, pc, be) {

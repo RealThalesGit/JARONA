@@ -201,21 +201,19 @@ pub(super) fn score_body(dialect: Dialect, bc: &[u8], be: bool, frame: Option<&s
         return 0;
     }
     let mut boundary = vec![false; len + 1];
-    let (mut n_invalid, mut n_trunc, mut n_temp, mut n_bad_target) = (0i32, 0i32, 0i32, 0i32);
+    let (mut n_invalid, mut n_trunc, mut n_bad_target) = (0i32, 0i32, 0i32);
 
     let mut pos = 0usize;
     let mut previous = "";
     while pos < len {
         let op = bc[pos];
         let info = dialect.info(op);
-        if info.size == 0 {
+        // (no compiler writes opcode 0, although some tables give it a size)
+        if info.size == 0 || op == 0 {
             n_invalid += 1;
             previous = "";
             pos += 1;
             continue;
-        }
-        if dialect.is_temp(op) {
-            n_temp += 1;
         }
         if pos + info.size as usize > len {
             n_trunc += 1;
@@ -278,7 +276,7 @@ pub(super) fn score_body(dialect: Dialect, bc: &[u8], be: bool, frame: Option<&s
         -20
     };
     score -= 10 * n_invalid + 5 * n_trunc + 4 * n_bad_target;
-    score + 2 * n_temp
+    score
 }
 
 /// Guess the dialect of a byte code body of a release.  Stock QuickJS wins

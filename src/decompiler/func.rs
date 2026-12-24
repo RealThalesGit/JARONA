@@ -2,6 +2,7 @@
 
 use super::ast::*;
 use super::engine::*;
+use super::walk::Walk;
 use crate::bytecode::insn::Code;
 use crate::bytecode::opcodes::{Era, Op};
 use crate::bytecode::value::{Function, Program, Value};
@@ -43,19 +44,11 @@ pub fn decompile_function(prog: &Program, f: &Function, parent: Option<&Env>, ro
     let be = prog.big_endian;
     let first = Code::of(f, be);
     let mut best = attempt(prog, f, &first, &[], parent, role, depth);
-    if best.trouble > 0 && !f.unreadable {
-        // (what was not obfuscated may be worse after the clean-up)
-        let original = f.clean.iter().map(|_| Code::original(f, be));
-        let mut best_code = first;
-        for code in super::flow::other_orders(f, be).chain(original) {
-            if best.trouble == 0 || AGAIN.with(|a| a.get()) == 0 {
-                break;
-            }
-            let new = attempt(prog, f, &code, &[], parent, role, depth);
-            if new.trouble < best.trouble {
-                (best, best_code) = (new, code);
-            }
-        }
+    if best.trouble == 0 || f.unreadable {
+        return best;
+    }
+    let may_go_on = || AGAIN.with(|a| a.get()) > 0;
+    let with_blocks = |mut best: FuncOut, code: &Code| {
         // (a block may show where the next one is needed)
         let mut blocks: Vec<u32> = Vec::new();
         for _ in 0..3 {
@@ -65,21 +58,43 @@ pub fn decompile_function(prog: &Program, f: &Function, parent: Option<&Env>, ro
                     blocks.push(t);
                 }
             }
-            if blocks.len() == known
-                || best.trouble == 0
-                || best_code.insns.len() > MAX_BLOCK_CODE
-                || AGAIN.with(|a| a.get()) == 0
-            {
+            if blocks.len() == known || best.trouble == 0 || code.insns.len() > MAX_BLOCK_CODE || !may_go_on() {
                 break;
             }
-            let new = attempt(prog, f, &best_code, &blocks, parent, role, depth);
+            let new = attempt(prog, f, code, &blocks, parent, role, depth);
             if new.trouble >= best.trouble {
                 break;
             }
             best = new;
         }
+        best
+    };
+    // (what was not obfuscated may be worse after the clean-up)
+    let original = f.clean.iter().map(|_| Code::original(f, be));
+    let script = matches!(role, Role::Script | Role::Module);
+    let mut other: Option<(FuncOut, Code)> = None;
+    for code in super::flow::other_orders(f, be, script).chain(original) {
+        if !may_go_on() {
+            break;
+        }
+        let new = attempt(prog, f, &code, &[], parent, role, depth);
+        if new.trouble < other.as_ref().map_or(best.trouble, |o| o.0.trouble) {
+            let done = new.trouble == 0;
+            other = Some((new, code));
+            if done {
+                break;
+            }
+        }
     }
-    best
+    if let Some((new, code)) = other {
+        let new = with_blocks(new, &code);
+        if new.trouble == 0 {
+            return new;
+        }
+        best = with_blocks(best, &first);
+        return if new.trouble < best.trouble { new } else { best };
+    }
+    with_blocks(best, &first)
 }
 
 /// `blocks`: where labeled blocks may end.
@@ -117,8 +132,17 @@ fn attempt(
             eng.trouble += lost;
             eng.warn("part of the code is missing in the output");
         }
+        // what stands for a value of the interpreter is no JavaScript
+        let mut unknown = 0;
+        super::passes::visit_stmts(&body, &mut |e| unknown += usize::from(matches!(e, Expr::Internal(_))));
+        if unknown > 0 {
+            eng.trouble += unknown;
+            eng.warn("a value of the interpreter is used as one of the script");
+        }
     }
     let mut params = eng.params();
+    // (the passes would have to copy what it still holds)
+    eng.closure_cache.clear();
     super::passes::function_body(&mut eng, &mut params, &mut body);
     if depth <= 200 && f.cpool.iter().enumerate().any(|(k, v)| eng.pool_uses[k] == 0 && matches!(v, Value::Function(_)))
     {
@@ -129,7 +153,8 @@ fn attempt(
         Role::ClassCtor { .. } => FuncStyle::ClassConstructor,
         _ => FuncStyle::Normal,
     };
-    let def = FuncDef { name, params, body, is_async: f.is_async(), is_generator: f.is_generator(), style };
+    let def =
+        FuncDef { name, params, body, is_async: f.is_async(), is_generator: f.is_generator(), style, called: None };
     FuncOut {
         def,
         closure_names: eng.env.closure_names,
@@ -319,7 +344,7 @@ impl<'a> Eng<'a> {
     /// Parameter list (names; defaults and patterns are recovered later).
     fn params(&self) -> Vec<Param> {
         let rest = self.code.insns.iter().find(|ins| ins.op == Op::Rest).map(|ins| ins.arg as usize);
-        (0..self.arg_count())
+        let mut params: Vec<Param> = (0..self.arg_count())
             .map(|i| Param {
                 pat: Pattern::Target(Box::new(Expr::Id(
                     self.env.vardef_names.get(i).cloned().unwrap_or_else(|| format!("_arg{i}")),
@@ -327,10 +352,18 @@ impl<'a> Eng<'a> {
                 default: None,
                 rest: rest == Some(i) && i + 1 == self.arg_count(),
             })
-            .collect()
+            .collect();
+        if let Some(i) = rest.filter(|i| *i == params.len()) {
+            params.push(Param {
+                pat: Pattern::Target(Box::new(Expr::Id(self.rest_name(i)))),
+                default: None,
+                rest: true,
+            });
+        }
+        params
     }
 
-    pub fn store_func(&mut self, f: FuncDef) -> usize {
+    pub fn store_func(&mut self, f: Shared<FuncDef>) -> usize {
         self.funcs.push(f);
         self.funcs.len() - 1
     }
@@ -361,6 +394,7 @@ impl<'a> Eng<'a> {
             }
         }
         let mut def = out.def;
+        def.called = Some(self.func_name(func.name));
         if role == Role::Nested && self.is_arrow(func) {
             def.style = FuncStyle::Arrow;
             def.name = None;
@@ -376,7 +410,7 @@ impl<'a> Eng<'a> {
         if func.js_mode & !self.f.js_mode & 1 != 0 && simple {
             def.body.insert(0, use_strict());
         }
-        let e = Expr::Func(Box::new(def));
+        let e = Expr::Func(Shared::new(def));
         self.closure_cache.insert(func as *const Function as usize, e.clone());
         e
     }
@@ -413,10 +447,12 @@ impl<'a> Eng<'a> {
     pub fn build_class(&mut self, c: usize) -> ClassDef {
         let cb = ClassBuild::clone(&self.classes[c]);
         // all code of a class is strict
-        let mut members = cb.members.clone();
+        let mut members = cb.members;
         for m in &mut members {
             if let ClassMemberKind::Method(_, d) = &mut m.kind {
-                already_strict(&mut d.body);
+                if d.body.first() == Some(&use_strict()) {
+                    already_strict(&mut d.body);
+                }
             }
         }
         let initialiser = |k: usize| {
@@ -441,16 +477,47 @@ impl<'a> Eng<'a> {
             if is_default_ctor(&f, cb.derived) {
                 None
             } else {
-                Some(Box::new(f))
+                Some(f)
             }
         });
-        ClassDef { name: cb.name.clone(), extends: cb.extends.clone().map(Box::new), constructor: ctor, members: all }
+        let mut class = ClassDef {
+            name: cb.name.clone(),
+            extends: cb.extends.clone().map(Box::new),
+            constructor: ctor,
+            members: all,
+        };
+        strict_keys(&mut class);
+        for m in &mut class.members {
+            // `['constructor']() {}` is a method, and `static prototype` an error
+            let special =
+                |n: &crate::bytecode::JsString| n.eq_str("constructor") || m.is_static && n.eq_str("prototype");
+            if let PropKey::Name(n) = &m.key {
+                if special(n) && !matches!(m.kind, ClassMemberKind::StaticBlock(_)) {
+                    m.key = PropKey::Computed(Box::new(Expr::Str(n.clone())));
+                }
+            }
+        }
+        class
     }
 }
 
 /// The directive that makes a function strict.
 pub fn use_strict() -> Stmt {
     Stmt::Expr(Expr::str("use strict"))
+}
+
+/// The keys and the parent of a class are strict code too.
+struct Strict;
+
+pub fn strict_keys(class: &mut ClassDef) {
+    class.extends.iter_mut().for_each(|e| Strict.expr(e));
+    class.members.iter_mut().for_each(|m| Strict.key(&mut m.key));
+}
+
+impl Walk for Strict {
+    fn func(&mut self, d: &mut FuncDef) {
+        already_strict(&mut d.body);
+    }
 }
 
 /// Leave out the directive where the code around is strict.
@@ -513,7 +580,9 @@ fn fields_from(body: &[Stmt], is_static: bool) -> Vec<ClassMember> {
                 {
                     if let Expr::Member { obj, .. } = &**callee {
                         if let Expr::Func(f) = &**obj {
+                            flush(&mut block, &mut v);
                             block.extend(f.body.iter().cloned());
+                            flush(&mut block, &mut v);
                         }
                     }
                 }

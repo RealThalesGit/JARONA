@@ -270,7 +270,13 @@ impl Printer {
             }
             Stmt::ForOf(b, obj, body, is_await) => {
                 self.out.push_str(if *is_await { "for await (" } else { "for (" });
-                self.for_binding(b);
+                match (&b.decl, &b.pat) {
+                    // (`for (async of` is no loop over `async`)
+                    (None, Pattern::Target(t)) if matches!(&**t, Expr::Id(n) if n == "async") => {
+                        self.out.push_str("\\u0061sync");
+                    }
+                    _ => self.for_binding(b),
+                }
                 self.out.push_str(" of ");
                 self.expr(obj, P_ASSIGN);
                 self.out.push_str(") ");
@@ -291,6 +297,20 @@ impl Printer {
                     self.out.push_str(l);
                 }
                 self.out.push(';');
+            }
+            // see `Eng::with_block`
+            Stmt::Labeled(l, s) if l == "with" => {
+                let Stmt::Block(b) = &**s else { return };
+                self.out.push_str("with (");
+                let body = match b.split_first() {
+                    Some((Stmt::Expr(Expr::Spread(o)), body)) => {
+                        self.expr(o, P_SEQ);
+                        body
+                    }
+                    _ => b,
+                };
+                self.out.push_str(") ");
+                self.block(body);
             }
             Stmt::Labeled(l, s) => {
                 self.out.push_str(l);
@@ -671,7 +691,11 @@ impl Printer {
                 }
             }
         }
-        self.prop_key(key);
+        match key {
+            // (QuickJS does not read `static() {}`)
+            PropKey::Name(n) if n.eq_str("static") => self.out.push_str("\"static\""),
+            k => self.prop_key(k),
+        }
         self.params(&f.params);
         self.out.push(' ');
         self.func_body(&f.body);
@@ -708,7 +732,13 @@ impl Printer {
             match &m.kind {
                 ClassMemberKind::Method(kind, f) => self.method(&m.key, *kind, f),
                 ClassMemberKind::Field(init) => {
-                    self.prop_key(&m.key);
+                    match &m.key {
+                        // `get;` would start a getter
+                        PropKey::Name(n) if ["get", "set", "async", "static"].iter().any(|w| n.eq_str(w)) => {
+                            self.out.push_str(&quote_js(n));
+                        }
+                        k => self.prop_key(k),
+                    }
                     if let Some(e) = init {
                         self.out.push_str(" = ");
                         self.expr(e, P_ASSIGN);

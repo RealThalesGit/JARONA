@@ -1,6 +1,45 @@
 //! JavaScript syntax tree produced by the decompiler.
 
+use std::ops::{Deref, DerefMut};
+use std::rc::Rc;
+
 use crate::bytecode::JsString;
+
+/// Part of the syntax tree that copies share until one of them changes: a
+/// function is decompiled once, and tried in several places.
+#[derive(Debug, Clone)]
+pub struct Shared<T>(Rc<T>);
+
+impl<T> Shared<T> {
+    pub fn new(x: T) -> Self {
+        Shared(Rc::new(x))
+    }
+}
+
+impl<T: Clone> Shared<T> {
+    pub fn into_inner(self) -> T {
+        Rc::try_unwrap(self.0).unwrap_or_else(|x| (*x).clone())
+    }
+}
+
+impl<T> Deref for Shared<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T: Clone> DerefMut for Shared<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        Rc::make_mut(&mut self.0)
+    }
+}
+
+impl<T: PartialEq> PartialEq for Shared<T> {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0) || self.0 == other.0
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UnOp {
@@ -142,7 +181,7 @@ pub enum Prop {
     KeyValue(PropKey, Expr),
     /// `{ x }`
     Shorthand(String),
-    Method(PropKey, MethodKind, Box<FuncDef>),
+    Method(PropKey, MethodKind, Shared<FuncDef>),
     Spread(Expr),
     /// `__proto__: value`
     Proto(Expr),
@@ -167,6 +206,8 @@ pub struct FuncDef {
     pub is_async: bool,
     pub is_generator: bool,
     pub style: FuncStyle,
+    /// Its `.name`, if known.
+    pub called: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -185,7 +226,7 @@ pub struct ClassMember {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ClassMemberKind {
-    Method(MethodKind, Box<FuncDef>),
+    Method(MethodKind, Shared<FuncDef>),
     Field(Option<Expr>),
     /// `static { ... }`
     StaticBlock(Vec<Stmt>),
@@ -195,7 +236,7 @@ pub enum ClassMemberKind {
 pub struct ClassDef {
     pub name: Option<String>,
     pub extends: Option<Box<Expr>>,
-    pub constructor: Option<Box<FuncDef>>,
+    pub constructor: Option<Shared<FuncDef>>,
     pub members: Vec<ClassMember>,
 }
 
@@ -233,7 +274,7 @@ pub enum Expr {
     Array(Vec<Option<Expr>>),
     Object(Vec<Prop>),
     Spread(Box<Expr>),
-    Func(Box<FuncDef>),
+    Func(Shared<FuncDef>),
     Class(Box<ClassDef>),
     Unary(UnOp, Box<Expr>),
     Update {
@@ -476,7 +517,7 @@ pub enum Stmt {
     Block(Vec<Stmt>),
     Switch(Expr, Vec<SwitchCase>),
     Try(Vec<Stmt>, Option<(Option<Pattern>, Vec<Stmt>)>, Option<Vec<Stmt>>),
-    Func(Box<FuncDef>),
+    Func(Shared<FuncDef>),
     Class(Box<ClassDef>),
     Import(String, Vec<ImportSpec>),
     /// `export { a as b, ... } [from "m"]`

@@ -1493,6 +1493,7 @@ fn recover_with(img: &Image, q2026: bool, msvc: bool, known: &HashSet<u64>) -> S
                         },
                         size: 0,
                         consistent: true,
+                        july_or_september: false,
                         written: Default::default(),
                     },
                     unreadable,
@@ -1640,7 +1641,7 @@ mod tests {
             let flavor = if q2026 { Flavor::Vanilla2026 } else { Flavor::Vanilla };
             assert_eq!(r.program.atoms.flavor, flavor, "{p}-byte pointers, 2026: {q2026}");
             let js = crate::decompiler::decompile_program(&mut r.program);
-            assert!(js.contains("mix_") && js.contains("= function(a, b) {"), "{js}");
+            assert!(js.contains("mix_") && js.contains("= function mix(a, b) {"), "{js}");
             assert!(js.contains("return (a + b) * 1.5;"), "{js}");
             // the same function read from a file is not reported again
             let known = fingerprints(&r.program);
@@ -1705,7 +1706,7 @@ mod tests {
             assert_eq!(scan.functions, 1, "{p}-byte pointers, 2026: {q2026}");
             let prog = &mut scan.programs[0].program;
             let js = crate::decompiler::decompile_program(prog);
-            let (_, args) = js.split_once("= function(").unwrap();
+            let (_, args) = js.split_once("= function mix(").unwrap();
             let (a, b) = args.split_once(")").unwrap().0.split_once(", ").unwrap();
             assert!(js.contains(&format!("return ({a} + {b}) * 1.5;")), "{js}");
         }
@@ -1736,7 +1737,7 @@ mod tests {
             assert_eq!(r.unreadable, 1);
             assert!(crate::disasm::disasm_text(&r.program).contains("not readable"));
             let js = crate::decompiler::decompile_program(&mut r.program);
-            assert!(js.contains("= function(a, b) {") && js.contains("not readable"), "{js}");
+            assert!(js.contains("= function mix(a, b) {") && js.contains("not readable"), "{js}");
         }
     }
 

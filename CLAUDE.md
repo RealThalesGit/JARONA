@@ -33,6 +33,7 @@ sh tests/run-versions.sh /path/to/quickjs-A /path/to/quickjs-B     # several rel
 python3 tests/roundtrip.py tests/generate_modern.py /path/to/quickjs [--strip]   # random programs
 python3 tests/jumps.py /path/to/quickjs [--strip]      # every loop/switch/try with every jump
 python3 tests/effects.py /path/to/quickjs [--strip]    # every expression with effects in every place
+python3 tests/test262.py /path/to/quickjs /path/to/test262 [--strip]   # tests of the JavaScript standard
 python3 tests/reduce.py target/roundtrip-xxxx/123/input.js /path/to/quickjs      # shrink a failure
 ```
 

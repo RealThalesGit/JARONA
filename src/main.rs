@@ -325,6 +325,13 @@ fn run(cli: Cli) -> Result<(), String> {
             }
         );
     }
+    if prog.july_or_september {
+        eprintln!(
+            "warning: this file may come from QuickJS 2020-09-06 or 2020-07-05, and nothing in it tells which: \
+             `typeof x === \"undefined\"` in the output is `typeof x === \"function\"` in the second case; if it \
+             looks wrong, add --legacy-quickjs 2020-07-05"
+        );
+    }
     if cli.atoms {
         eprint!("{}", disasm::atom_listing(&prog));
     }

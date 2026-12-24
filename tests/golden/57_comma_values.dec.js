@@ -204,6 +204,7 @@ function bareRead(o, n, z) {
       if (!o.y) {
         return c;
       }
+      c;
     }
   } while (last = "s", last !== z);
   return last;

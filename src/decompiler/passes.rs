@@ -636,6 +636,7 @@ fn prologue_params(eng: &Eng, params: &mut [Param], body: &mut Vec<Stmt>) {
         _ => false,
     });
     let mut copied = vec![false; params.len()];
+    let stripped = is_stripped(eng.f);
     let k = 0;
     while k < body.len() {
         if let Some((name, value)) = default_statement(&body[k]) {
@@ -691,10 +692,10 @@ fn prologue_params(eng: &Eng, params: &mut [Param], body: &mut Vec<Stmt>) {
                 body.remove(k);
                 continue;
             }
-            Some(_) if !arg.starts_with("_arg") => break,
+            Some(_) if !stripped && !arg.starts_with("_arg") => break,
             _ => {}
         }
-        if !arg.starts_with("_arg") {
+        if !stripped && !arg.starts_with("_arg") {
             break;
         }
         // a parameter binds variables of its function, not globals or properties
@@ -714,7 +715,7 @@ fn prologue_params(eng: &Eng, params: &mut [Param], body: &mut Vec<Stmt>) {
         // Without names, the target may be a copy (see `param_copies`) or a
         // plain local, and the body still use the parameter.
         let copy = single_target(&target).map(str::to_string);
-        if arg.starts_with(&format!("_arg{}_", eng.f.index)) && mentions(params, body, k, &arg) {
+        if stripped && mentions(params, body, k, &arg) {
             let Some(copy) = copy else { break };
             if eng.f.flags.has_simple_parameter_list
                 || ((!all_copied || copied[i])
@@ -1456,6 +1457,7 @@ pub fn function_body(eng: &mut Eng, params: &mut [Param], body: &mut Vec<Stmt>) 
         form_for_loops(b, &mergeable);
         while_to_for(b, &mergeable);
         absorb_inits(b);
+        super::tidy::inline_field_keys(b);
         prefix_updates(b);
         merge_nested_ifs(b);
     });

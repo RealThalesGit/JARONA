@@ -21,6 +21,9 @@ python3 tests/roundtrip.py tests/generate_flattened.py /path/to/quickjs [--strip
 python3 tests/jumps.py /path/to/quickjs [--strip]
 # Every expression with effects in every place it can be used.
 python3 tests/effects.py /path/to/quickjs [--strip]
+# The tests of the JavaScript standard (github.com/tc39/test262) that QuickJS
+# passes, decompiled and run again: 2,000 of them, or --count and --seed.
+python3 tests/test262.py /path/to/quickjs /path/to/test262 [--strip]
 # --first 100000 --count 5000: other seeds.
 # Shrink a failing example to a few lines.
 python3 tests/reduce.py target/roundtrip-xxxx/123/input.js /path/to/quickjs

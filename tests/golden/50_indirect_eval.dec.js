@@ -1,8 +1,4 @@
-/* decompiler warnings:
- *   unsupported control opcode with_get_var (in <anonymous> at 0x0013)
- */
 function direct() {
-  var _var_ = (/* var object */ {});
   var where = "local";
   return eval("where");
 }

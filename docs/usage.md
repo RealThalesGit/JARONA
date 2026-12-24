@@ -100,9 +100,9 @@ and code in the output may then be wrong.
 Try `-s -d` first to inspect the selected atom and opcode tables. Early
 compilers reused version bytes and sometimes entire tables. March and
 April 2020 share a format. July and September use the same atoms, but
-opcode `0xf5` can mean `is_function` or `typeof_is_undefined`. When the
-file lacks other distinguishing instructions, detection prefers September.
-Use `--legacy-quickjs YYYY-MM-DD` with a date listed above to resolve
+opcode `0xf5` can mean `is_function` or `typeof_is_undefined`. Other
+instructions often tell which. When none does, detection prefers September
+and a warning says so. Use `--legacy-quickjs YYYY-MM-DD` with a date listed above to resolve
 ambiguity. It also works with `-c` and `--scan`. This is static analysis;
 the early compilers do not require an installed JavaScript engine.
 

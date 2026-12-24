@@ -406,6 +406,9 @@ pub struct Program {
     /// False when no supported release reads the input cleanly: names and
     /// opcodes are then a best guess and may be wrong.
     pub consistent: bool,
+    /// The input fits the releases of July and September 2020 equally well,
+    /// but means something else in each: see `EarlySigns`.
+    pub july_or_september: bool,
     /// Names some function of the program assigns (see the decompiler's
     /// `written_names`), computed on first use.
     pub written: std::sync::OnceLock<std::collections::HashSet<String>>,
@@ -1164,6 +1167,7 @@ fn parse_with_first(
         version,
         size,
         consistent: strict && dialect.is_some(),
+        july_or_september: false,
         written: Default::default(),
     })
 }
@@ -1271,7 +1275,10 @@ fn parse_consistent(buf: &[u8], flavors: &[Flavor], scan: bool) -> Option<Progra
             }
         }
     }
-    best.map(|(_, p)| p)
+    let mut p = best?.1;
+    let signs = EarlySigns::of(&p);
+    p.july_or_september = flavors.len() > 1 && signs.shared > 0 && signs.july == 0 && signs.september == 0;
+    Some(p)
 }
 
 /// Cheap structural test for a byte code blob at the start of `b`: version
@@ -1391,11 +1398,61 @@ fn dialect_score(p: &Program) -> (bool, i64) {
     // indices to built-ins. qjsc names the outer script/module <eval>.
     let functions = p.functions();
     let eval = functions.last().is_some_and(|f| p.atoms.flavor.builtin(f.name) == Some("<eval>"));
-    let score = functions
+    let score: i64 = functions
         .iter()
         .map(|f| super::opcodes::score_body(f.dialect, &f.bytecode, p.big_endian, Some(f)) as i64)
         .sum();
-    (eval, score)
+    let signs = EarlySigns::of(p);
+    let against = match p.atoms.flavor {
+        Flavor::Vanilla2020_07 => signs.september,
+        Flavor::Vanilla2020_09 => signs.july,
+        _ => 0,
+    };
+    (eval, score - 1000 * against)
+}
+
+/// The releases of July and September 2020 have the same atoms and, except
+/// for the last ones, the same opcodes.  0xf5 is `typeof x === "function"` in
+/// the first and `typeof x === "undefined"` in the second.  These count the
+/// instructions that only one of the two compilers writes.
+#[derive(Default)]
+struct EarlySigns {
+    july: i64,
+    september: i64,
+    /// Uses of opcode 0xf5.
+    shared: usize,
+}
+
+impl EarlySigns {
+    fn of(p: &Program) -> EarlySigns {
+        let mut signs = EarlySigns::default();
+        if !matches!(p.atoms.flavor, Flavor::Vanilla2020_07 | Flavor::Vanilla2020_09) {
+            return signs;
+        }
+        for f in p.functions() {
+            let bc = &f.bytecode;
+            let (mut pos, mut last) = (0, ["", ""]);
+            while pos < bc.len() {
+                let info = f.dialect.info(bc[pos]);
+                let atom = bc.get(pos + 1..pos + 5).map_or(0, |b| super::reader::rd_u32(b, p.big_endian));
+                match (last, info.name) {
+                    // `typeof x == "undefined"` was `x === void 0`
+                    ([_, "get_var_undef"], "undefined" | "is_undefined") => signs.july += 1,
+                    ([_, "typeof"], "push_atom_value") if p.atoms.flavor.builtin(atom) == Some("undefined") => {
+                        signs.september += 1
+                    }
+                    // `for (x of y)` with a variable of an outer function
+                    ([a, "rot3l"], "put_ref_value") if a.starts_with("make_") => signs.july += 1,
+                    _ => {}
+                }
+                signs.shared += usize::from(bc[pos] == 0xf5);
+                signs.september += i64::from(bc[pos] == 0xf6);
+                last = [last[1], info.name];
+                pos += (info.size as usize).max(1);
+            }
+        }
+        signs
+    }
 }
 
 #[cfg(test)]

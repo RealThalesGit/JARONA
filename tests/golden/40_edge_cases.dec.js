@@ -1,5 +1,5 @@
 function outer(x) {
-  return function(y) {
+  return function inner(y) {
     return () => x + y + arguments.length;
   };
 }

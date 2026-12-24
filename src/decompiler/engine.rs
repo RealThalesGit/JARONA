@@ -9,7 +9,7 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use super::ast::*;
-use super::names::{is_identifier_name, sanitize};
+use super::names::{is_identifier_name, sanitize, sanitize_global};
 use crate::bytecode::insn::{Code, Insn};
 use crate::bytecode::opcodes::Op;
 use crate::bytecode::value::{Function, Program, Value, ATOM_TAG_INT};
@@ -31,6 +31,7 @@ pub type Stack = Vec<SVal>;
 pub enum PatSlot {
     Key(PropKey),
     Index(usize),
+    Rest,
 }
 
 /// Internal stack markers.
@@ -47,6 +48,8 @@ pub enum Mk {
     ClassCtor(usize),
     ClassProto(usize),
     HomeObject,
+    /// `obj.#x` whose getter (or setter: true) is about to be called.
+    Accessor(Box<Expr>, bool),
     ActiveFunc,
     SuperCtor,
     /// First half of a reference (`make_*_ref`).
@@ -185,6 +188,10 @@ pub struct Eng<'a> {
     pub declared: Vec<bool>,
     /// Locals first assigned inside an expression: declared at the top.
     pub hoisted: Vec<usize>,
+    /// Locals that hold the object of a `with`, and the last use of each.
+    pub with_uses: std::collections::HashMap<i32, usize>,
+    /// Those of the `with` statements around the current code.
+    pub in_with: Vec<Expr>,
     /// Temporaries that stand for an expression without effects.
     pub copies: Vec<(String, Expr)>,
     pub classes: Vec<Rc<ClassBuild>>,
@@ -207,7 +214,7 @@ pub struct Eng<'a> {
     /// Natural exits of the regions being decompiled: (end index, pc).
     pub exits: Vec<(usize, u32)>,
     /// Decompiled helper functions (constructors, field initialisers).
-    pub funcs: Vec<FuncDef>,
+    pub funcs: Vec<Shared<FuncDef>>,
     pub closure_cache: std::collections::HashMap<usize, Expr>,
     /// Distinguish unused, single-use and shared constant pool slots.
     pub(super) pool_uses: Vec<u8>,
@@ -267,6 +274,7 @@ impl<'a> Eng<'a> {
                 }
             }
         }
+        let with_uses = with_objects(f, &code, prog.big_endian);
         let read = vec![false; code.insns.len()];
         let mut e = Eng {
             prog,
@@ -299,6 +307,8 @@ impl<'a> Eng<'a> {
             blocks: Vec::new(),
             declared: vec![false; f.vardefs.len()],
             hoisted: Vec::new(),
+            with_uses,
+            in_with: Vec::new(),
             copies: Vec::new(),
             classes: Vec::new(),
             pats: Vec::new(),
@@ -360,10 +370,12 @@ impl<'a> Eng<'a> {
         let atoms = &self.prog.atoms;
         let f = self.f;
         let mut names: Vec<String> = Vec::with_capacity(f.vardefs.len());
-        let anonymous = !f.flags.has_debug || f.vardefs.iter().all(|v| v.name == 0);
+        let anonymous = is_stripped(f);
         for (i, vd) in f.vardefs.iter().enumerate() {
             let raw = if vd.name == 0 { String::new() } else { atoms.text(vd.name) };
             let n = match raw.as_str() {
+                "" if vd.var_kind == 7 => format!("#_{}_{}<get>", f.index, i - f.arg_count as usize),
+                "" if vd.var_kind == 8 => format!("#_{}_{}<set>", f.index, i - f.arg_count as usize),
                 "" if anonymous => {
                     if i < f.arg_count as usize {
                         format!("_arg{}_{}", f.index, i)
@@ -386,6 +398,8 @@ impl<'a> Eng<'a> {
                 | "arguments"
                 | "<class_fields_init>"
                 | "<brand>" => raw.clone(),
+                // (`#x` alone could be a method)
+                s if s.starts_with('#') && matches!(vd.var_kind, 7 | 9) => format!("{s}<get>"),
                 s if s.starts_with('#') => raw.clone(),
                 s => sanitize(s),
             };
@@ -553,7 +567,7 @@ impl<'a> Eng<'a> {
     }
 
     pub fn global_name(&self, atom: u32) -> String {
-        sanitize(&self.prog.atoms.text(atom))
+        sanitize_global(&self.prog.atoms.text(atom))
     }
 
     pub fn atom_js(&self, atom: u32) -> JsString {
@@ -759,19 +773,21 @@ impl<'a> Eng<'a> {
     /// Variables declared before a loop that renews them for each iteration
     /// (`for (let ...)` with closures): `close_loc` right before the update.
     pub fn per_iteration(&self) -> Vec<usize> {
+        (0..self.code.insns.len()).filter_map(|c| self.renewed(c)).map(|v| v + self.arg_count()).collect()
+    }
+
+    /// The local that instruction `c` gives a new binding for the next round
+    /// of a loop, if it does.
+    pub fn renewed(&self, c: usize) -> Option<usize> {
         let insns = &self.code.insns;
-        let renewed = |c: usize| {
-            let v = insns[c].arg;
-            let b = (c..insns.len()).find(|&k| insns[k].target.is_some())?;
-            let h = insns[b].target.filter(|&t| t <= insns[c].pc).map(|t| self.idx(t))?;
-            let own = insns[h..=b].iter().any(|x| x.op == Op::SetLocUninitialized && x.arg == v);
-            (!own).then_some(v as usize)
-        };
-        (0..insns.len())
-            .filter(|&c| insns[c].op == Op::CloseLoc)
-            .filter_map(renewed)
-            .map(|v| v + self.arg_count())
-            .collect()
+        if insns[c].op != Op::CloseLoc {
+            return None;
+        }
+        let v = insns[c].arg;
+        let b = (c..insns.len()).find(|&k| insns[k].target.is_some())?;
+        let h = insns[b].target.filter(|&t| t <= insns[c].pc).map(|t| self.idx(t))?;
+        let own = insns[h..=b].iter().any(|x| x.op == Op::SetLocUninitialized && x.arg == v);
+        (!own).then_some(v as usize)
     }
 
     pub fn same_target(&self, a: u32, b: u32) -> bool {
@@ -859,13 +875,30 @@ impl<'a> Eng<'a> {
         let e = self.materialize(e);
         match &e {
             Expr::Internal(_) => {}
-            _ if e.is_pure() => {}
+            _ if self.is_idle(&e) => {}
             Expr::Seq(items) => {
                 for x in items.clone() {
                     self.emit_effect(x, out);
                 }
             }
             _ => out.push(Stmt::Expr(e)),
+        }
+    }
+
+    /// Does evaluating `e` do nothing at all?  Conversions can call the
+    /// functions of the program.  (A read that may throw is seen to where
+    /// its instruction is known, in `Drop`.)
+    pub fn is_idle(&self, e: &Expr) -> bool {
+        match e {
+            Expr::Unary(UnOp::Typeof | UnOp::Not, x) => self.is_idle(x),
+            // (`+1n` throws)
+            Expr::Unary(op, x) => {
+                x.is_literal() && e.is_pure() && !(*op == UnOp::Plus && matches!(**x, Expr::BigInt(_)))
+            }
+            Expr::Bin(_, a, b) => e.is_pure() && self.is_idle(a) && self.is_idle(b),
+            Expr::Template(_, xs) => xs.iter().all(Expr::is_literal),
+            Expr::Array(xs) => xs.iter().flatten().all(|x| self.is_idle(x)),
+            e => e.is_pure(),
         }
     }
 
@@ -1103,6 +1136,63 @@ fn rewrite_delete_optional(code: &mut Code) {
     }
 }
 
+/// Were the names of the variables removed from `f`?  Some may be known again.
+pub fn is_stripped(f: &Function) -> bool {
+    !f.flags.has_debug || f.vardefs.iter().all(|v| v.name == 0)
+}
+
+/// Does `f`, or a function in it, look names up in its closure variable `n`?
+fn looks_in(f: &Function, n: usize, be: bool, depth: usize) -> bool {
+    let looks = |w: &[crate::bytecode::insn::Insn]| {
+        w[0].op == Op::GetVarRef && w[0].arg as usize == n && super::stripped::looks_up(w[1].op) && w[1].arg2 == 1
+    };
+    Code::of(f, be).insns.windows(2).any(looks)
+        || depth < 16
+            && f.cpool.iter().any(|v| match v {
+                Value::Function(g) => {
+                    let mut inner = g.closure_vars.iter().enumerate();
+                    inner.any(|(k, cv)| !cv.is_local && cv.var_idx as usize == n && looks_in(g, k, be, depth + 1))
+                }
+                _ => false,
+            })
+}
+
+/// The locals of `f` that hold the object of a `with`, and the last
+/// instruction that uses each: a lookup, or a function that makes them.
+fn with_objects(f: &Function, code: &Code, be: bool) -> std::collections::HashMap<i32, usize> {
+    let mut uses = std::collections::HashMap::new();
+    let store =
+        |w: &[crate::bytecode::insn::Insn]| w[0].op == Op::ToObject && matches!(w[1].op, Op::SetLoc | Op::PutLoc);
+    let kept: HashSet<i32> = code.insns.windows(2).filter(|w| store(w)).map(|w| w[1].arg).collect();
+    for (k, x) in code.insns.iter().enumerate() {
+        let looks = matches!(
+            x.op,
+            Op::WithGetVar
+                | Op::WithPutVar
+                | Op::WithDeleteVar
+                | Op::WithMakeRef
+                | Op::WithGetRef
+                | Op::WithGetRefUndef
+        );
+        if looks && x.arg2 == 1 && k > 0 && matches!(code.insns[k - 1].op, Op::GetLoc | Op::SetLoc) {
+            let end = x.target.map_or(k, |t| code.index_of(t).saturating_sub(1));
+            uses.insert(code.insns[k - 1].arg, end.max(k));
+        }
+    }
+    for (k, x) in code.insns.iter().enumerate() {
+        if let (Op::Fclosure, Some(Value::Function(child))) = (x.op, f.cpool.get(x.arg as usize)) {
+            for (n, cv) in child.closure_vars.iter().enumerate().filter(|(_, cv)| cv.is_local && !cv.is_arg) {
+                if let Some(last) = uses.get_mut(&cv.var_idx) {
+                    *last = (*last).max(k);
+                } else if kept.contains(&cv.var_idx) && looks_in(child, n, be, 0) {
+                    uses.insert(cv.var_idx, k);
+                }
+            }
+        }
+    }
+    uses
+}
+
 /// The names any function of the program assigns (globals, locals and
 /// closure variables alike; renamed copies share the base name).  A name
 /// outside the set, a `function` declaration nobody reassigns, keeps its
@@ -1127,7 +1217,9 @@ pub fn written_names(prog: &Program) -> &HashSet<String> {
                     _ => None,
                 };
                 if let Some(a) = atom {
-                    set.insert(sanitize(&prog.atoms.text(a)));
+                    let name = prog.atoms.text(a);
+                    set.insert(sanitize_global(&name));
+                    set.insert(sanitize(&name));
                 }
             }
         }
@@ -1154,7 +1246,7 @@ pub fn referenced_globals(prog: &Program, f: &Function, out: &mut HashSet<String
                 | Op::MakeVarRef
                 | Op::CheckVar
         ) {
-            out.insert(sanitize(&prog.atoms.text(ins.atom)));
+            out.insert(sanitize_global(&prog.atoms.text(ins.atom)));
         }
     }
     for v in &f.cpool {

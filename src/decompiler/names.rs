@@ -107,6 +107,16 @@ pub fn sanitize(s: &str) -> String {
     out
 }
 
+/// Like [`sanitize`], for a global variable: outside strict mode it can have
+/// some of the reserved names.
+pub fn sanitize_global(s: &str) -> String {
+    const SLOPPY: [&str; 7] = ["static", "implements", "interface", "package", "private", "protected", "public"];
+    if SLOPPY.contains(&s) {
+        return s.to_string();
+    }
+    sanitize(s)
+}
+
 /// Canonical array-index-like numeric string ("0", "123")?
 pub fn is_index_string(s: &str) -> bool {
     !s.is_empty() && s.len() < 10 && s.bytes().all(|b| b.is_ascii_digit()) && (s == "0" || !s.starts_with('0'))

@@ -150,32 +150,33 @@ fn rewrite(f: &Function, be: bool, change: impl Fn(&mut Vec<Insn>, &mut Labels, 
     Some(Code { insns, len })
 }
 
-/// The code of `f` in other orders, from the closest to the original.
-pub fn other_orders(f: &Function, be: bool) -> impl Iterator<Item = Code> + '_ {
-    type Way = fn(&mut Vec<Insn>, &mut Labels, &[u16]);
+/// The code of `f` in other orders, from the closest to the original.  A
+/// `script` can only end in one place: no statement says `return` there.
+pub fn other_orders(f: &Function, be: bool, script: bool) -> impl Iterator<Item = Code> + '_ {
+    type Way = fn(&mut Vec<Insn>, &mut Labels, bool);
     let ways: [Way; 4] = [
         |code, labels, _| {
             let dead: Vec<bool> = reached(code, labels).into_iter().map(|r| !r).collect();
             remove(code, labels, &dead);
         },
-        |code, labels, _| {
-            straighten(code, labels);
+        |code, labels, script| {
+            straighten(code, labels, script);
             exits_last(code, labels);
         },
-        |code, labels, _| {
-            straighten(code, labels);
-            copy_exits(code, labels);
+        |code, labels, script| {
+            straighten(code, labels, script);
+            copy_exits(code, labels, script);
         },
-        |code, labels, _| {
-            straighten(code, labels);
-            copy_exits(code, labels);
+        |code, labels, script| {
+            straighten(code, labels, script);
+            copy_exits(code, labels, script);
             if let Some(new) = reorder(code, labels, &[], None, 8 * code.len() + 4096) {
                 (*code, *labels) = new;
             }
             close_handlers(code, labels);
         },
     ];
-    ways.into_iter().filter_map(move |way| rewrite(f, be, way))
+    ways.into_iter().filter_map(move |way| rewrite(f, be, |code, labels, _| way(code, labels, script)))
 }
 
 /// Largest end of a function that is copied to where it is jumped to.
@@ -186,6 +187,10 @@ const SHORT: usize = 12;
 fn exit_at(code: &[Insn], at: usize) -> Option<&[Insn]> {
     let n = code[at..].iter().take(SHORT).position(|i| i.target.is_some() || i.leaves() || i.op == Op::Ret)?;
     code[at + n].leaves().then(|| &code[at..=at + n])
+}
+
+fn returns(i: &Insn) -> bool {
+    matches!(i.op, Op::Return | Op::ReturnUndef | Op::ReturnAsync)
 }
 
 /// How many instructions jump to each place.
@@ -199,7 +204,7 @@ fn uses_of(code: &[Insn], labels: &Labels) -> HashMap<usize, usize> {
 
 /// Bring what a `goto` leads to back to it: the end of the function, or the
 /// removal of a value (after `finally`).
-fn straighten(code: &mut Vec<Insn>, labels: &mut Labels) {
+fn straighten(code: &mut Vec<Insn>, labels: &mut Labels, script: bool) {
     let mut uses = uses_of(code, labels);
     let mut k = 0;
     while k < code.len() {
@@ -207,7 +212,7 @@ fn straighten(code: &mut Vec<Insn>, labels: &mut Labels) {
         k += 1;
         let Some(at) = at.filter(|at| *at < code.len()) else { continue };
         let entered = at > 0 && !(code[at - 1].leaves() || matches!(code[at - 1].op, Op::Goto | Op::Ret));
-        if code[at].leaves() {
+        if code[at].leaves() && !(script && returns(&code[at])) {
             code[k - 1] = code[at].clone();
         } else if code[at].op == Op::Drop && code.get(at + 1).is_some_and(|i| i.op == Op::IteratorClose) && entered {
             // two loops have the same end
@@ -284,7 +289,7 @@ fn exits_last(code: &mut Vec<Insn>, labels: &mut Labels) {
 }
 
 /// Copy the ends of the function to where something jumps to them.
-fn copy_exits(code: &mut Vec<Insn>, labels: &mut Labels) {
+fn copy_exits(code: &mut Vec<Insn>, labels: &mut Labels, script: bool) {
     let mut fresh = labels.keys().max().map_or(0, |l| l + 1);
     let mut out = Vec::with_capacity(code.len());
     let mut to = Vec::with_capacity(code.len() + 1);
@@ -293,6 +298,7 @@ fn copy_exits(code: &mut Vec<Insn>, labels: &mut Labels) {
         to.push(out.len());
         let end = i.target.and_then(|t| labels.get(&t)).filter(|at| **at < code.len() && **at != k + 1);
         let end = end.and_then(|at| exit_at(code, *at));
+        let end = end.filter(|end| !(script && end.last().is_some_and(returns)));
         let other = match i.op {
             Op::IfTrue => Op::IfFalse,
             Op::IfFalse => Op::IfTrue,
@@ -1639,7 +1645,7 @@ mod tests {
         let expected =
             ["get_arg 1", "if_true 6", "get_arg 2", "if_true 6", "push_i32 1", "return", "push_i32 9", "return"];
         assert_eq!(got, expected);
-        let got = after(copy_exits, code());
+        let got = after(|c, l| copy_exits(c, l, false), code());
         assert_eq!(got[..4], ["get_arg 1", "if_false 4", "push_i32 9", "return"]);
         assert_eq!(got[4..], ["get_arg 2", "if_false 8", "push_i32 9", "return", "push_i32 1", "return"]);
     }
@@ -1648,7 +1654,9 @@ mod tests {
     fn jumps_to_an_end() {
         // the value of `return` in `try`, after `finally`
         let code = vec![number(4), jump(Op::Goto, 4), number(5), ins(Op::Throw, 0), ins(Op::Return, 0)];
-        assert_eq!(after(straighten, code), ["push_i32 4", "return"]);
+        assert_eq!(after(|c, l| straighten(c, l, false), code.clone()), ["push_i32 4", "return"]);
+        // (nothing in a script says `return`)
+        assert_eq!(after(|c, l| straighten(c, l, true), code), ["push_i32 4", "return"]);
     }
 
     /// Any code gives code, with its jumps inside it, in limited time.
@@ -1693,7 +1701,12 @@ mod tests {
                     op => ins(op, random(3) as i32),
                 })
                 .collect();
-            let ways: [Way; 4] = [|c, l| simplify(c, l, &[], &NOTHING), straighten, exits_last, copy_exits];
+            let ways: [Way; 4] = [
+                |c, l| simplify(c, l, &[], &NOTHING),
+                |c, l| straighten(c, l, false),
+                exits_last,
+                |c, l| copy_exits(c, l, false),
+            ];
             for way in ways {
                 after(way, code.clone());
             }

@@ -1,0 +1,102 @@
+
+  ; ===== Function #1: function kinds =====
+  ;   args=1  vars=0  defined_args=1  stack_size=5
+  ;   closure_vars=0  cpool=0  bytecode_len=21  locals=1
+  ;   js_mode=0x00  func_kind=0  has_prototype=1  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=tests/compat/quickjs-early-types.js  line=3  pc2line_len=1
+  ; ----- Locals / Args (1) -----
+  ;   [ 0] x                    scope=0 next=0 kind=0 
+  ; ----- Bytecode (21 bytes) -----
+  [0x0000] get_arg0                    ; stack -0 +1
+  [0x0001] typeof_is_function          ; stack -1 +1
+  [0x0002] get_arg0                    ; stack -0 +1
+  [0x0003] typeof_is_undefined         ; stack -1 +1
+  [0x0004] get_var_undef            missing    ; stack -0 +1
+  [0x0009] typeof_is_undefined         ; stack -1 +1
+  [0x000A] get_arg0                    ; stack -0 +1
+  [0x000B] get_var                  undefined    ; stack -0 +1
+  [0x0010] strict_eq                   ; stack -2 +1
+  [0x0011] array_from               nargs=4    ; stack -0 +1
+  [0x0014] return                      ; stack -1 +0
+  ; ===== End Function #1 =====
+
+
+  ; ===== Function #2: function calls =====
+  ;   args=1  vars=0  defined_args=1  stack_size=1
+  ;   closure_vars=0  cpool=0  bytecode_len=11  locals=1
+  ;   js_mode=0x00  func_kind=0  has_prototype=1  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=tests/compat/quickjs-early-types.js  line=6  pc2line_len=2
+  ; ----- Locals / Args (1) -----
+  ;   [ 0] f                    scope=0 next=0 kind=0 
+  ; ----- Bytecode (11 bytes) -----
+  [0x0000] get_arg0                    ; stack -0 +1
+  [0x0001] typeof_is_function          ; stack -1 +1
+  [0x0002] if_false8                -> 0x0008    ; stack -1 +0
+  [0x0004] get_arg0                    ; stack -0 +1
+  [0x0005] tail_call                nargs=0    ; stack -1 +0
+  [0x0008] get_arg0                    ; stack -0 +1
+  [0x0009] typeof                      ; stack -1 +1
+  [0x000A] return                      ; stack -1 +0
+  ; ===== End Function #2 =====
+
+
+  ; ===== Function #3: function <anonymous> =====
+  ;   args=0  vars=0  defined_args=0  stack_size=1
+  ;   closure_vars=0  cpool=0  bytecode_len=2  locals=0
+  ;   js_mode=0x00  func_kind=0  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=tests/compat/quickjs-early-types.js  line=10  pc2line_len=0
+  ; ----- Bytecode (2 bytes) -----
+  [0x0000] push_7                      ; stack -0 +1
+  [0x0001] return                      ; stack -1 +0
+  ; ===== End Function #3 =====
+
+
+  ; ===== Function #4: function <eval> =====
+  ;   args=0  vars=1  defined_args=0  stack_size=8
+  ;   closure_vars=0  cpool=3  bytecode_len=106  locals=1
+  ;   js_mode=0x00  func_kind=0  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=tests/compat/quickjs-early-types.js  line=1  pc2line_len=4
+  ; ----- Locals / Args (1) -----
+  ;   [ 0] <ret>                scope=0 next=-1 kind=0 
+  ; ----- Constant Pool (3 entries) -----
+  ;   c[0] _function_1
+  ;   c[1] _function_2
+  ;   c[2] _function_3
+  ; ----- Bytecode (106 bytes) -----
+  [0x0000] check_define_var         kinds 64    ; stack -0 +0
+  [0x0006] check_define_var         calls 64    ; stack -0 +0
+  [0x000C] fclosure8                c[0]    ; stack -0 +1
+  [0x000E] define_func              kinds 0    ; stack -1 +0
+  [0x0014] fclosure8                c[1]    ; stack -0 +1
+  [0x0016] define_func              calls 0    ; stack -1 +0
+  [0x001C] get_var                  console    ; stack -0 +1
+  [0x0021] get_field2               log    ; stack -1 +2
+  [0x0026] get_var                  kinds    ; stack -0 +1
+  [0x002B] get_var                  kinds    ; stack -0 +1
+  [0x0030] call1                       ; stack -1 +1
+  [0x0031] get_field2               join    ; stack -1 +2
+  [0x0036] call_method              nargs=0    ; stack -2 +1
+  [0x0039] get_var                  kinds    ; stack -0 +1
+  [0x003E] call0                       ; stack -1 +1
+  [0x003F] get_field2               join    ; stack -1 +2
+  [0x0044] call_method              nargs=0    ; stack -2 +1
+  [0x0047] get_var                  kinds    ; stack -0 +1
+  [0x004C] push_1                      ; stack -0 +1
+  [0x004D] call1                       ; stack -1 +1
+  [0x004E] get_field2               join    ; stack -1 +2
+  [0x0053] call_method              nargs=0    ; stack -2 +1
+  [0x0056] get_var                  calls    ; stack -0 +1
+  [0x005B] fclosure8                c[2]    ; stack -0 +1
+  [0x005D] call1                       ; stack -1 +1
+  [0x005E] get_var                  calls    ; stack -0 +1
+  [0x0063] push_2                      ; stack -0 +1
+  [0x0064] call1                       ; stack -1 +1
+  [0x0065] call_method              nargs=5    ; stack -2 +1
+  [0x0068] set_loc0                    ; stack -1 +1
+  [0x0069] return                      ; stack -1 +0
+  ; ===== End Function #4 =====
+

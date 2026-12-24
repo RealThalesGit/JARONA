@@ -109,7 +109,7 @@ function twelve() {
   function f() {
     return "v";
   }
-  var f$1 = function() {
+  var f$1 = function f() {
     return "v";
   };
   f = 4;
@@ -167,7 +167,7 @@ function clauses(n) {
         function f() {
           return 1;
         }
-        var f$1 = function() {
+        var f$1 = function f() {
           return 1;
         };
         r += f();

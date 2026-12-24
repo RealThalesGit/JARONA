@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use super::ast::*;
 use super::engine::*;
-use crate::bytecode::opcodes::Op;
+use crate::bytecode::opcodes::{Era, Op};
 use crate::bytecode::JsString;
 
 /// What the region driver should do after an instruction.
@@ -131,6 +131,51 @@ impl<'a> Eng<'a> {
     }
 
     /// Call of `func` with an explicit `this`.
+    /// Is what comes before instruction `i` a read that throws when the
+    /// variable does not exist, or not yet (or `typeof` that)?
+    fn may_throw(&self, i: usize) -> bool {
+        let before = |k: usize| i.checked_sub(k).and_then(|k| self.op_at(k));
+        match before(1) {
+            Some(Op::GetVar | Op::GetLocCheck | Op::GetVarRefCheck) => true,
+            Some(Op::Typeof) => matches!(before(2), Some(Op::GetLocCheck | Op::GetVarRefCheck)),
+            _ => false,
+        }
+    }
+
+    /// The parameter that `...` puts in a pattern.
+    pub fn rest_name(&self, arg: usize) -> String {
+        format!("_arg{arg}")
+    }
+
+    /// `function f({}) {}` checks its argument, and leaves it on the stack; so
+    /// does a class that nothing uses.
+    fn finish_patterns(&mut self, st: &mut Stack, out: &mut Vec<Stmt>) {
+        while let Some(k) = st.iter().rposition(|v| matches!(self.mk_of(&v.e), Some(Mk::PatSrc(_) | Mk::ClassCtor(_))))
+        {
+            let v = st.remove(k);
+            self.drop_value(v, st, out);
+        }
+    }
+
+    /// `.name` of a function (atom 0: it has none).
+    pub fn func_name(&self, atom: u32) -> String {
+        if atom == 0 {
+            String::new()
+        } else {
+            self.prog.atoms.text(atom)
+        }
+    }
+
+    /// Does a call with `args` arguments run the getter (`false`) or the
+    /// setter of a private name?
+    fn accessor(&self, args: i32, st: &Stack) -> Option<(Expr, bool)> {
+        let f = st.len().checked_sub(1 + args as usize)?;
+        match self.mk_of(&st[f].e)? {
+            Mk::Accessor(e, set) if i32::from(*set) == args && f > 0 => Some(((**e).clone(), *set)),
+            _ => None,
+        }
+    }
+
     fn method_call(&mut self, this: SVal, func: SVal, args: Vec<Expr>) -> Expr {
         let fe = self.materialize(func.e);
         let this_e = self.materialize(this.e);
@@ -193,13 +238,24 @@ impl<'a> Eng<'a> {
                     if let Expr::Id(name) = &st[n - 1].e {
                         if let Some(p) = name.strip_prefix('#') {
                             let obj = self.materialize(st[n - 2].e.clone());
-                            st[n - 1].e = Expr::Private { obj: Box::new(obj), name: p.to_string(), optional: false };
+                            let e = Expr::Private { obj: Box::new(obj), name: bare(p).to_string(), optional: false };
+                            st[n - 1].e = match p.split_once('<') {
+                                Some((_, kind)) => self.mk(Mk::Accessor(Box::new(e), kind == "set>")),
+                                None => e,
+                            };
                         }
                     }
                 }
             }
             Invalid | Nop | SetLocUninitialized | CloseLoc | InitialYield | CheckCtor | ToPropkey | ToPropkey2
-            | SetName | SetNameComputed | IteratorCheckObject => {}
+            | IteratorCheckObject => {}
+            SetName | SetNameComputed => {
+                let name = (ins.op == SetName).then(|| self.func_name(ins.atom));
+                let f = st.last_mut();
+                if let Some(SVal { e: Expr::Func(d), .. }) = f {
+                    d.called = name;
+                }
+            }
             PushI32 => self.push(st, Expr::Num(ins.arg as f64)),
             PushBigintI32 => {
                 let e = if ins.arg < 0 {
@@ -257,7 +313,13 @@ impl<'a> Eng<'a> {
             Rest => {
                 // The rest argument may first be copied into a separate
                 // parameter scope when an earlier argument has a default.
-                self.rd(Var::Local(ins.arg as usize), st)
+                if (ins.arg as usize) < self.arg_count() {
+                    self.rd(Var::Local(ins.arg as usize), st)
+                } else {
+                    // `...[a, b]`: a parameter without a name
+                    let name = self.rest_name(ins.arg as usize);
+                    self.push(st, Expr::Id(name))
+                }
             }
             Drop => {
                 let v = self.pop(st);
@@ -271,11 +333,7 @@ impl<'a> Eng<'a> {
                     && !sval_ids_contains(st, v.id)
                 {
                     out.push(Stmt::Expr(v.e));
-                } else if i > 0
-                    && self.op_at(i - 1) == Some(GetVar)
-                    && matches!(v.e, Expr::Id(_))
-                    && !self.has_own_values(v.id, st)
-                {
+                } else if self.may_throw(i) && is_read(&v.e) && !self.has_own_values(v.id, st) {
                     // `try { ObjC; } catch (e) { ... }`: throws if missing
                     out.push(Stmt::Expr(v.e));
                 } else {
@@ -422,6 +480,23 @@ impl<'a> Eng<'a> {
                 }
                 self.push(st, e)
             }
+            CallMethod if matches!(self.accessor(ins.arg, st), Some((_, true))) => {
+                let Some((target, _)) = self.accessor(ins.arg, st) else { unreachable!() };
+                let v = self.pop(st);
+                self.pop(st);
+                self.pop(st);
+                self.store_lhs(target, v, st, out);
+                self.push(st, Expr::Undefined);
+            }
+            CallMethod | TailCallMethod if self.accessor(ins.arg, st).is_some() => {
+                let Some((value, _)) = self.accessor(ins.arg, st) else { unreachable!() };
+                self.pop(st);
+                self.pop(st);
+                if ins.op == TailCallMethod {
+                    return self.do_return(Some(value), out);
+                }
+                self.push(st, value)
+            }
             CallMethod | TailCallMethod => {
                 let args = self.popn(st, ins.arg as usize);
                 let func = self.pop(st);
@@ -463,6 +538,11 @@ impl<'a> Eng<'a> {
             ReturnAsync => {
                 let v = self.popx(st);
                 self.flush_stack(st, out);
+                // (`return x` in an asynchronous generator waits for `x`)
+                let v = match v {
+                    Expr::Await(x) if self.f.flags.func_kind == 3 => *x,
+                    v => v,
+                };
                 let v = if matches!(v, Expr::Undefined) { None } else { Some(v) };
                 return self.do_return(v, out);
             }
@@ -481,6 +561,17 @@ impl<'a> Eng<'a> {
                 let v = self.popx(st);
                 self.flush_stack(st, out);
                 out.push(Stmt::Throw(v));
+                return Flow::Stop;
+            }
+            // `delete super.x` throws
+            ThrowError if ins.arg2 == 3 && st.len() >= 2 && matches!(st[st.len() - 2].e, Expr::Super) => {
+                let key = self.popx(st);
+                let obj = Box::new(self.popx(st));
+                let e = match key {
+                    Expr::Str(name) => Expr::Member { obj, name, optional: false },
+                    key => Expr::Index { obj, index: Box::new(key), optional: false },
+                };
+                out.push(Stmt::Expr(Expr::Unary(UnOp::Delete, Box::new(e))));
                 return Flow::Stop;
             }
             ThrowError => {
@@ -510,7 +601,9 @@ impl<'a> Eng<'a> {
                 let bc = self.popx(st);
                 let pat = self.popx(st);
                 let e = match (pat, bc) {
-                    (Expr::Str(p), Expr::Str(b)) => Expr::Regex(p, regexp_flags(&b)),
+                    (Expr::Str(p), Expr::Str(b)) => {
+                        Expr::Regex(p, regexp_flags(&b, self.f.dialect.era() >= Era::Q2025_09))
+                    }
                     (p, b) => Expr::New(Box::new(Expr::id("RegExp")), vec![p, b]),
                 };
                 self.push(st, e)
@@ -881,6 +974,11 @@ impl<'a> Eng<'a> {
                 st.extend(next);
                 st.extend(catch);
             }
+            // the object of a `with`: see `with_block`
+            ToObject
+                if self
+                    .insn(i + 1)
+                    .is_some_and(|x| self.with_uses.contains_key(&x.arg) && matches!(x.op, SetLoc | PutLoc)) => {}
             ToObject => {
                 let v = self.pop(st);
                 self.pattern_start(v, false, st);
@@ -1045,6 +1143,10 @@ impl<'a> Eng<'a> {
     pub fn do_return(&mut self, v: Option<Expr>, out: &mut Vec<Stmt>) -> Flow {
         match self.role {
             Role::Script | Role::Module => {
+                // nothing says `return` here: only the last instruction ends it
+                if self.cur + 1 < self.code.insns.len() {
+                    self.trouble += 1;
+                }
                 if let Some(e) = v {
                     if !matches!(e, Expr::Undefined) && !matches!(self.mk_of(&e), Some(Mk::RetVal)) {
                         self.emit_effect(e, out);
@@ -1063,6 +1165,15 @@ impl<'a> Eng<'a> {
     /// removes the `drop`s before a return, so their side effects must be
     /// emitted here.
     fn flush_stack(&mut self, st: &mut Stack, out: &mut Vec<Stmt>) {
+        self.finish_patterns(st, out);
+        // (`x;` at the end, which throws if there is no `x`)
+        let last = st.last().filter(|v| is_read(&v.e)).cloned();
+        if let Some(v) = last.filter(|v| self.may_throw(self.cur) && !self.consumed.contains(&v.id)) {
+            st.pop();
+            self.flush_stack(st, out);
+            out.push(Stmt::Expr(v.e));
+            return;
+        }
         let pending: Vec<SVal> = std::mem::take(st);
         let mut seen = std::collections::HashSet::new();
         for v in pending {
@@ -1102,8 +1213,10 @@ impl<'a> Eng<'a> {
         let base = self.stack_base.min(st.len());
         self.pure_depth == 0
             && st[base..].iter().any(|v| {
+                // (`with (o) x = (f(), 1)` looks for `x` first)
+                let place = !self.in_with.is_empty() && matches!(self.mk_of(&v.e), Some(Mk::Ref(_)));
                 v.id != id
-                    && !matches!(v.e, Expr::Internal(_))
+                    && (place || !matches!(v.e, Expr::Internal(_)))
                     && !self.consumed.contains(&v.id)
                     && !st[..base].iter().any(|b| b.id == v.id)
             })
@@ -1198,6 +1311,10 @@ impl<'a> Eng<'a> {
 
     /// Store into a variable.
     pub fn store_var(&mut self, var: Var, init: bool, v: SVal, keep: bool, st: &mut Stack, out: &mut Vec<Stmt>) {
+        // (where a direct `eval` puts its `var`s: `eval` makes its own)
+        if !keep && matches!(&v.e, Expr::Raw(r) if r.starts_with("/* var object")) {
+            return;
+        }
         let name = self.var_name(&var);
         match name.as_str() {
             "<ret>" => {
@@ -1213,7 +1330,8 @@ impl<'a> Eng<'a> {
                 let e = self.val(v);
                 match &e {
                     Expr::Undefined | Expr::Internal(_) => {}
-                    e if e.is_pure() => {}
+                    e if is_read(e) && self.may_throw(self.cur) => out.push(Stmt::Expr(e.clone())),
+                    e if self.is_idle(e) => {}
                     _ => out.push(Stmt::Expr(e)),
                 }
                 return;
@@ -1247,7 +1365,7 @@ impl<'a> Eng<'a> {
             "<class_fields_init>" => {
                 if let Expr::Func(f) = self.materialize(v.e.clone()) {
                     if let Some(c) = self.current_class(st) {
-                        let k = self.store_func(*f);
+                        let k = self.store_func(f);
                         Rc::make_mut(&mut self.classes[c]).fields_init = Some(k);
                     }
                 }
@@ -1260,14 +1378,14 @@ impl<'a> Eng<'a> {
                 // private method: `#m() {}`
                 if let (Some(&(c, is_static)), Expr::Func(f)) = (self.home_of.get(&v.id), &v.e) {
                     let mut f = f.clone();
-                    let kind = match f.style {
-                        FuncStyle::Getter => MethodKind::Get,
-                        FuncStyle::Setter => MethodKind::Set,
-                        _ => MethodKind::Method,
+                    let kind = match n.split_once('<') {
+                        Some((_, "get>")) => MethodKind::Get,
+                        Some(_) => MethodKind::Set,
+                        None => MethodKind::Method,
                     };
                     f.style = FuncStyle::Method;
                     f.name = None;
-                    let key = PropKey::Private(n.trim_start_matches('#').to_string());
+                    let key = PropKey::Private(bare(n.trim_start_matches('#')).to_string());
                     Rc::make_mut(&mut self.classes[c]).members.push(ClassMember {
                         is_static,
                         key,
@@ -1347,7 +1465,9 @@ impl<'a> Eng<'a> {
         }
         let value = self.val(v.clone());
         // no-op copies (`a = a`)
-        if value == target {
+        // (`x = x` throws when there is no `x`)
+        let does_nothing = keep || !matches!(var, Var::Global(_));
+        if value == target && does_nothing {
             if keep {
                 st.push(v);
             } else if let Some(pos) = st.iter().rposition(|x| x.id == v.id) {
@@ -1598,7 +1718,11 @@ impl<'a> Eng<'a> {
         };
         // compound assignment `x = x op y` -> `x op= y`
         let updates = std::mem::take(&mut self.updates);
-        let (op, value) = compound(&target_expr, value, updates);
+        let (op, value) = match decl {
+            // (`let x = x + 1` throws)
+            Some(DeclKind::Const | DeclKind::Let) => ("", value),
+            _ => compound(&target_expr, value, updates),
+        };
         // the assignment becomes a statement ahead of the pending values
         if !as_value && self.has_own_values(id, st) {
             if decl.is_none() {
@@ -1784,7 +1908,7 @@ impl<'a> Eng<'a> {
             cb.extends = Some(parent);
         }
         if let Expr::Func(f) = ctor {
-            cb.ctor = Some(self.store_func(*f));
+            cb.ctor = Some(self.store_func(f));
         }
         self.classes.push(Rc::new(cb));
         let c = self.classes.len() - 1;
@@ -1831,6 +1955,7 @@ impl<'a> Eng<'a> {
         match e {
             Expr::Internal(_) => match self.mk_of(e) {
                 Some(Mk::PatValue(p, s)) => Some((*p, s.clone(), None)),
+                Some(Mk::PatRestArr(p)) => Some((*p, PatSlot::Rest, None)),
                 _ => None,
             },
             Expr::Cond(c, d, x) => {
@@ -1878,7 +2003,7 @@ impl<'a> Eng<'a> {
             x
         } else {
             match self.mk_of(&v.e).cloned() {
-                Some(Mk::PatRestObj(p)) | Some(Mk::PatRestArr(p)) => {
+                Some(Mk::PatRestObj(p)) => {
                     let decl = var.and_then(|(var, init)| self.decl_kind_for(var, init));
                     self.pats[p].decls.push(decl);
                     if let (Some(_), Pattern::Target(t)) = (decl, &target) {
@@ -1910,20 +2035,14 @@ impl<'a> Eng<'a> {
                 b.elems[i] = Some(el);
             }
             PatSlot::Key(k) => b.props.push((k, el)),
+            PatSlot::Rest => b.rest = Some(el.pat),
         }
     }
 
     fn pattern_build(&self, p: usize) -> Pattern {
         let b = &self.pats[p];
         if b.is_array {
-            let mut elems = b.elems.clone();
-            if b.rest.is_some() {
-                // the rest element consumed one slot
-                while elems.last().is_some_and(|e| e.is_none()) && elems.len() > b.next_index.saturating_sub(1) {
-                    elems.pop();
-                }
-            }
-            Pattern::Array(elems, b.rest.clone().map(Box::new))
+            Pattern::Array(b.elems.clone(), b.rest.clone().map(Box::new))
         } else {
             Pattern::Object(b.props.clone(), b.rest.clone().map(Box::new))
         }
@@ -2016,7 +2135,8 @@ pub fn index_expr(obj: Expr, prop: Expr) -> Expr {
 
 fn computed_key(k: Expr) -> PropKey {
     match k {
-        Expr::Str(s) => PropKey::Name(s),
+        // (`__proto__: x` sets the prototype)
+        Expr::Str(s) if !s.eq_str("__proto__") => PropKey::Name(s),
         Expr::Num(n) if n >= 0.0 && n.fract() == 0.0 && n < 1e15 => {
             PropKey::Name(JsString::from_str(&(n as u64).to_string()))
         }
@@ -2024,9 +2144,14 @@ fn computed_key(k: Expr) -> PropKey {
     }
 }
 
+/// The name of a private member without the mark of its getter or setter.
+fn bare(name: &str) -> &str {
+    name.split('<').next().unwrap_or(name)
+}
+
 fn private_name(e: &Expr) -> String {
     match e {
-        Expr::Id(n) | Expr::Raw(n) => n.trim_start_matches('#').to_string(),
+        Expr::Id(n) | Expr::Raw(n) => bare(n.trim_start_matches('#')).to_string(),
         _ => "private".into(),
     }
 }
@@ -2072,10 +2197,11 @@ fn compound(target: &Option<Expr>, value: Expr, updates: bool) -> (&'static str,
     }
 }
 
-fn regexp_flags(bc: &JsString) -> String {
-    // QuickJS 2024 stores the flags in the first byte of the compiled
-    // regexp (newer versions use a u16, whose high byte holds only 'v').
-    let flags = bc.units.first().copied().unwrap_or(0) as u32 & 0xff;
+fn regexp_flags(bc: &JsString, wide: bool) -> String {
+    // The first byte of the compiled regexp, or its first two (`wide`): the
+    // second one holds only 'v'.
+    let unit = |i: usize| bc.units.get(i).map_or(0, |&u| u32::from(u) & 0xff);
+    let flags = unit(0) | if wide { unit(1) << 8 } else { 0 };
     let mut s = String::new();
     for (bit, c) in [(64, 'd'), (1, 'g'), (2, 'i'), (4, 'm'), (8, 's'), (16, 'u'), (256, 'v'), (32, 'y')] {
         if flags & bit != 0 {
@@ -2178,5 +2304,13 @@ fn update(x: Expr, target: Expr, inc: bool, prefix: bool) -> Expr {
     match first {
         Some(x) => Expr::Seq(vec![x, step]),
         None => step,
+    }
+}
+
+/// `x`, or `typeof x`.
+fn is_read(e: &Expr) -> bool {
+    match e {
+        Expr::Unary(UnOp::Typeof, x) => matches!(**x, Expr::Id(_) | Expr::This),
+        e => matches!(e, Expr::Id(_) | Expr::This),
     }
 }

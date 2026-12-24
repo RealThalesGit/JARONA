@@ -29,11 +29,9 @@ function dispatch(values) {
   return total;
 }
 const key = "score";
-const _computed_field_0 = key;
-const _static_computed_field_0 = key + "Count";
 class Box {
-  [_computed_field_0] = () => 12;
-  static [_static_computed_field_0] = 3;
+  [key] = () => 12;
+  static [key + "Count"] = 3;
 }
 print(collect.length, collect("a", undefined, 7, 8), choose({ item1: true, item2: true }));
 print(dispatch(["ab", "ba"]), new Box().score(), Box.scoreCount);

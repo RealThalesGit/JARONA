@@ -162,10 +162,8 @@ bounded, and code that cannot be expressed is marked with a comment.
   from.
 - Local names come from the bytecode. Code compiled without debug
   information, or by a minifier, keeps its short or synthetic names.
-- A function expression keeps its own name only if it uses it, which can
-  change its `.name`.
-- `with` statements and direct `eval` scope tricks are reconstructed only
-  approximately.
+- `var`s that a direct `eval` in a parameter's default declares are
+  reconstructed only approximately.
 - Exotic constant-pool values (typed arrays, `SharedArrayBuffer`, BigFloat
   and BigDecimal from old bignum builds) appear as comments.
 - Debug line information is not used for output.
