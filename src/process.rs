@@ -309,8 +309,12 @@ nonsense\n";
         let pid = child.0.id();
         let image = capture(&pid.to_string()).unwrap();
         assert!(image.len() > 0);
-        std::thread::sleep(Duration::from_millis(20));
-        assert_eq!(child.state(), 'S');
+        // (it may be busy for a moment: only a process left stopped stays so)
+        let runs = (0..250).any(|_| {
+            std::thread::sleep(Duration::from_millis(20));
+            child.state() == 'S'
+        });
+        assert!(runs, "state {}", child.state());
         // one that was stopped before stays so
         let stopped = Stopped::new(pid).unwrap();
         capture(&pid.to_string()).unwrap();
