@@ -406,9 +406,10 @@ pub struct Program {
     /// False when no supported release reads the input cleanly: names and
     /// opcodes are then a best guess and may be wrong.
     pub consistent: bool,
-    /// The input fits the releases of July and September 2020 equally well,
-    /// but means something else in each: see `EarlySigns`.
+    /// The input fits the releases of July and September 2020 equally well.
     pub july_or_september: bool,
+    /// ... but means something else in each: see `EarlySigns`.
+    pub unclear_typeof: bool,
     /// Names some function of the program assigns (see the decompiler's
     /// `written_names`), computed on first use.
     pub written: std::sync::OnceLock<std::collections::HashSet<String>>,
@@ -1177,6 +1178,7 @@ fn parse_with_first(
         size,
         consistent: strict && dialect.is_some(),
         july_or_september: false,
+        unclear_typeof: false,
         written: Default::default(),
     })
 }
@@ -1286,7 +1288,9 @@ fn parse_consistent(buf: &[u8], flavors: &[Flavor], scan: bool) -> Option<Progra
     }
     let mut p = best?.1;
     let signs = EarlySigns::of(&p);
-    p.july_or_september = flavors.len() > 1 && signs.shared > 0 && signs.july == 0 && signs.september == 0;
+    let early = matches!(p.atoms.flavor, Flavor::Vanilla2020_07 | Flavor::Vanilla2020_09);
+    p.july_or_september = early && flavors.len() > 1 && signs.july == 0 && signs.september == 0;
+    p.unclear_typeof = p.july_or_september && signs.shared > 0;
     Some(p)
 }
 

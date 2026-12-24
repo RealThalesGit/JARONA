@@ -73,8 +73,66 @@ function shared(log) {
   }
   return log;
 }
+function inTry(a) {
+  const got = [];
+  got.push("first");
+  try {
+    const f = () => a + 1;
+    got.push(f());
+  } finally {
+    got.push("f");
+  }
+  got.push("end");
+  return got.join();
+}
+function branches(a) {
+  const got = [];
+  if (a) {
+    try {
+      got.push(a.x.y);
+    } catch (e) {
+      got.push(e.name);
+    } finally {
+      got.push("f");
+    }
+  } else {
+    got.push("no");
+  }
+  got.push("end");
+  return got.join();
+}
+function two(a) {
+  a++;
+  return a;
+}
+function leaves(a, c) {
+  const out = [];
+  L1: while (out.length < 9) {
+    try {
+      try {
+        for (; c; c--) {
+          if (a) {
+            break L1;
+          }
+        }
+        if (c == 5) {
+          throw 1;
+        }
+      } finally {
+        out.push("f");
+      }
+    } catch (e) {
+      out.push("c");
+    }
+  }
+  out.push("five");
+  out.push("six");
+  return out.join();
+}
 print(withLet([], 1).join(), withLet([], 0).join());
 print(guarded([]).join());
 print(nested([]).join());
 print(items([], 2).join());
 print(machine("aabxab").join(), shared([]).join());
+console.log(inTry(1), branches(0), branches({}), branches({ x: { y: 2 } }), two(1));
+console.log(leaves(1, 1), leaves(0, 1));

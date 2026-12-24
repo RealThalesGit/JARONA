@@ -503,25 +503,40 @@ fn single_target(p: &Pattern) -> Option<&str> {
 }
 
 /// `if (a === undefined) { a = D; }` -> (a, D)
-fn default_statement(s: &Stmt) -> Option<(&str, &Expr)> {
+fn default_statement(s: &Stmt) -> Option<(&str, Expr)> {
     let Stmt::If(c, then, None) = s else { return None };
-    let [Stmt::Expr(Expr::Assign("", p, v))] = then.as_slice() else { return None };
+    let [before @ .., Stmt::Expr(Expr::Assign("", p, v))] = then.as_slice() else { return None };
     let name = single_target(p)?;
-    is_undef_test(c, name).then_some((name, v))
+    if !is_undef_test(c, name) {
+        return None;
+    }
+    // (`a = (b = 1, D)`)
+    let mut all = Vec::new();
+    for s in before {
+        let Stmt::Expr(e) = s else { return None };
+        all.push(e.clone());
+    }
+    // (`a = b = 1`)
+    let same = |e: &Expr| matches!(e, Expr::Assign("", p, _) if matches!(&**p, Pattern::Target(t) if t == v));
+    if !all.last().is_some_and(same) {
+        all.push((**v).clone());
+    }
+    Some((name, if all.len() == 1 { all.pop()? } else { Expr::Seq(all) }))
 }
 
 /// QuickJS up to 2020-09-06 compiled the default of a plain parameter like
 /// an `if` statement.  `defined_arg_count` (the function's `length`) tells
 /// it from one in the source: it stops at the first default.
-fn is_early_default(eng: &Eng, params: &[Param], i: usize, value: &Expr) -> bool {
+/// `counted` is what `length` would be if it were for parameter `i`.
+fn is_early_default(eng: &Eng, params: &[Param], i: usize, counted: usize, value: &Expr) -> bool {
     if eng.f.dialect.era() > Era::Q2020_09
-        || i < eng.f.defined_arg_count as usize
+        || counted < eng.f.defined_arg_count as usize
         || params[i].rest
         || params[i..].iter().any(|p| p.default.is_some())
     {
         return false;
     }
-    if i == eng.f.defined_arg_count as usize {
+    if counted == eng.f.defined_arg_count as usize {
         return true;
     }
     // Later ones may be statements; reading those as defaults changes nothing
@@ -637,12 +652,16 @@ fn prologue_params(eng: &Eng, params: &mut [Param], body: &mut Vec<Stmt>) {
     });
     let mut copied = vec![false; params.len()];
     let stripped = is_stripped(eng.f);
+    // (`length` did not count the patterns, which have no name)
+    let early = eng.f.dialect.era() <= Era::Q2020_09 && !stripped;
+    let is_pattern = |i: usize| early && names[i].starts_with("_arg");
+    let counted = |i: usize| (0..i).filter(|k| !is_pattern(*k)).count();
     let k = 0;
     while k < body.len() {
         if let Some((name, value)) = default_statement(&body[k]) {
             match names.iter().position(|x| x == name) {
-                Some(i) if is_early_default(eng, params, i, value) => {
-                    let mut value = value.clone();
+                Some(i) if is_early_default(eng, params, i, counted(i), &value) => {
+                    let mut value = value;
                     if let Expr::Class(c) = &mut value {
                         // named after the parameter; these compilers reject
                         // a class that declares that name itself
@@ -681,8 +700,11 @@ fn prologue_params(eng: &Eng, params: &mut [Param], body: &mut Vec<Stmt>) {
         };
         let i = names.iter().position(|x| *x == arg).unwrap();
         // the function's `length` ends at the first default
-        if default.is_some() && (params[i].default.is_some() || i < eng.f.defined_arg_count as usize) {
-            break;
+        if default.is_some() {
+            let before = !is_pattern(i) && counted(i) < eng.f.defined_arg_count as usize;
+            if before || params[i].default.is_some() {
+                break;
+            }
         }
         match single_target(&target) {
             Some(n) if n == arg => {

@@ -1494,6 +1494,7 @@ fn recover_with(img: &Image, q2026: bool, msvc: bool, known: &HashSet<u64>) -> S
                         size: 0,
                         consistent: true,
                         july_or_september: false,
+                        unclear_typeof: false,
                         written: Default::default(),
                     },
                     unreadable,

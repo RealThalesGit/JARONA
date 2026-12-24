@@ -42,6 +42,8 @@ impl Insn {
 pub struct Code {
     pub insns: Vec<Insn>,
     pub len: u32,
+    /// The statements were scrambled, and are in order now.
+    pub ordered: bool,
 }
 
 impl Code {
@@ -108,7 +110,7 @@ impl Code {
             insns.push(insn);
             pc += size;
         }
-        Code { insns, len: bc.len() as u32 }
+        Code { insns, len: bc.len() as u32, ordered: false }
     }
 
     /// Index of the instruction at `pc` (or the first one after it).

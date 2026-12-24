@@ -69,11 +69,12 @@ pub fn decompile_function(prog: &Program, f: &Function, parent: Option<&Env>, ro
         }
         best
     };
-    // (what was not obfuscated may be worse after the clean-up)
-    let original = f.clean.iter().map(|_| Code::original(f, be));
+    // (what was not obfuscated may be worse after the clean-up; what is in
+    // order now is better with labeled blocks than scrambled)
+    let original = || f.clean.iter().map(|_| Code::original(f, be));
     let script = matches!(role, Role::Script | Role::Module);
     let mut other: Option<(FuncOut, Code)> = None;
-    for code in super::flow::other_orders(f, be, script).chain(original) {
+    for code in super::flow::other_orders(f, be, script).chain(original().filter(|_| !first.ordered)) {
         if !may_go_on() {
             break;
         }
@@ -86,15 +87,46 @@ pub fn decompile_function(prog: &Program, f: &Function, parent: Option<&Env>, ro
             }
         }
     }
-    if let Some((new, code)) = other {
-        let new = with_blocks(new, &code);
+    let other = other.map(|(new, code)| with_blocks(new, &code));
+    if let Some(new) = other {
         if new.trouble == 0 {
             return new;
         }
         best = with_blocks(best, &first);
-        return if new.trouble < best.trouble { new } else { best };
+        if new.trouble < best.trouble {
+            best = new;
+        }
+    } else {
+        best = with_blocks(best, &first);
     }
-    with_blocks(best, &first)
+    if !first.ordered || best.trouble == 0 || !may_go_on() {
+        return best;
+    }
+    // (one that does not work out leaves the others)
+    if first.insns.len() <= MAX_BLOCK_CODE {
+        let mut some = None;
+        super::flow::order_some(prog, f, script, |code| {
+            if !may_go_on() {
+                return false;
+            }
+            let new = with_blocks(attempt(prog, f, code, &[], parent, role, depth), code);
+            let good = new.trouble == 0;
+            if good {
+                some = Some(new);
+            }
+            good
+        });
+        if let Some(new) = some {
+            return new;
+        }
+    }
+    for code in original() {
+        let new = with_blocks(attempt(prog, f, &code, &[], parent, role, depth), &code);
+        if new.trouble < best.trouble {
+            best = new;
+        }
+    }
+    best
 }
 
 /// `blocks`: where labeled blocks may end.

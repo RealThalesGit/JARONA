@@ -325,7 +325,7 @@ fn run(cli: Cli) -> Result<(), String> {
             }
         );
     }
-    if prog.july_or_september {
+    if prog.unclear_typeof {
         eprintln!(
             "warning: this file may come from QuickJS 2020-09-06 or 2020-07-05, and nothing in it tells which: \
              `typeof x === \"undefined\"` in the output is `typeof x === \"function\"` in the second case; if it \

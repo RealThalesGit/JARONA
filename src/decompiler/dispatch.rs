@@ -138,24 +138,27 @@ pub fn compares_numbers(code: &[Insn], enough: usize) -> bool {
     false
 }
 
-/// Put in order the statements that one more variable hides.
+/// Put in order the statements that one more variable hides, none of `skip`.
+/// Which one is also returned.
 pub fn undo(
     code: &[Insn],
     labels: &Labels,
     captured: &[u16],
     constants: &Constants,
     limit: usize,
-) -> Option<(Vec<Insn>, Labels)> {
+    skip: &[i32],
+) -> Option<(i32, Vec<Insn>, Labels)> {
     // (`eval` can read all variables)
     if code.len() >= MANY || code.iter().any(|i| op_name(i).contains("eval")) {
         return None;
     }
     let own = |v: i32| u16::try_from(v).is_ok_and(|v| !captured.contains(&v));
+    let wanted = |v: i32| own(v) && !skip.contains(&v);
     // what decides the next statement, and the list it is in
     let mut found: Vec<(i32, Option<i32>)> = Vec::new();
     for list in lists(code, constants) {
         let index = (0..code.len()).find_map(|k| next_item(code, k, list.variable));
-        found.extend(index.filter(|i| own(*i) && own(list.variable)).map(|i| (i, Some(list.variable))));
+        found.extend(index.filter(|i| wanted(*i) && own(list.variable)).map(|i| (i, Some(list.variable))));
     }
     // variables compared with numbers, and set more than once
     let mut compared = BTreeSet::new();
@@ -168,7 +171,7 @@ pub fn undo(
         }
     }
     let set = |v: i32| code.iter().filter(|i| stores(i) && i.arg == v).count() > 1;
-    found.extend(compared.into_iter().filter(|v| own(*v) && set(*v)).map(|v| (v, None)));
+    found.extend(compared.into_iter().filter(|v| wanted(*v) && set(*v)).map(|v| (v, None)));
     found.truncate(TRIED);
     // one can be in a statement of another: from the inside
     let work = Work { code: code.to_vec(), labels: labels.clone() };
@@ -176,7 +179,7 @@ pub fn undo(
     found.into_iter().find_map(|(v, list)| {
         let mut new = Work { code: code.to_vec(), labels: labels.clone() };
         new.plain(v)?;
-        match list {
+        let (code, labels) = match list {
             Some(list) => {
                 new.plain(list)?;
                 let item = new.item(list, v);
@@ -187,13 +190,14 @@ pub fn undo(
                 // (the instructions have moved)
                 let list = lists(&new.code, constants).into_iter().find(|l| l.variable == list)?;
                 new.follow_list(&list, v, item, constants)?;
-                new.put_in_order(v, captured, limit)
+                new.put_in_order(v, captured, limit)?
             }
             None => {
                 new.follow_number(v)?;
-                new.put_in_order(v, captured, limit).filter(|(c, _)| c.len() <= code.len())
+                new.put_in_order(v, captured, limit).filter(|(c, _)| c.len() <= code.len())?
             }
-        }
+        };
+        Some((v, code, labels))
     })
 }
 

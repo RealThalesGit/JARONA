@@ -55,7 +55,7 @@ They are detected per file by checking that atom references line up with the ato
 - `exec.rs`: what each instruction does (`step`), variable stores, destructuring patterns.
 - `control.rs`: turns instruction ranges into statements (`region`): conditionals, loops, `switch`, `try`, and compiler idioms (`idiom`).
 - `flow.rs`: the order of the instructions. `clean` undoes obfuscation (constants in sums, false conditions, flattening) in programs that show signs of it, for every release; when a function comes out with unstructured jumps or warnings (`Eng::trouble`), `func.rs` tries the equivalent `other_orders` and keeps the best. Jumps still left become `break`s out of labeled blocks (`Eng::blocks`), and `left_out` counts what a changed order would lose.
-- `dispatch.rs`: turns the other forms of flattening (`let`, `switch (state)`, `"2|0|1".split("|")`) into the one `flow.rs` follows. It changes nothing unless the whole order is found.
+- `dispatch.rs`: turns the other forms of flattening (`let`, `switch (state)`, `"2|0|1".split("|")`) into the one `flow.rs` follows. It changes nothing unless the whole order is found. When a function does not work out with all of them undone, `flow::order_some` undoes them one by one and leaves the ones that fail.
 - `func.rs`: drives a function, its closures and classes.
 - `passes.rs`: clean-up on the finished syntax tree (`ast.rs`), such as parameters and `for` loops.
 - `restore.rs`: on the whole script: functions declared in blocks (the compiler makes them twice) and tables of constants (`t[3]` becomes the value).

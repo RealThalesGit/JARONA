@@ -10,7 +10,7 @@ function loop(test, stop) {
       if (test) {
         print("test");
         if (stop) {
-          return;
+          break;
         }
       } else {
         print("other");

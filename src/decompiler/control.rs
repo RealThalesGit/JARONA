@@ -7,6 +7,7 @@ use std::rc::Rc;
 
 use super::exec::Flow;
 use crate::bytecode::opcodes::{Era, Op};
+use crate::bytecode::Flavor;
 
 /// A `case` test and the pc of its body.
 type CaseTest = (Expr, u32);
@@ -1568,7 +1569,11 @@ impl<'a> Eng<'a> {
     /// `t && (t = v)` is `t &&= v` if nothing is called for `t`, or if the
     /// store that was just made goes to the place that was read.
     fn may_update(&self, t: &Expr) -> bool {
-        super::exec::is_simple_place(t) || self.last_store.as_ref().is_some_and(|(x, updates)| *updates && x == t)
+        // (2020-07-05 does not have them: nothing but `||=` itself reads and
+        // stores a place it finds once)
+        let early = self.prog.july_or_september || self.prog.atoms.flavor == Flavor::Vanilla2020_07;
+        !early && super::exec::is_simple_place(t)
+            || self.last_store.as_ref().is_some_and(|(x, updates)| *updates && x == t)
     }
 
     /// `cond ? a : b` with the usual short-circuit recognitions.
