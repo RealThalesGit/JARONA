@@ -6,7 +6,7 @@ use super::engine::*;
 use std::rc::Rc;
 
 use super::exec::Flow;
-use crate::bytecode::opcodes::Op;
+use crate::bytecode::opcodes::{Era, Op};
 
 /// A `case` test and the pc of its body.
 type CaseTest = (Expr, u32);
@@ -30,6 +30,7 @@ struct Snapshot {
     warnings: usize,
     funcs: usize,
     gotos: usize,
+    hoisted: usize,
     trouble: usize,
 }
 
@@ -47,6 +48,7 @@ impl<'a> Eng<'a> {
             warnings: self.warnings.len(),
             funcs: self.funcs.len(),
             gotos: self.gotos.len(),
+            hoisted: self.hoisted.len(),
             trouble: self.trouble,
         }
     }
@@ -63,6 +65,7 @@ impl<'a> Eng<'a> {
         self.warnings.truncate(s.warnings);
         self.funcs.truncate(s.funcs);
         self.gotos.truncate(s.gotos);
+        self.hoisted.truncate(s.hoisted);
         self.trouble = s.trouble;
         self.pure_array.set(None);
     }
@@ -102,27 +105,36 @@ impl<'a> Eng<'a> {
         }
     }
 
+    /// These statements go into an expression: `var x = e` (a local's first
+    /// assignment) becomes `x = e`, and `x` is declared at the top.
+    fn hoist(&mut self, stmts: &mut Vec<Stmt>) {
+        stmts.retain_mut(|s| {
+            let Stmt::Decl(DeclKind::Var, ds) = s else { return true };
+            let [(Pattern::Target(t), init)] = ds.as_mut_slice() else { return true };
+            let Expr::Id(name) = &**t else { return true };
+            let local = (self.arg_count()..self.declared.len())
+                .find(|&i| self.declared[i] && self.env.vardef_names[i] == *name && !self.f.vardefs[i].is_lexical);
+            match local {
+                Some(i) => {
+                    self.declared[i] = false;
+                    self.hoisted.push(i);
+                }
+                None if self.role == Role::Script && self.declared_globals.remove(name) => {}
+                None => return true,
+            }
+            let Some(e) = init.take() else { return false };
+            *s = Stmt::Expr(Expr::Assign("", Box::new(Pattern::Target(t.clone())), Box::new(e)));
+            true
+        });
+    }
+
     /// Like `try_pure`, but the code may have side effects, as long as they
     /// are expression statements (they become a comma expression).
     fn try_seq(&mut self, start: usize, end: usize, st: &Stack) -> Option<(Stack, Vec<Expr>)> {
         let snap = self.save();
         let mut scratch = Vec::new();
         let r = self.region(start, end, st.clone(), &mut scratch);
-        // `var x = e` (a local's first assignment) becomes `x = e`: the
-        // local is then declared elsewhere, at the latest at the top
-        for x in scratch.iter_mut() {
-            let Stmt::Decl(DeclKind::Var, ds) = x else { continue };
-            let [(Pattern::Target(t), Some(_))] = ds.as_slice() else { continue };
-            let Expr::Id(name) = &**t else { continue };
-            let Some(i) = (self.arg_count()..self.declared.len())
-                .find(|&i| self.declared[i] && self.env.vardef_names[i] == *name && !self.f.vardefs[i].is_lexical)
-            else {
-                continue;
-            };
-            self.declared[i] = false;
-            let Some((Pattern::Target(t), Some(e))) = ds.pop() else { unreachable!() };
-            *x = Stmt::Expr(Expr::Assign("", Box::new(Pattern::Target(t)), Box::new(e)));
-        }
+        self.hoist(&mut scratch);
         let ok = r
             .as_ref()
             .is_some_and(|s| s.len() == st.len() + 1 && s[..st.len()].iter().zip(st).all(|(a, b)| a.id == b.id))
@@ -497,14 +509,29 @@ impl<'a> Eng<'a> {
             if v.e.is_pure() || matches!(v.e, Expr::Internal(_)) {
                 continue;
             }
+            let mut e = self.materialize(v.e);
+            let whole = e.clone();
+            // the object of `a().f`, still to be passed as `this`
+            let below = st.iter().position(|x| x.id == id).and_then(|p| p.checked_sub(1)).map(|p| st[p].clone());
+            if let (
+                Expr::Member { obj, .. } | Expr::Index { obj, .. } | Expr::Private { obj, .. },
+                Some(SVal { e: this, id: this_id }),
+            ) = (&mut e, below)
+            {
+                if self.consumed.contains(&this_id) && !this.is_pure() && self.materialize(this) == **obj {
+                    let tmp = self.new_tmp();
+                    out.insert(at, assign_stmt(&tmp, std::mem::replace(&mut **obj, Expr::id(&tmp))));
+                    at += 1;
+                    for x in st.iter_mut().filter(|x| x.id == this_id) {
+                        x.e = Expr::id(&tmp);
+                    }
+                }
+            }
             let tmp = self.new_tmp();
-            let e = self.materialize(v.e);
             // `if (v) ...; use(v)`: test the temporary
             if self.tested == Some(id) {
                 if let Some(Stmt::If(c, ..)) = out.get_mut(at) {
-                    let not = negate(e.clone());
-                    replace_expr(c, &e, &Expr::id(&tmp));
-                    replace_expr(c, &not, &negate(Expr::id(&tmp)));
+                    replace_tested(c, &whole, &tmp);
                 }
             }
             out.insert(at, assign_stmt(&tmp, e));
@@ -1038,14 +1065,26 @@ impl<'a> Eng<'a> {
 
         // `x == null ? y : x` with a `throw` for each: the branch that leaves
         // takes the value tested, which must not be evaluated again there
-        if self.always_leaves(j, then_end) && self.op_at(j) != Some(Op::Drop) {
-            if let Some(v) = st.iter().find(|v| Some(v.id) == tested && !v.e.is_pure()).cloned() {
-                let e = self.materialize(v.e);
-                if contains_expr(&ft, &e) {
+        if self.always_leaves(j, then_end) {
+            let dropped = self.op_at(j) == Some(Op::Drop);
+            let testable = |v: &&SVal| {
+                Some(v.id) == tested
+                    && !matches!(v.e, Expr::Internal(_))
+                    && !v.e.is_literal()
+                    && (!dropped || v.e.is_pure())
+            };
+            if let Some(v) = st.iter().find(testable).cloned() {
+                let e = self.materialize(v.e.clone());
+                if tests(&ft, &e) {
                     let tmp = self.new_tmp();
-                    replace_expr(&mut ft, &e, &Expr::id(&tmp));
+                    replace_tested(&mut ft, &e, &tmp);
                     for x in st.iter_mut().filter(|x| x.id == v.id) {
                         x.e = Expr::id(&tmp);
+                    }
+                    // (`x?.f()`, `x || y` are found in this form; the variable
+                    // is not needed otherwise)
+                    if v.e.is_pure() {
+                        self.copies.push((tmp.clone(), e.clone()));
                     }
                     out.push(assign_stmt(&tmp, e));
                 }
@@ -1178,7 +1217,7 @@ impl<'a> Eng<'a> {
             Some(mut s) if s.len() == base.len() + 1 && same_ids(&s[..base.len()], &base) => {
                 let rhs = self.materialize(s.pop()?.e);
                 let lhs = self.materialize(v.e);
-                Some(logical_or_assign(op, lhs, rhs))
+                Some(self.logical_or_assign(op, lhs, rhs))
             }
             _ => {
                 self.restore(snap);
@@ -1379,6 +1418,10 @@ impl<'a> Eng<'a> {
                 }
                 // value-producing conditional
                 let mut res = ts.clone();
+                if diff.len() == 1 {
+                    self.hoist(&mut then_out);
+                    self.hoist(&mut else_out);
+                }
                 let simple = then_out.is_empty() && else_out.is_empty();
                 let foldable = then_out.iter().chain(else_out.iter()).all(|s| matches!(s, Stmt::Expr(_)));
                 if simple || (foldable && diff.len() == 1) {
@@ -1405,11 +1448,14 @@ impl<'a> Eng<'a> {
                     // a branch value that the condition tested (`x ?? y`:
                     // `dup; is_undefined_or_null`) is evaluated once, ahead
                     for (v, id) in [(a.clone(), ts[k].id), (b.clone(), es[k].id)] {
-                        if Some(id) == tested && !v.is_pure() && contains_expr(&ft, &v) {
+                        if Some(id) == tested && !v.is_literal() && tests(&ft, &v) {
                             let t0 = self.new_tmp();
+                            if v.is_pure() {
+                                self.copies.push((t0.clone(), v.clone()));
+                            }
                             out.push(assign_stmt(&t0, v.clone()));
                             let id0 = Expr::id(&t0);
-                            replace_expr(&mut ft, &v, &id0);
+                            replace_tested(&mut ft, &v, &t0);
                             if id == ts[k].id {
                                 a = id0.clone();
                             }
@@ -1426,6 +1472,30 @@ impl<'a> Eng<'a> {
                 Some(res)
             }
         }
+    }
+
+    /// `x || (x = y)` -> `x ||= y` etc.
+    fn logical_or_assign(&self, op: LogOp, l: Expr, r: Expr) -> Expr {
+        if let Expr::Assign("", t, v) = &r {
+            if let Pattern::Target(te) = &**t {
+                // (the first releases do not have these operators)
+                if **te == l && self.f.dialect.era() >= Era::Q2020_09 && self.may_update(te) {
+                    let s = match op {
+                        LogOp::And => "&&",
+                        LogOp::Or => "||",
+                        LogOp::Nullish => "??",
+                    };
+                    return Expr::Assign(s, t.clone(), v.clone());
+                }
+            }
+        }
+        Expr::Logical(op, Box::new(l), Box::new(r))
+    }
+
+    /// `t && (t = v)` is `t &&= v` if nothing is called for `t`, or if the
+    /// store that was just made goes to the place that was read.
+    fn may_update(&self, t: &Expr) -> bool {
+        super::exec::is_simple_place(t) || self.last_store.as_ref().is_some_and(|(x, updates)| *updates && x == t)
     }
 
     /// `cond ? a : b` with the usual short-circuit recognitions.
@@ -1452,16 +1522,16 @@ impl<'a> Eng<'a> {
         let cid = raw.map(|r| r.0.id);
         // a || b, a && b
         if cid == Some(t_id) {
-            return logical_or_assign(LogOp::Or, c, fv);
+            return self.logical_or_assign(LogOp::Or, c, fv);
         }
         if cid == Some(f_id) {
-            return logical_or_assign(LogOp::And, c, tv);
+            return self.logical_or_assign(LogOp::And, c, tv);
         }
         // a ?? b and optional chains
         if let Expr::Bin(BinOp::Eq, x, n) = &c {
             if **n == Expr::Null {
                 if fv == **x && (x.is_pure() || Some(f_id) == tested) {
-                    return logical_or_assign(LogOp::Nullish, (**x).clone(), tv);
+                    return self.logical_or_assign(LogOp::Nullish, (**x).clone(), tv);
                 }
                 let copied = x.is_pure() || tested.is_some();
                 if tv == Expr::Undefined && copied {
@@ -3421,25 +3491,14 @@ pub fn negate_cond(e: Expr) -> Expr {
     }
 }
 
-/// `x || (x = y)` -> `x ||= y` etc.
-fn logical_or_assign(op: LogOp, l: Expr, r: Expr) -> Expr {
-    if let Expr::Assign("", t, v) = &r {
-        if let Pattern::Target(te) = &**t {
-            if **te == l {
-                let s = match op {
-                    LogOp::And => "&&",
-                    LogOp::Or => "||",
-                    LogOp::Nullish => "??",
-                };
-                return Expr::Assign(s, t.clone(), v.clone());
-            }
-        }
-    }
-    Expr::Logical(op, Box::new(l), Box::new(r))
+/// Is `this` the object that the member `e` is read from?
+fn is_base_of(this: &Expr, e: &Expr) -> bool {
+    let (Expr::Member { obj, .. } | Expr::Index { obj, .. } | Expr::Private { obj, .. }) = e else { return false };
+    (**obj == *this || matches!(**obj, Expr::Super) && *this == Expr::This) && this.is_pure()
 }
 
 /// Mark the link of `chain` whose base is `base` as optional (`?.`).
-fn make_optional(chain: &Expr, base: &Expr) -> Option<Expr> {
+pub fn make_optional(chain: &Expr, base: &Expr) -> Option<Expr> {
     let mut e = match chain {
         Expr::OptChain(inner) => (**inner).clone(),
         other => other.clone(),
@@ -3469,7 +3528,14 @@ fn make_optional(chain: &Expr, base: &Expr) -> Option<Expr> {
                 }
                 walk(obj, base)
             }
-            Expr::Call { callee, optional, .. } => {
+            Expr::Call { callee, args, optional } => {
+                // `a.b?.(x)`, which calls with `a` as `this`
+                if let (Expr::Member { obj, name, .. }, Some(this)) = (&**callee, args.first()) {
+                    if **obj == *base && name.eq_str("call") && is_base_of(this, base) {
+                        args.remove(0);
+                        **callee = base.clone();
+                    }
+                }
                 if **callee == *base {
                     *optional = true;
                     return true;
@@ -3516,8 +3582,19 @@ fn contains_expr(e: &Expr, x: &Expr) -> bool {
     hit
 }
 
+/// Does the condition `c` test the value `x`?
+fn tests(c: &Expr, x: &Expr) -> bool {
+    contains_expr(c, x) || contains_expr(c, &negate(x.clone()))
+}
+
+/// Test the variable `tmp`, which holds the value `x`, in the condition `c`.
+fn replace_tested(c: &mut Expr, x: &Expr, tmp: &str) {
+    replace_expr(c, x, &Expr::id(tmp));
+    replace_expr(c, &negate(x.clone()), &negate(Expr::id(tmp)));
+}
+
 /// Replace every occurrence of `x` in `e` with `by`.
-fn replace_expr(e: &mut Expr, x: &Expr, by: &Expr) {
+pub fn replace_expr(e: &mut Expr, x: &Expr, by: &Expr) {
     if e == x {
         *e = by.clone();
         return;

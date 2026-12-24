@@ -32,6 +32,7 @@ QJS_DIR=/path/to/quickjs sh tests/run-modules.sh       # also run-sanitize.sh, r
 sh tests/run-versions.sh /path/to/quickjs-A /path/to/quickjs-B     # several releases; STRIP=1 for no debug info
 python3 tests/roundtrip.py tests/generate_modern.py /path/to/quickjs [--strip]   # random programs
 python3 tests/jumps.py /path/to/quickjs [--strip]      # every loop/switch/try with every jump
+python3 tests/effects.py /path/to/quickjs [--strip]    # every expression with effects in every place
 python3 tests/reduce.py target/roundtrip-xxxx/123/input.js /path/to/quickjs      # shrink a failure
 ```
 

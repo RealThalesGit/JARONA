@@ -1130,8 +1130,15 @@ impl<'a> Eng<'a> {
                 if i < self.arg_count() || i >= self.declared.len() || self.declared[i] {
                     return None;
                 }
-                self.declared[i] = true;
                 let vd = &self.f.vardefs[i];
+                // (no statement fits inside an expression)
+                if self.pure_depth > 0 && !vd.is_const && !vd.is_lexical {
+                    self.hoisted.push(i);
+                }
+                if self.hoisted.contains(&i) {
+                    return None;
+                }
+                self.declared[i] = true;
                 if vd.var_kind == 3 {
                     return None;
                 }
@@ -1347,7 +1354,11 @@ impl<'a> Eng<'a> {
                 st[pos].e = target;
             }
             if let Var::Local(i) = var {
-                if i < self.declared.len() && !self.declared[i] && self.f.vardefs[i].scope_level == 0 {
+                // (one with the name of a parameter, or of the function,
+                // starts with that value)
+                let args = &self.env.vardef_names[..self.arg_count()];
+                let own = self.env.func_name.as_ref() == Some(&name);
+                if i < self.declared.len() && self.f.vardefs[i].scope_level == 0 && (args.contains(&name) || own) {
                     self.declared[i] = true;
                 }
             }
@@ -1403,6 +1414,7 @@ impl<'a> Eng<'a> {
     /// Store into an arbitrary assignment target (member, reference).
     pub fn store_lhs(&mut self, target: Expr, v: SVal, st: &mut Stack, out: &mut Vec<Stmt>) {
         let updates = std::mem::take(&mut self.updates);
+        self.last_store = (!is_simple_place(&target)).then(|| (target.clone(), updates));
         if let Some(Mk::IterValue(slot)) = self.mk_of(&v.e).cloned() {
             self.loop_bind[slot] = Some(ForBinding { decl: None, pat: Pattern::Target(Box::new(target)) });
             return;
@@ -1869,6 +1881,9 @@ impl<'a> Eng<'a> {
                 Some(Mk::PatRestObj(p)) | Some(Mk::PatRestArr(p)) => {
                     let decl = var.and_then(|(var, init)| self.decl_kind_for(var, init));
                     self.pats[p].decls.push(decl);
+                    if let (Some(_), Pattern::Target(t)) = (decl, &target) {
+                        self.pats[p].fresh.push((**t).clone());
+                    }
                     self.pats[p].rest = Some(target);
                     return true;
                 }
@@ -1877,6 +1892,9 @@ impl<'a> Eng<'a> {
         };
         let decl = var.and_then(|(var, init)| self.decl_kind_for(var, init));
         self.pats[p].decls.push(decl);
+        if let (Some(_), Pattern::Target(t)) = (decl, &target) {
+            self.pats[p].fresh.push((**t).clone());
+        }
         let el = PatElem { pat: target, default };
         self.pattern_add(p, slot, el);
         true
@@ -1917,6 +1935,7 @@ impl<'a> Eng<'a> {
         let b = self.pats[p].clone();
         if let Some((parent, slot, default)) = b.parent {
             self.pats[parent].decls.extend(b.decls.iter().cloned());
+            self.pats[parent].fresh.extend(b.fresh);
             self.pattern_add(parent, slot, PatElem { pat, default });
             return;
         }
@@ -1933,15 +1952,11 @@ impl<'a> Eng<'a> {
         match (copy, decl) {
             (None, Some(k)) if all_decl => out.push(Stmt::Decl(k, vec![(pat, Some(source))])),
             (copy, _) => {
-                if decl.is_some() {
-                    // declare the new bindings first
-                    let names = pattern_names(&pat);
-                    if !names.is_empty() {
-                        out.push(Stmt::Decl(
-                            DeclKind::Let,
-                            names.into_iter().map(|n| (Pattern::Target(Box::new(Expr::Id(n))), None)).collect(),
-                        ));
-                    }
+                // declare the new bindings first
+                if let Some(k) = decl {
+                    let kind = if k == DeclKind::Var { k } else { DeclKind::Let };
+                    let names = b.fresh.into_iter().map(|x| (Pattern::Target(Box::new(x)), None)).collect();
+                    out.push(Stmt::Decl(kind, names));
                 }
                 let e = Expr::Assign("", Box::new(pat), Box::new(source));
                 match copy {
@@ -2016,18 +2031,22 @@ fn private_name(e: &Expr) -> String {
     }
 }
 
-/// `x = x op y` -> (`op`, y).  `updates`: the value comes from this very
-/// place, whose object and key were evaluated once.
-fn compound(target: &Option<Expr>, value: Expr, updates: bool) -> (&'static str, Expr) {
-    let Some(t) = target else { return ("", value) };
-    let pure_target = match t {
+/// A variable or a property that can be read twice without calling anything.
+pub fn is_simple_place(t: &Expr) -> bool {
+    match t {
         Expr::Id(_) => true,
         Expr::Member { obj, .. } => matches!(**obj, Expr::Id(_) | Expr::This),
         Expr::Index { obj, index, .. } => matches!(**obj, Expr::Id(_) | Expr::This) && index.is_pure(),
         Expr::Private { obj, .. } => matches!(**obj, Expr::Id(_) | Expr::This),
         _ => false,
-    };
-    if !pure_target && !updates {
+    }
+}
+
+/// `x = x op y` -> (`op`, y).  `updates`: the value comes from this very
+/// place, whose object and key were evaluated once.
+fn compound(target: &Option<Expr>, value: Expr, updates: bool) -> (&'static str, Expr) {
+    let Some(t) = target else { return ("", value) };
+    if !is_simple_place(t) && !updates {
         return ("", value);
     }
     match value {
@@ -2146,7 +2165,9 @@ fn reads(e: &Expr, target: &Expr) -> bool {
 /// Is `x` what `target` holds?  A variable just assigned stays on the stack
 /// for its next use: `(c = f(), c++)`.
 fn holds(x: &Expr, target: &Expr) -> bool {
+    // (`++c` holds the new value)
     *x == *target
+        || matches!((x, target), (Expr::Update { prefix: true, arg, .. }, Expr::Id(_)) if **arg == *target)
         || matches!((x, target), (Expr::Assign(_, p, _), Expr::Id(_)) if matches!(&**p, Pattern::Target(t) if **t == *target))
 }
 

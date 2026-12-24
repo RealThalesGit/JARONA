@@ -145,7 +145,8 @@ function original(a) {
   return a$1;
 }
 function patterns(_arg0, ...s) {
-  let p, r;
+  let p;
+  var r;
   ({ p, q: [r] } = _arg0);
   for (const [p, r] of [[1, 2]]) {
     say(p, r);

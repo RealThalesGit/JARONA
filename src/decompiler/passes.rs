@@ -4,6 +4,7 @@ use std::collections::HashSet;
 
 use super::ast::*;
 use super::engine::*;
+use super::walk::{self, Walk};
 use crate::bytecode::opcodes::Era;
 
 /// Visit every expression of a statement list (including nested
@@ -698,6 +699,16 @@ fn prologue_params(eng: &Eng, params: &mut [Param], body: &mut Vec<Stmt>) {
         }
         // a parameter binds variables of its function, not globals or properties
         if !binds_only(&target, &eng.env.vardef_names) {
+            break;
+        }
+        // ... and its defaults cannot use a variable of the body
+        let bound: Vec<String> =
+            params.iter().map(|p| &p.pat).chain([&target]).flat_map(super::exec::pattern_names).collect();
+        let mut outside = false;
+        visit_pat(&target, &mut |e| {
+            outside |= matches!(e, Expr::Id(n) if eng.env.vardef_names.contains(n) && !bound.contains(n));
+        });
+        if outside {
             break;
         }
         // Without names, the target may be a copy (see `param_copies`) or a
@@ -1431,7 +1442,7 @@ pub fn function_body(eng: &mut Eng, params: &mut [Param], body: &mut Vec<Stmt>) 
     if matches!(eng.role, Role::ClassCtor { .. }) && matches!(body.last(), Some(Stmt::Return(Some(Expr::This)))) {
         body.pop();
     }
-    fold_temporaries(&mut eng.uses_tmp, body);
+    fold_temporaries(&mut eng.uses_tmp, &eng.copies, body);
     let mut vars = Vec::new();
     walk_blocks_mut(body, &mut |b| {
         effect_statements(b);
@@ -1476,6 +1487,10 @@ pub fn function_body(eng: &mut Eng, params: &mut [Param], body: &mut Vec<Stmt>) 
             continue;
         }
         if declared_somewhere(body, &n) {
+            continue;
+        }
+        if eng.hoisted.contains(&i) {
+            vars.push(n);
             continue;
         }
         decls.push((Pattern::Target(Box::new(Expr::Id(n))), None));
@@ -1558,8 +1573,10 @@ fn uses_of(body: &[Stmt], name: &str) -> usize {
 /// Remove temporaries that hold a value for its next use only:
 ///   `t = f(); if (t) { ... } t;` -> `if (f()) { ... }`
 ///   `if (a) { t = b; } else { t = c; } return t;` -> `return` in both
-fn fold_temporaries(tmps: &mut Vec<String>, body: &mut Vec<Stmt>) {
-    for _ in 0..4 {
+///   `t = a.b; if (t == null) { return; } return t.f();` -> `return a.b?.f()`
+/// `copies` are those that were only made to find such forms.
+fn fold_temporaries(tmps: &mut Vec<String>, copies: &[(String, Expr)], body: &mut Vec<Stmt>) {
+    loop {
         let before = tmps.len();
         tmps.retain(|t| {
             walk_blocks_mut(body, &mut |b| b.retain(|s| !matches!(s, Stmt::Expr(e) if is_id(e, t))));
@@ -1567,13 +1584,26 @@ fn fold_temporaries(tmps: &mut Vec<String>, body: &mut Vec<Stmt>) {
                 return false;
             }
             let uses = uses_of(body, t);
-            let mut done = false;
-            walk_blocks_mut(body, &mut |b| done |= use_directly(b, t, uses) || return_directly(b, t, uses));
+            let mut done = optional_chain(body, t, uses, true);
+            walk_blocks_mut(body, &mut |b| {
+                done = done
+                    || use_directly(b, t, uses)
+                    || use_first(b, t, uses)
+                    || return_directly(b, t, uses)
+                    || optional_chain(b, t, uses, false)
+                    || short_circuit(b, t, uses);
+            });
             !done
         });
         if tmps.len() == before {
             break;
         }
+    }
+    for (t, e) in copies.iter().rev() {
+        let Some(at) = tmps.iter().position(|x| x == t) else { continue };
+        tmps.remove(at);
+        walk_blocks_mut(body, &mut |b| b.retain(|s| stored(s, t).is_none()));
+        Put(t, e).stmts(body);
     }
     walk_blocks_mut(body, &mut |b| {
         for s in b {
@@ -1586,6 +1616,19 @@ fn fold_temporaries(tmps: &mut Vec<String>, body: &mut Vec<Stmt>) {
     });
 }
 
+/// Puts an expression in place of a name.
+struct Put<'a>(&'a str, &'a Expr);
+
+impl Walk for Put<'_> {
+    fn expr(&mut self, e: &mut Expr) {
+        if is_id(e, self.0) {
+            *e = self.1.clone();
+        } else {
+            walk::expr(self, e);
+        }
+    }
+}
+
 /// `t = e; if (t) ...` with no other use of `t`.
 fn use_directly(b: &mut Vec<Stmt>, t: &str, uses: usize) -> bool {
     let tests = |c: &Expr| is_id(c, t) || matches!(c, Expr::Unary(UnOp::Not, x) if is_id(x, t));
@@ -1594,6 +1637,33 @@ fn use_directly(b: &mut Vec<Stmt>, t: &str, uses: usize) -> bool {
     if let (Stmt::Expr(Expr::Assign(_, _, v)), Stmt::If(c, ..)) = (b.remove(k), &mut b[k]) {
         *c = if is_id(c, t) { *v } else { negate(*v) };
     }
+    true
+}
+
+/// `t = e; return t.f(x);`: `t` is the first thing evaluated.
+fn use_first(b: &mut Vec<Stmt>, t: &str, uses: usize) -> bool {
+    fn first<'a>(e: &'a mut Expr, t: &str) -> Option<&'a mut Expr> {
+        let (x, holds) = match e {
+            Expr::Member { obj, .. } | Expr::Index { obj, .. } | Expr::Private { obj, .. } => (obj, true),
+            // (`t(x)` has no `this`, which `a.b(x)` would have)
+            Expr::Call { callee: x, .. } | Expr::OptChain(x) | Expr::Unary(UnOp::Delete, x) => (x, false),
+            Expr::Logical(_, x, _) => (x, true),
+            _ => return None,
+        };
+        if is_id(x, t) {
+            return holds.then_some(x);
+        }
+        first(x, t)
+    }
+    if uses != 2 {
+        return false;
+    }
+    let Some(k) = b.iter().position(|s| stored(s, t).is_some()) else { return false };
+    let Some(value) = stored(&b[k], t).cloned() else { return false };
+    let Some(Stmt::Return(Some(e)) | Stmt::Expr(e)) = b.get_mut(k + 1) else { return false };
+    let Some(place) = first(e, t) else { return false };
+    *place = value;
+    b.remove(k);
     true
 }
 
@@ -1632,6 +1702,107 @@ fn return_directly(b: &mut Vec<Stmt>, t: &str, uses: usize) -> bool {
     }
     b.pop();
     rewrite(b, t);
+    true
+}
+
+/// What `if (c)` asks about `t`: its truth or `t == null`, and the answer.
+fn asks(c: &Expr, t: &str) -> Option<(bool, bool)> {
+    match c {
+        Expr::Unary(UnOp::Not, x) if is_id(x, t) => Some((false, false)),
+        Expr::Bin(BinOp::Eq, x, y) if is_id(x, t) && **y == Expr::Null => Some((true, true)),
+        Expr::Bin(BinOp::Neq, x, y) if is_id(x, t) && **y == Expr::Null => Some((true, false)),
+        x => is_id(x, t).then_some((false, true)),
+    }
+}
+
+/// `t = a.b; if (t == null) { return; } return t.c();` -> `return a.b?.c();`
+/// Without the second `return` it must be the end of the function.
+fn optional_chain(b: &mut Vec<Stmt>, t: &str, uses: usize, tail: bool) -> bool {
+    if uses != 3 {
+        return false;
+    }
+    let Some(k) = b.iter().position(|s| stored(s, t).is_some()) else { return false };
+    let [Stmt::If(c, then, None), last, after @ ..] = &b[k + 1..] else { return false };
+    let chain = match last {
+        Stmt::Return(Some(e)) => e,
+        Stmt::Expr(e) if after.first().map_or(tail, |s| matches!(s, Stmt::Return(None))) => e,
+        _ => return false,
+    };
+    // (`delete a?.b` is `true` without `a`)
+    let (chain, deletes) = match chain {
+        Expr::Unary(UnOp::Delete, x) => (&**x, true),
+        e => (e, false),
+    };
+    let leaves = match then.as_slice() {
+        [Stmt::Return(None)] => !deletes || matches!(last, Stmt::Expr(_)),
+        [Stmt::Return(Some(Expr::Undefined))] => !deletes,
+        [Stmt::Return(Some(Expr::Bool(true)))] => deletes,
+        _ => false,
+    };
+    if !leaves || asks(c, t) != Some((true, true)) {
+        return false;
+    }
+    let Some(Expr::Assign(_, _, value)) = (match &b[k] {
+        Stmt::Expr(e) => Some(e),
+        _ => None,
+    }) else {
+        return false;
+    };
+    // (with the value in place, `a.b?.(x)` is recognised)
+    let mut whole = chain.clone();
+    super::control::replace_expr(&mut whole, &Expr::id(t), value);
+    let found = super::control::make_optional(&whole, value);
+    let Some(e) = found else { return false };
+    let mut e = Expr::OptChain(Box::new(e));
+    if deletes {
+        e = Expr::Unary(UnOp::Delete, Box::new(e));
+    }
+    b[k] = if matches!(last, Stmt::Return(_)) { Stmt::Return(Some(e)) } else { Stmt::Expr(e) };
+    b.drain(k + 1..k + 3);
+    true
+}
+
+/// The value returned by statements that do nothing else.
+fn returned(b: &[Stmt]) -> Option<Expr> {
+    match b {
+        [Stmt::Return(Some(e))] => Some(e.clone()),
+        [Stmt::If(c, x, None), rest @ ..] if !rest.is_empty() => cond_of(c, returned(x)?, returned(rest)?),
+        [Stmt::If(c, x, Some(y))] => cond_of(c, returned(x)?, returned(y)?),
+        _ => None,
+    }
+}
+
+fn cond_of(c: &Expr, a: Expr, b: Expr) -> Option<Expr> {
+    Some(match c {
+        Expr::Unary(UnOp::Not, c) => Expr::Cond(c.clone(), Box::new(b), Box::new(a)),
+        c => Expr::Cond(Box::new(c.clone()), Box::new(a), Box::new(b)),
+    })
+}
+
+/// `t = a; if (!t) { return b; } return t;` -> `return a || b;`
+fn short_circuit(b: &mut Vec<Stmt>, t: &str, uses: usize) -> bool {
+    if uses != 3 {
+        return false;
+    }
+    let Some(k) = b.iter().position(|s| stored(s, t).is_some()) else { return false };
+    let [Stmt::If(c, then, None), rest @ ..] = &b[k + 1..] else { return false };
+    let Some((null, answer)) = asks(c, t) else { return false };
+    let own = |b: &[Stmt]| matches!(b, [Stmt::Return(Some(e))] if is_id(e, t));
+    // is the other value returned for this answer?
+    let (other, answer) = match (own(then), own(rest)) {
+        (false, true) => (returned(then), answer),
+        (true, false) => (returned(rest), !answer),
+        _ => return false,
+    };
+    let op = match (null, answer) {
+        (true, true) => LogOp::Nullish,
+        (true, false) => return false,
+        (false, true) => LogOp::And,
+        (false, false) => LogOp::Or,
+    };
+    let (Some(other), Some(value)) = (other, stored(&b[k], t).cloned()) else { return false };
+    b.truncate(k);
+    b.push(Stmt::Return(Some(Expr::Logical(op, Box::new(value), Box::new(other)))));
     true
 }
 

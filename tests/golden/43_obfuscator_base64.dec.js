@@ -1,15 +1,11 @@
 function dec(I) {
-  let r;
+  var D, r;
   var J = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+/=";
   var v = "";
   var W = "";
   var E = 0;
   var A = 0;
-  while (true) {
-    var D = I.charAt(A++);
-    if (!D) {
-      break;
-    }
+  while (D = I.charAt(A++)) {
     D = J.indexOf(D);
     if (~D && (r = E % 4 ? r * 64 + D : D, E++ % 4)) {
       v += String.fromCharCode(255 & r >> (-2 * E & 6));

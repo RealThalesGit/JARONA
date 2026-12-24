@@ -80,6 +80,8 @@ pub struct PatBuild {
     pub next_index: usize,
     /// Declaration kinds needed by the targets (None: plain assignment).
     pub decls: Vec<Option<DeclKind>>,
+    /// The targets to declare.
+    pub fresh: Vec<Expr>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -170,6 +172,8 @@ pub struct Eng<'a> {
     pub places: std::collections::HashSet<u32>,
     /// The store being done goes to such a place.
     pub updates: bool,
+    /// The last store to a place that is not simple, and whether it updated it.
+    pub last_store: Option<(Expr, bool)>,
     /// `cond_chain` may take operands with statements (`a || (x(), b)`).
     pub seq_operands: bool,
     /// Targets of the unstructured jumps emitted so far.
@@ -179,6 +183,10 @@ pub struct Eng<'a> {
     /// Where labeled blocks may end.
     pub blocks: Vec<u32>,
     pub declared: Vec<bool>,
+    /// Locals first assigned inside an expression: declared at the top.
+    pub hoisted: Vec<usize>,
+    /// Temporaries that stand for an expression without effects.
+    pub copies: Vec<(String, Expr)>,
     pub classes: Vec<Rc<ClassBuild>>,
     pub pats: Vec<PatBuild>,
     pub loop_bind: Vec<Option<ForBinding>>,
@@ -284,11 +292,14 @@ impl<'a> Eng<'a> {
             tested: None,
             places: Default::default(),
             updates: false,
+            last_store: None,
             seq_operands: false,
             gotos: Vec::new(),
             wanted: Vec::new(),
             blocks: Vec::new(),
             declared: vec![false; f.vardefs.len()],
+            hoisted: Vec::new(),
+            copies: Vec::new(),
             classes: Vec::new(),
             pats: Vec::new(),
             loop_bind: Vec::new(),
@@ -1033,19 +1044,21 @@ fn skip_goto(code: &mut Code, test: usize) {
     }
 }
 
-/// `return o[k] ||= v` has a `return` for each outcome:
+/// `return o[k] ||= v` has a `return` for each outcome (`throw` and the end
+/// of a function too):
 ///   put_array_el; return; E: nip; nip; return
-/// Leave one, as when the value is not returned.
+/// Leave one, as when something follows.
 fn rewrite_returned_updates(code: &mut Code) {
-    use Op::{Goto, Nip, PutArrayEl, PutField, PutPrivateField, PutSuperValue, Return};
+    use Op::{Goto, Nip, PutArrayEl, PutField, PutPrivateField, PutSuperValue, Return, ReturnUndef, Throw};
     for k in 1..code.insns.len() {
         let stored = matches!(code.insns[k - 1].op, PutField | PutArrayEl | PutPrivateField | PutSuperValue);
-        if code.insns[k].op != Return || !stored {
+        let last = code.insns[k].op;
+        if !matches!(last, Return | ReturnUndef | Throw) || !stored {
             continue;
         }
         let nips = code.insns[k + 1..].iter().take_while(|i| i.op == Nip).count();
         let end = k + 1 + nips;
-        if nips > 0 && code.insns.get(end).is_some_and(|i| i.op == Return) {
+        if nips > 0 && code.insns.get(end).is_some_and(|i| i.op == last) {
             code.insns[k].op = Goto;
             code.insns[k].target = Some(code.pc_of(end));
         }
@@ -1068,6 +1081,17 @@ fn rewrite_delete_optional(code: &mut Code) {
             continue;
         }
         let after = code.pc_of(ti + 2);
+        // (each path takes the value to the same place, or returns it)
+        let next = code.insns.get(ti + 2).map(|x| (x.op, x.target));
+        if let (Op::Drop, Op::PushTrue, Some((op, to))) = (code.insns[ti].op, code.insns[ti + 1].op, next) {
+            let same = (code.insns[ti - 1].op, code.insns[ti - 1].target) == (op, to);
+            if same && matches!(op, Op::Return | Op::ReturnUndef | Op::Throw | Op::Goto) {
+                code.insns[k - 1].op = Op::PushTrue;
+                code.insns[k].op = op;
+                code.insns[k].target = to;
+                continue;
+            }
+        }
         if code.insns[ti].op == Op::Drop
             && code.insns[ti + 1].op == Op::PushTrue
             && code.insns[ti - 1].op == Op::Goto

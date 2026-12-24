@@ -593,7 +593,7 @@ impl Printer {
                 }
                 self.out.push_str(" => ");
                 if let [Stmt::Return(Some(e))] = f.body.as_slice() {
-                    if starts_with_brace_or_function(e) && matches!(leftmost(e), Expr::Object(_))
+                    if starts_with_brace_or_function(e) && matches!(leftmost(e), Expr::Object(_) | Expr::Assign(..))
                         || matches!(e, Expr::Seq(_))
                     {
                         self.out.push('(');
