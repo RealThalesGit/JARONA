@@ -117,3 +117,35 @@ fn conditional_jump_as_the_first_instruction() {
         assert!(decompiler::decompile_program_checked(&mut prog).is_some());
     }
 }
+
+/// No release reads these cleanly (atoms that nothing uses, as a modified
+/// QuickJS may leave), but the nearest one still does better than any other.
+#[test]
+fn unclean_files_are_read_as_their_own_release() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/compat");
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if !path.extension().is_some_and(|x| x == "bin") {
+            continue;
+        }
+        let bytes = std::fs::read(&path).unwrap();
+        let clean = parse_program(&bytes, None).unwrap();
+        // the count of atoms fits one byte in the samples
+        let mut end = 2;
+        for _ in 0..bytes[1] {
+            end += 1 + usize::from(bytes[end] >> 1) * if bytes[end] & 1 != 0 { 2 } else { 1 };
+        }
+        // (seven more: with fewer, the table of another release may fit)
+        assert!(bytes[1] < 0x79);
+        let mut unclean = bytes.clone();
+        unclean[1] += 7;
+        unclean.splice(end..end, b"\x02a\x02b\x02c\x02d\x02e\x02f\x02g".iter().copied());
+        let got = parse_program(&unclean, None).unwrap_or_else(|e| panic!("{path:?}: {e}"));
+        assert!(!got.consistent, "{path:?}");
+        assert_eq!(got.atoms.flavor, clean.atoms.flavor, "{path:?}");
+        assert_eq!(disasm::disasm_text(&got), disasm::disasm_text(&clean), "{path:?}");
+        // cut short: the error is about what is missing
+        let e = parse_program(&bytes[..bytes.len() / 2], None).unwrap_err();
+        assert!(e.offset > end, "{path:?}: {e}");
+    }
+}

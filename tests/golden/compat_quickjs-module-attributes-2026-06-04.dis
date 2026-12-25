@@ -1,0 +1,54 @@
+; ===== Module: m.js =====
+; Imports:
+;   from "./d.json"
+;   from "./d.json"
+;   from "./n.js"
+;   from "./d.json"
+; Exports:
+;   export { default as again } from "./d.json";
+
+
+  ; ===== Function #1: async function <eval> =====
+  ;   args=0  vars=0  defined_args=0  stack_size=4
+  ;   closure_vars=5  cpool=0  bytecode_len=78  locals=0
+  ;   js_mode=0x01  func_kind=2  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=m.js  line=0  pc2line_len=32
+  ; ----- Closure Vars (5) -----
+  ;   [ 0] data                 var_idx=0 kind=0 module_import const
+  ;   [ 1] all                  var_idx=1 kind=0 module_decl const
+  ;   [ 2] a                    var_idx=2 kind=0 module_import const
+  ;   [ 3] later                var_idx=0 kind=0 module_decl const
+  ;   [ 4] print                var_idx=0 kind=0 global 
+  ; ----- Bytecode (78 bytes) -----
+  [0x0000] push_this                   ; stack -0 +1
+  [0x0001] if_false8                -> 0x0004    ; stack -1 +0
+  [0x0003] return_undef                ; stack -0 +0
+  [0x0004] get_var                  4 (print)    ; stack -0 +1
+  [0x0007] get_var_ref_check        0    ; stack -0 +1
+  [0x000A] get_field                k    ; stack -1 +1
+  [0x000F] get_var_ref_check        1    ; stack -0 +1
+  [0x0012] get_field                default    ; stack -1 +1
+  [0x0017] get_field                k    ; stack -1 +1
+  [0x001C] get_var_ref_check        2    ; stack -0 +1
+  [0x001F] call3                       ; stack -1 +1
+  [0x0020] drop                        ; stack -1 +0
+  [0x0021] push_atom_value          ./d.json    ; stack -0 +1
+  [0x0026] object                      ; stack -0 +1
+  [0x0027] object                      ; stack -0 +1
+  [0x0028] push_atom_value          json    ; stack -0 +1
+  [0x002D] define_field             type    ; stack -2 +1
+  [0x0032] define_field             with    ; stack -2 +1
+  [0x0037] import                      ; stack -2 +1
+  [0x0038] await                       ; stack -1 +1
+  [0x0039] put_var_ref3                ; stack -1 +0
+  [0x003A] get_var                  4 (print)    ; stack -0 +1
+  [0x003D] get_var_ref_check        3    ; stack -0 +1
+  [0x0040] get_field                default    ; stack -1 +1
+  [0x0045] get_field                k    ; stack -1 +1
+  [0x004A] call1                       ; stack -1 +1
+  [0x004B] drop                        ; stack -1 +0
+  [0x004C] undefined                   ; stack -0 +1
+  [0x004D] return_async                ; stack -1 +0
+  ; ===== End Function #1 =====
+

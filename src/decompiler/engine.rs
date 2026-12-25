@@ -190,6 +190,10 @@ pub struct Eng<'a> {
     /// Stack depth on entry to the region being decompiled: the values
     /// below it belong to an enclosing region.
     pub stack_base: usize,
+    /// The last value that the statements being read around the current
+    /// instruction (loops over values, `try`) keep on the stack: its place
+    /// and identity.
+    pub frames: Vec<(usize, u32)>,
     /// The last instruction left an effect in the middle of an expression.
     pub inside: bool,
     /// Effects wait for the value that follows them in an expression.
@@ -231,6 +235,9 @@ pub struct Eng<'a> {
     pub warnings: Vec<String>,
     /// Number of places where the output may not do what the code does.
     pub trouble: usize,
+    /// Number of statements that do the same as those of the script, but are
+    /// others.
+    pub unlike: usize,
     /// The instructions that were read: see `left_out`.
     pub read: Vec<bool>,
     /// Instruction being decompiled (for warnings).
@@ -321,6 +328,7 @@ impl<'a> Eng<'a> {
             active_loops: Vec::new(),
             pure_depth: 0,
             stack_base: 0,
+            frames: Vec::new(),
             inside: false,
             holding: false,
             tested: None,
@@ -345,6 +353,7 @@ impl<'a> Eng<'a> {
             declared_globals: HashSet::new(),
             warnings: Vec::new(),
             trouble: 0,
+            unlike: 0,
             read,
             cur: 0,
             uses_tmp: Vec::new(),
@@ -357,8 +366,8 @@ impl<'a> Eng<'a> {
             pure_array: Cell::new(None),
             home_of: std::collections::HashMap::new(),
         };
-        e.rounds = (0..e.code.insns.len()).filter(|&c| e.renewed(c).is_some()).collect();
         e.depth = e.compute_depth();
+        e.rounds = (0..e.code.insns.len()).filter(|&c| e.renewed(c).is_some()).collect();
         e.env = e.build_env();
         e.declare_2026_globals();
         e
@@ -398,6 +407,8 @@ impl<'a> Eng<'a> {
         let f = self.f;
         let mut names: Vec<String> = Vec::with_capacity(f.vardefs.len());
         let anonymous = is_stripped(f);
+        // (up to 2020-09-06 there is no kind 4, the name of the function)
+        let before_kind_4 = !anonymous && f.dialect.era() <= crate::bytecode::opcodes::Era::Q2020_09;
         for (i, vd) in f.vardefs.iter().enumerate() {
             let raw = if vd.name == 0 { String::new() } else { atoms.text(vd.name) };
             let n = match raw.as_str() {
@@ -426,7 +437,9 @@ impl<'a> Eng<'a> {
                 | "<class_fields_init>"
                 | "<brand>" => raw.clone(),
                 // (`#x` alone could be a method)
-                s if s.starts_with('#') && matches!(vd.var_kind, 7 | 9) => format!("{s}<get>"),
+                s if s.starts_with('#') && matches!(vd.var_kind + u8::from(before_kind_4), 7 | 9) => {
+                    format!("{s}<get>")
+                }
                 s if s.starts_with('#') => raw.clone(),
                 s => sanitize(s),
             };
@@ -832,19 +845,38 @@ impl<'a> Eng<'a> {
     /// of a loop, if it does.
     pub fn renewed(&self, c: usize) -> Option<usize> {
         let insns = &self.code.insns;
-        if insns[c].op != Op::CloseLoc {
+        // (nothing leads there if every round ends in `continue`)
+        if insns[c].op != Op::CloseLoc || self.depth[c] < 0 {
             return None;
         }
         let v = insns[c].arg;
-        let b = (c..insns.len()).find(|&k| insns[k].target.is_some())?;
+        // (`return` leaves the loop there)
+        let b = (c..insns.len()).find(|&k| insns[k].target.is_some() || insns[k].leaves())?;
         let h = insns[b].target.filter(|&t| t <= insns[c].pc).map(|t| self.idx(t))?;
-        let own = insns[h..=b].iter().any(|x| x.op == Op::SetLocUninitialized && x.arg == v);
+        // (one of the body, a `catch` or a `for of` starts there: stores of
+        // the script to a `let` check it first, but `set_loc_check` is a
+        // `SetLoc` here too)
+        let checked = insns.iter().any(|x| x.op == Op::SetLocUninitialized && x.arg == v);
+        let starts = |op: Op| match op {
+            Op::SetLocUninitialized | Op::PutLoc => true,
+            Op::SetLoc => !checked,
+            _ => false,
+        };
+        let own = insns[h..=b].iter().any(|x| starts(x.op) && x.arg == v);
         (!own).then_some(v as usize)
+    }
+
+    /// Does a loop give the variable `name` a new binding for each round?
+    pub fn is_renewed(&self, name: &str) -> bool {
+        let var = |&c: &usize| self.env.vardef_names.get(self.code.insns[c].arg as usize + self.arg_count());
+        self.rounds.iter().any(|c| var(c).is_some_and(|n| n == name))
     }
 
     /// The instruction that ends the rounds of the loop with the header `h`
     /// and the back jump `b`, if it renews variables.
     pub fn round_end(&self, h: usize, b: usize) -> Option<usize> {
+        // (a loop that ends with a nested one has the back jump of that)
+        self.code.insns[b].target.filter(|&t| self.idx(t) <= h)?;
         let plain = |k: &usize| self.code.insns[*k].target.is_none();
         (h..b).rev().take_while(plain).find(|k| self.rounds.contains(k))
     }

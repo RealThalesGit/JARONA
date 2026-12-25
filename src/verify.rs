@@ -85,9 +85,21 @@ pub fn verify(prog: &Program, scripts: &[String], qjsc: &Path) -> Result<Report,
             let compiled = compile(prog, value, script, qjsc)?;
             let new = compiled.values.last().ok_or("qjsc wrote no byte code")?;
             report.add(compare(prog, value, &compiled, new));
+            report.different.extend(jumps_left(script));
         }
     }
     Ok(report)
+}
+
+/// The jumps that the script only has as comments.
+fn jumps_left(script: &str) -> Option<Difference> {
+    let is_jump = |l: &&str| l.starts_with("/* goto 0x") && l.ends_with(" (unstructured) */");
+    let count = script.lines().map(str::trim).filter(is_jump).count();
+    (count > 0).then(|| Difference {
+        name: "the script".into(),
+        lost: vec![format!("{count} jump(s), written as a comment (`goto`)")],
+        added: Vec::new(),
+    })
 }
 
 /// A directory that is removed in the end.
@@ -351,8 +363,8 @@ fn uses(prog: &Program, f: &Function, clean: bool) -> Uses {
                 }
                 "get_length" => Use::Name("length".into()),
                 // `7 < x` is `x > 7`
-                "lt" | "gte" if constant_left(&insns[..k]) => Use::Other(operator("gt")),
-                "gt" | "lte" if constant_left(&insns[..k]) => Use::Other(operator("lt")),
+                "lt" | "gte" if constant_left(&insns[..k], i.pc) => Use::Other(operator("gt")),
+                "gt" | "lte" if constant_left(&insns[..k], i.pc) => Use::Other(operator("lt")),
                 name => Use::Other(operator(name)),
             },
         };
@@ -375,21 +387,33 @@ fn uses(prog: &Program, f: &Function, clean: bool) -> Uses {
     count
 }
 
-/// Is the first operand of what comes after `code` a constant?
-fn constant_left(code: &[&Insn]) -> bool {
+/// Is the first operand of the instruction at `end`, which comes after `code`,
+/// a constant?
+fn constant_left(code: &[&Insn], end: u32) -> bool {
     const LONGEST: usize = 100;
     let is_constant = |i: &Insn| matches!(i.op, Op::PushI32 | Op::PushConst | Op::PushAtomValue);
-    // back to where the second operand starts
+    // back to where the second operand starts: how many values are missing
+    // before each instruction
+    let mut missing = HashMap::from([(end, 1)]);
     let mut wanted = 1;
     for (k, i) in code.iter().enumerate().rev().take(LONGEST) {
+        // (`a && b`, `c ? a : b`: nothing goes on after a `goto`)
+        if i.op == Op::Goto {
+            let Some(n) = i.target.and_then(|t| missing.get(&t)) else { return false };
+            wanted = *n;
+        }
         let info = i.op.info();
         let more = match i.op {
             Op::Call | Op::CallMethod | Op::CallConstructor | Op::ArrayFrom => i.arg,
             _ => 0,
         };
         wanted += i32::from(info.n_pop) + more - i32::from(info.n_push);
+        missing.insert(i.pc, wanted);
         if wanted == 0 {
-            return !is_constant(i) && k > 0 && is_constant(code[k - 1]);
+            let before = &code[k.saturating_sub(LONGEST)..k];
+            if !before.iter().any(|j| j.target.is_some_and(|t| t > i.pc && t <= end)) {
+                return !is_constant(i) && k > 0 && is_constant(code[k - 1]);
+            }
         }
     }
     false
@@ -570,6 +594,13 @@ mod tests {
             f.cpool.iter_mut().for_each(|v| each(v, change));
             change(f);
         }
+    }
+
+    #[test]
+    fn jumps_in_comments_are_found() {
+        let script = "while (a) {\n  if (b) {\n    /* goto 0x0016 (unstructured) */\n  }\n}\n";
+        assert_eq!(jumps_left(script).map(|d| d.lost), Some(vec!["1 jump(s), written as a comment (`goto`)".into()]));
+        assert!(jumps_left("a(); // goto\n").is_none());
     }
 
     #[test]

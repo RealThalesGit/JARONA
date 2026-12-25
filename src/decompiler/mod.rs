@@ -132,8 +132,14 @@ pub fn decompile_module(prog: &Program, m: &Module) -> String {
     let atoms = &prog.atoms;
     let f = &*m.func;
     let out = func::decompile_function(prog, f, None, Role::Module, 0);
-    let req_name = |i: i32| -> String {
-        m.req_modules.get(i as usize).map(|a| atoms.text(*a)).unwrap_or_else(|| format!("module{i}"))
+    let source = |i: i32| -> ModuleSource {
+        let name = m.req_modules.get(i as usize).map_or_else(|| format!("module{i}"), |a| atoms.text(*a));
+        let attribute = |(k, v): &(u32, Value)| match v {
+            Value::String(s) => Some((atoms.text(*k), s.clone())),
+            _ => None,
+        };
+        let attributes = m.attributes.get(i as usize).map_or(Vec::new(), |a| a.iter().filter_map(attribute).collect());
+        ModuleSource { name, attributes }
     };
     let closure_name =
         |i: i32| -> String { out.closure_names.get(i as usize).cloned().unwrap_or_else(|| format!("_ref{i}")) };
@@ -162,7 +168,7 @@ pub fn decompile_module(prog: &Program, m: &Module) -> String {
             local_exports.push((closure_name(ex.var_idx), ename));
         } else {
             let lname = atoms.text(ex.local_name);
-            let from = req_name(ex.var_idx);
+            let from = source(ex.var_idx);
             if let Some(u) = used_req.get_mut(ex.var_idx as usize) {
                 *u = true;
             }
@@ -177,16 +183,16 @@ pub fn decompile_module(prog: &Program, m: &Module) -> String {
         if let Some(u) = used_req.get_mut(s as usize) {
             *u = true;
         }
-        exports.push(Stmt::ExportAll(None, req_name(s)));
+        exports.push(Stmt::ExportAll(None, source(s)));
     }
     // side-effect imports keep the evaluation order of dependencies
     for (i, used) in used_req.iter().enumerate() {
         if !used {
-            body.push(Stmt::Import(req_name(i as i32), Vec::new()));
+            body.push(Stmt::Import(source(i as i32), Vec::new()));
         }
     }
     for (r, specs) in groups {
-        body.push(Stmt::Import(req_name(r), specs));
+        body.push(Stmt::Import(source(r), specs));
     }
     body.extend(out.def.body);
     // `export default <expression>` is stored in the variable "*default*"

@@ -12,6 +12,8 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from strip import strip_with
+
 # (every call is logged; `c` is the argument, `v` a local variable)
 VALUES = [
     "L(c)", "c++", "--v", "v = L(2)", "v += L(1)", "o.k", "o[K()]", "o.k++", "--o[K()]", "O().k = L(3)",
@@ -34,6 +36,8 @@ PLACES = [
     "return [v, X, v];", "return { a: v, b: X, [K()]: v };", "return `${v}${X}`;", "o.k = v = X;", "L(o.k = X);",
     "return !(X);", "return (X) === v;", "a[X] = L(1);", "const w = () => X; return w();", "return O()[X];",
     "if (c && (X) && L(1)) return v;", "if (c || (X)) return v;",
+    "return new (class { p = X; q = v; })();", "return new (class extends C { p = X; q = v; })(c);",
+    "class D { static p = X; static q = v; } return [D.p, D.q];", "return ((x, y = X, z = v) => [y, z])(c);",
 ]
 HEAD = """var out = [], n = 0, o, a, c0 = 0;
 function show(x) { try { return typeof x === "function" ? "f" : JSON.stringify(x) ?? String(x); } catch (e) { return "cycle"; } }
@@ -93,6 +97,11 @@ def bodies():
         yield CONTEXTS[0].replace("B", place(first, text).replace("Y", wrap(second)))
 
 
+def halves(index, group):
+    half = len(group) // 2
+    return check((f"{index}a", group[:half])) + check((f"{index}b", group[half:]))
+
+
 def check(group):
     index, group = group
     source = "".join(body.replace("N(", f"f{k}(", 1) + "\n" for k, body in enumerate(group))
@@ -102,23 +111,29 @@ def check(group):
             f" let r; try {{ r = f{k}(x); }} catch (e) {{ r = 'E' + e; }}"
             f" print({k}, x, out.join('|').replaceAll('\\n', ' '), show(r), show(o), show(a)); }}\n"
         )
+    # (QuickJS 2024 can abort after the last line, before it is written)
+    source += "std.out.flush();\n"
     path = work / f"{index}.js"
-    path.write_text(('"use strip";\n' if args.strip else "") + HEAD + source)
-    made = subprocess.run([qjsc, "-c", "-o", path.with_suffix(".c"), path], capture_output=True, text=True)
+    path.write_text(directive + HEAD + source)
+    made = subprocess.run([qjsc, *options, "-c", "-o", path.with_suffix(".c"), path], capture_output=True, text=True)
     if made.returncode:
         # (older releases do not know every form)
         if len(group) == 1:
             skipped.extend(group)
             return []
-        half = len(group) // 2
-        return check((f"{index}a", group[:half])) + check((f"{index}b", group[half:]))
+        return halves(index, group)
     decoded = path.with_suffix(".out.js")
     subprocess.run([binary, *release, "-d", path.with_suffix(".c"), "-o", decoded], check=True, capture_output=True)
-    want = subprocess.run([qjs, path], capture_output=True, text=True).stdout.splitlines()
+    want = subprocess.run([qjs, "--std", path], capture_output=True, text=True).stdout.splitlines()
+    if len(want) != 3 * len(group):
+        raise SystemExit(f"{path.name}: the original does not run to its end")
     try:
-        got = subprocess.run([qjs, decoded], capture_output=True, text=True, timeout=20).stdout.splitlines()
+        got = subprocess.run([qjs, "--std", decoded], capture_output=True, text=True, timeout=20).stdout.splitlines()
     except subprocess.TimeoutExpired:
         got = []
+    if not got and len(group) > 1:
+        # (one that does not even compile hides the others)
+        return halves(index, group)
     wrong = {int(line.split()[0]) for line in set(want) - set(got)}
     return [group[k] for k in sorted(wrong)] or ([f"group {index}: other output"] if want != got else [])
 
@@ -133,6 +148,7 @@ if __name__ == "__main__":
     release = ["--legacy-quickjs", args.legacy_quickjs] if args.legacy_quickjs else []
     qjs, qjsc = (args.quickjs.resolve() / tool for tool in ("qjs", "qjsc"))
     binary = args.binary.resolve()
+    options, directive = strip_with(qjsc) if args.strip else ([], "")
     functions = list(bodies())
     skipped = []
     groups = [functions[i : i + PER_FILE] for i in range(0, len(functions), PER_FILE)]

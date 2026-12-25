@@ -10,8 +10,8 @@
 #
 # Fixtures whose code is all top level leave no function alive: skipped.
 # With a 32-bit qjs (`make CONFIG_M32=y qjs32` in the QuickJS tree, found as
-# QJS_DIR/qjs32) the 32-bit layout is tested too.  `--pid` is tested on a
-# process of its own.
+# QJS_DIR/qjs32) the 32-bit layout is tested too.  Constants, modules
+# and `--pid` are tested on processes of their own.
 #
 # Requirements: QJS_DIR (a QuickJS 2024-01-13 build), python3, Linux.
 #
@@ -104,6 +104,50 @@ for engine in $engines; do
         fi
         rm -f "$dump" "$dump.map"
     done
+
+    # constants that are objects in memory
+    name="constants"
+    cat > "$TMP/constants.mjs" <<'EOF'
+import * as os from "os";
+globalThis.hook = (x) => [String.raw`a\n${x}b\u{41}`, tag`\unicode ${x}!`, 123456789012345678901234567890n];
+os.sleep(30000);
+EOF
+    python3 -I tools/proc-dump.py "$TMP/$name.dump" --delay "${HEAP_DELAY:-1}" -- "$engine" "$TMP/$name.mjs" \
+        >/dev/null 2>&1
+    "$BIN" --heap -d "$TMP/$name.dump" -o "$TMP/$name.js" 2>"$TMP/$name.err"
+    if grep -qF '[String.raw`a\n${x}b\u{41}`, tag`\unicode ${x}!`, 123456789012345678901234567890n]' "$TMP/$name.js"; then
+        echo "  PASS: $name"
+        PASS=$((PASS + 1))
+    else
+        echo "  FAIL: $name"
+        grep "hook" "$TMP/$name.js" | sed 's/^/      /'
+        FAIL=$((FAIL + 1))
+    fi
+
+    # what a module that runs imports and exports
+    name="modules"
+    printf 'export let one = 1;\nexport function two() { return one; }\n' > "$TMP/lib.mjs"
+    cat > "$TMP/modules.mjs" <<'EOF'
+import * as os from "os";
+import { one, two as second } from "./lib.mjs";
+export * from "./lib.mjs";
+export let sum = one + second();
+export { sum as total };
+os.sleep(30000);
+EOF
+    python3 -I tools/proc-dump.py "$TMP/$name.dump" --delay "${HEAP_DELAY:-1}" -- "$engine" "$TMP/$name.mjs" \
+        >/dev/null 2>&1
+    "$BIN" --heap -d "$TMP/$name.dump" -o "$TMP/$name.js" 2>"$TMP/$name.err"
+    missing=$(grep -v "^export let" "$TMP/$name.mjs" | sed 's/{ sum as/{ sum, sum as/' |
+        grep -vxF -f "$TMP/$name.js")
+    if [ -z "$missing" ]; then
+        echo "  PASS: $name"
+        PASS=$((PASS + 1))
+    else
+        echo "  FAIL: $name: missing"
+        echo "$missing" | sed 's/^/      /'
+        FAIL=$((FAIL + 1))
+    fi
 
     # --pid: the same from outside, on a process that keeps running (a user
     # namespace gives the right to read it)

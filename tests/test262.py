@@ -19,6 +19,8 @@ import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from strip import strip_with
+
 ROOT = Path(__file__).resolve().parent.parent
 TEXT = {"encoding": "utf-8", "errors": "surrogateescape", "newline": ""}
 
@@ -39,7 +41,7 @@ def main():
     parser.add_argument("--part", default="language", help="directory of test262/test (default: language)")
     parser.add_argument("--count", type=int, default=2000)
     parser.add_argument("--seed", type=int, default=1)
-    parser.add_argument("--strip", action="store_true", help='add "use strip": no debug information')
+    parser.add_argument("--strip", action="store_true", help="compile without debug information")
     parser.add_argument("--jobs", type=int, default=min(4, os.cpu_count() or 1))
     args = parser.parse_args()
     quickjs, suite, binary = args.quickjs.resolve(), args.test262.resolve(), args.binary.resolve()
@@ -52,7 +54,7 @@ def main():
     work = ROOT / "target/test262-failures"
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True)
-    strip = '"use strip";' if args.strip else ""
+    strip, directive = strip_with(quickjs / "qjsc") if args.strip else ([], "")
 
     def check(numbered):
         number, path = numbered
@@ -78,10 +80,10 @@ def main():
             return ok and (not waits or "AsyncTestComplete" in printed), printed
 
         with open(source, "w", **TEXT) as file:
-            file.write(strip + strict + text)
+            file.write(directive + strict + text)
         if not passes(source)[0]:
             result = "original fails", path, ""
-        elif not run([quickjs / "qjsc", "-c", "-o", compiled, source], work)[0]:
+        elif not run([quickjs / "qjsc", *strip, "-c", "-o", compiled, source], work)[0]:
             result = "not compiled", path, ""
         else:
             ok, printed = run([binary, "-d", compiled, "-o", output], work)
@@ -90,7 +92,7 @@ def main():
                 with open(output, **TEXT) as file:
                     script = file.read()
                 with open(output, "w", **TEXT) as file:
-                    file.write(strip + script)
+                    file.write(directive + script)
                 ok, printed = passes(output)
             if not ok:
                 reason = printed.strip().split("\n")[0][:150]

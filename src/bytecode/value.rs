@@ -1,5 +1,7 @@
 //! Parser for the QuickJS object serialisation format (`JS_WriteObject`).
 
+use std::collections::HashMap;
+
 use super::jsstring::JsString;
 use super::opcodes::{
     detect_dialect, Dialect, Era, Fmt, ATOMS_2025_04, ATOMS_2025_09, ATOMS_2026, ATOMS_FRIDA, ATOMS_FRIDA_2020_09,
@@ -13,6 +15,9 @@ pub const MAX_BYTECODE_LEN: usize = 64 * 1024 * 1024;
 pub const MAX_STRING_LEN: usize = 16 * 1024 * 1024;
 pub const MAX_OBJ_REFS: usize = 1 << 20;
 pub const MAX_ITEMS: usize = 1 << 24;
+/// Values that take more room than their bytes in the file (big numbers with
+/// a large exponent, shared memory): the most that one parse may add.
+const MAX_GROWTH: u64 = 64 * 1024 * 1024;
 /// Maximum nesting of serialised values (protects the parser's stack).
 pub const MAX_DEPTH: usize = 400;
 
@@ -342,6 +347,8 @@ pub struct ImportEntry {
 pub struct Module {
     pub name: u32,
     pub req_modules: Vec<u32>,
+    /// `with { type: "json" }` of each of them (2025-09 and later).
+    pub attributes: Vec<Vec<(u32, Value)>>,
     pub exports: Vec<ExportEntry>,
     pub star_exports: Vec<i32>,
     pub imports: Vec<ImportEntry>,
@@ -475,12 +482,34 @@ fn tag_2025(tag: u8) -> u8 {
     }
 }
 
+fn takes_atom(fmt: Fmt) -> bool {
+    matches!(fmt, Fmt::atom | Fmt::atom_u8 | Fmt::atom_u16 | Fmt::atom_label_u8 | Fmt::atom_label_u16)
+}
+
+impl Era {
+    /// A value tag in the numbering used here.
+    fn tag(self, tag: u8) -> Option<u8> {
+        match self {
+            // BigDecimal was inserted before template objects in 2020.
+            Era::Q2019 => match tag {
+                12..=14 => Some(tag + 1),
+                15.. => None,
+                _ => Some(tag),
+            },
+            era if era.is_2025() => Some(tag_2025(tag)),
+            _ => Some(tag),
+        }
+    }
+}
+
 struct Parser<'a> {
     r: Reader<'a>,
     era: Era,
     atoms: AtomTable,
     blob_atom_count: u32,
     blob_atom_base: u32,
+    /// The first index of the blob's own atoms.
+    blob_first: u32,
     max_user_ref: Option<u32>,
     /// A byte code atom operand points past the blob's atom table.
     bc_atom_oob: bool,
@@ -489,6 +518,8 @@ struct Parser<'a> {
     obj_refs: usize,
     func_count: usize,
     depth: usize,
+    /// Counted against `MAX_GROWTH`.
+    growth: u64,
     /// Opcode numbering forced for every function (None: detect).
     dialect: Option<Dialect>,
 }
@@ -520,6 +551,14 @@ impl<'a> Parser<'a> {
             let s = self.string()?;
             self.atoms.user.push(s);
         }
+        // Plain values (JSON modules) are written without the names of the
+        // runtime.
+        let code = self
+            .r
+            .peek_u8()
+            .and_then(|t| self.era.tag(t))
+            .is_some_and(|t| matches!(t, TAG_FUNCTION_BYTECODE | TAG_MODULE));
+        self.blob_first = if code { self.atoms.first_atom } else { 1 };
         Ok(version & 0x3f)
     }
 
@@ -550,16 +589,15 @@ impl<'a> Parser<'a> {
             return Ok((v >> 1) | ATOM_TAG_INT);
         }
         let idx = v >> 1;
-        let first = self.atoms.first_atom;
-        if idx < first {
+        if idx < self.blob_first {
             return Ok(idx);
         }
-        let rel = idx - first;
+        let rel = idx - self.blob_first;
         if rel >= self.blob_atom_count {
             return self.err("atom index out of range");
         }
         self.max_user_ref = Some(self.max_user_ref.map_or(rel, |m| m.max(rel)));
-        Ok(first + self.blob_atom_base + rel)
+        Ok(self.atoms.first_atom + self.blob_atom_base + rel)
     }
 
     fn leb_u16(&mut self) -> PResult<u16> {
@@ -578,6 +616,14 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
+    fn grow(&mut self, bytes: u64) -> PResult<()> {
+        self.growth = self.growth.saturating_add(bytes);
+        if self.growth > MAX_GROWTH {
+            return self.err("values too large");
+        }
+        Ok(())
+    }
+
     /// Byte code atom operands hold blob-local indices: shift them into the
     /// arena (only needed from the second blob on).  They also count for
     /// the atom-table consistency check: some user atoms are referenced only
@@ -592,7 +638,7 @@ impl<'a> Parser<'a> {
             if info.size == 0 || pc + info.size as usize > bc.len() {
                 break;
             }
-            if matches!(info.fmt, Fmt::atom | Fmt::atom_u8 | Fmt::atom_u16 | Fmt::atom_label_u8 | Fmt::atom_label_u16) {
+            if takes_atom(info.fmt) {
                 let v = rd_u32(&bc[pc + 1..], be);
                 if v & ATOM_TAG_INT == 0 && v >= first {
                     let rel = v - first;
@@ -762,13 +808,12 @@ impl<'a> Parser<'a> {
     fn module(&mut self) -> PResult<Module> {
         let name = self.atom()?;
         let n = self.r.leb128_usize("module count", MAX_ITEMS)?;
-        let mut req_modules = Vec::new();
-        let attributes = self.era >= Era::Q2025_09;
+        let (mut req_modules, mut attributes) = (Vec::new(), Vec::new());
+        let recent = self.era >= Era::Q2025_09;
         for _ in 0..n {
             req_modules.push(self.atom()?);
-            if attributes {
-                // import attributes (`with { type: "json" }`)
-                self.value()?;
+            if recent {
+                attributes.push(if let Value::Object(props) = self.value()? { props } else { Vec::new() });
             }
         }
         let n = self.r.leb128_usize("export count", MAX_ITEMS)?;
@@ -789,7 +834,7 @@ impl<'a> Parser<'a> {
         let mut imports = Vec::new();
         for _ in 0..n {
             let var_idx = self.leb_i32()?;
-            if attributes {
+            if recent {
                 self.r.u8()?; // is_star: the namespace (`import * as`)
             }
             let import_name = self.atom()?;
@@ -808,7 +853,7 @@ impl<'a> Parser<'a> {
             Value::Function(f) => f,
             _ => return self.err("module body is not a function"),
         };
-        Ok(Module { name, req_modules, exports, star_exports, imports, has_tla, func })
+        Ok(Module { name, req_modules, attributes, exports, star_exports, imports, has_tla, func })
     }
 
     fn bignum(&mut self, tag: u8) -> PResult<Value> {
@@ -830,17 +875,23 @@ impl<'a> Parser<'a> {
                 if len == 0 {
                     return self.err("invalid big number length");
                 }
-                let raw = self.r.bytes(len)?;
+                // (the length of a decimal is in digits, two per byte)
+                let raw = self.r.bytes(if kind == BigKind::Decimal { len.div_ceil(2) } else { len })?;
+                let bits = expn - (len as i64) * 8;
                 let mut s = if kind == BigKind::Decimal {
-                    let d = bigdecimal_digits(raw);
+                    let d = bigdecimal_digits(raw, len);
                     let shift = expn - len as i64;
                     if shift != 0 {
                         format!("{d}e{shift}")
                     } else {
                         d
                     }
+                } else if kind == BigKind::Float && !(0..=MAX_DECIMAL_BITS).contains(&bits) {
+                    // a fraction, or a long row of zeros
+                    format!("0x{}p{bits}", hex_digits(raw.iter().rev().copied()))
                 } else {
-                    bignum_to_decimal(raw, expn - (len as i64) * 8)
+                    self.grow(bits.max(0) as u64 / 4)?;
+                    bignum_to_decimal(raw, bits)
                 };
                 if neg && s != "0" {
                     s.insert(0, '-');
@@ -871,15 +922,8 @@ impl<'a> Parser<'a> {
 
     fn value_inner(&mut self) -> PResult<Value> {
         let tag = self.r.u8()?;
-        let tag = match self.era {
-            // BigDecimal was inserted before template objects in 2020.
-            Era::Q2019 => match tag {
-                12..=14 => tag + 1,
-                15.. => return self.err("invalid QuickJS 2019 value tag"),
-                _ => tag,
-            },
-            era if era.is_2025() => tag_2025(tag),
-            _ => tag,
+        let Some(tag) = self.era.tag(tag) else {
+            return self.err("invalid QuickJS 2019 value tag");
         };
         if tag == TAG_BIG_INT && self.era.is_2025() {
             return self.bigint_2025();
@@ -941,7 +985,8 @@ impl<'a> Parser<'a> {
                 let data = if tag == TAG_SHARED_ARRAY_BUFFER && self.era.is_2025() {
                     // only the address of the shared memory is written
                     self.r.u64()?;
-                    vec![0; n.min(1 << 20)]
+                    self.grow(n as u64)?;
+                    vec![0; n]
                 } else {
                     self.r.bytes(n)?.to_vec()
                 };
@@ -990,8 +1035,29 @@ pub(super) fn twos_complement_to_decimal(raw: &[u8]) -> String {
     format!("-{}", bignum_to_decimal(&mag, 0))
 }
 
+/// Longer numbers are written in hexadecimal: the time that decimal digits
+/// take grows with the square of their number.
+const MAX_DECIMAL_BITS: i64 = 1 << 16;
+
+/// Hexadecimal digits of the bytes, highest first, without leading zeros.
+fn hex_digits(bytes: impl Iterator<Item = u8>) -> String {
+    let mut out = String::new();
+    for b in bytes {
+        for d in [b >> 4, b & 0xf] {
+            if d != 0 || !out.is_empty() {
+                out.push(char::from_digit(d.into(), 16).unwrap());
+            }
+        }
+    }
+    if out.is_empty() {
+        out.push('0');
+    }
+    out
+}
+
 /// libbf stores a finite number as `B * 2^shift` where B is the
-/// little-endian integer formed by the mantissa bytes.
+/// little-endian integer formed by the mantissa bytes.  The result is a
+/// JavaScript literal: `0x...` for a very long number.
 pub(super) fn bignum_to_decimal(raw: &[u8], shift: i64) -> String {
     let mut limbs: Vec<u32> = vec![0; raw.len().div_ceil(4).max(1)];
     for (i, &b) in raw.iter().enumerate() {
@@ -1030,6 +1096,9 @@ pub(super) fn bignum_to_decimal(raw: &[u8], shift: i64) -> String {
     while limbs.len() > 1 && *limbs.last().unwrap() == 0 {
         limbs.pop();
     }
+    if limbs.len() as i64 * 32 > MAX_DECIMAL_BITS {
+        return format!("0x{}", hex_digits(limbs.iter().rev().flat_map(|l| l.to_be_bytes())));
+    }
     let mut rev = Vec::new();
     while !(limbs.len() == 1 && limbs[0] == 0) {
         let mut rem = 0u64;
@@ -1050,15 +1119,16 @@ pub(super) fn bignum_to_decimal(raw: &[u8], shift: i64) -> String {
     String::from_utf8(rev).unwrap()
 }
 
-/// Little-endian packed BCD mantissa of a big decimal to a digit string.
-fn bigdecimal_digits(raw: &[u8]) -> String {
+/// Little-endian packed BCD mantissa of a big decimal (`count` digits) to a
+/// digit string.
+fn bigdecimal_digits(raw: &[u8], count: usize) -> String {
     let mut out = String::new();
     let len = raw.len();
     for i in (0..len).rev() {
         let hi = raw[i] >> 4;
         let lo = raw[i] & 0xf;
         let mut ds = Vec::new();
-        if i != len - 1 || len % 2 == 0 {
+        if i != len - 1 || count % 2 == 0 {
             ds.push(hi);
         }
         ds.push(lo);
@@ -1114,6 +1184,7 @@ fn parse_with_first(
         atoms: AtomTable { user: Vec::new(), first_atom, flavor },
         blob_atom_count: 0,
         blob_atom_base: 0,
+        blob_first: first_atom,
         max_user_ref: None,
         bc_atom_oob: false,
         strict,
@@ -1121,24 +1192,34 @@ fn parse_with_first(
         obj_refs: 0,
         func_count: 0,
         depth: 0,
+        growth: 0,
     };
     let mut values = Vec::new();
     let mut version = 0;
-    let mut first_err: Option<ParseError> = None;
     let mut size = 0;
     while let Some(b) = p.r.peek_u8() {
         // Anything that does not start with a version byte is trailing data.
         if !is_version_byte(b) {
             break;
         }
+        // (what is not another blob must leave no trace)
+        let before = (p.atoms.user.len(), p.r.big_endian, p.obj_refs, p.func_count);
+        let undo = |p: &mut Parser| {
+            p.atoms.user.truncate(before.0);
+            (p.r.big_endian, p.obj_refs, p.func_count) = (before.1, before.2, before.3);
+        };
         let blob = p.atom_table().and_then(|ver| p.value().map(|v| (ver, v)));
         let (ver, v) = match blob {
-            Ok(x) => x,
+            Ok((ver, v)) if values.is_empty() || p.r.big_endian == before.1 => (ver, v),
+            Ok(_) => {
+                undo(&mut p);
+                break;
+            }
             Err(e) => {
                 if values.is_empty() || strict && p.bc_atom_oob && !scan {
                     return Err(e);
                 }
-                first_err.get_or_insert(e);
+                undo(&mut p);
                 break;
             }
         };
@@ -1148,6 +1229,7 @@ fn parse_with_first(
         if strict && p.blob_atom_count > 0 && p.max_user_ref != Some(p.blob_atom_count - 1) {
             if scan && !values.is_empty() {
                 // data after the blob that happens to parse (memory dumps)
+                undo(&mut p);
                 break;
             }
             return p.err(WRONG_ATOMS);
@@ -1157,7 +1239,7 @@ fn parse_with_first(
         size = p.r.pos();
     }
     if values.is_empty() {
-        return Err(first_err.unwrap_or(ParseError { msg: "no byte code found".into(), offset: 0 }));
+        return Err(ParseError { msg: "no byte code found".into(), offset: 0 });
     }
     for v in &mut values {
         let f = match v {
@@ -1252,21 +1334,59 @@ fn parse_program_inner(buf: &[u8], force: Option<Flavor>) -> PResult<Program> {
     if let Some(p) = parse_consistent(buf, flavors, false) {
         return Ok(p);
     }
-    // Nothing is fully consistent (unusual runtime, damaged file): best
-    // effort with per-function dialect detection.
-    let fl = match force {
-        Some(Flavor::OldVanilla) => Flavor::Vanilla,
-        Some(Flavor::OldFrida) => Flavor::Frida,
-        other => other.unwrap_or(Flavor::Vanilla),
-    };
-    let first = parse_with(buf, fl, None, true);
-    if first.is_ok() || force.is_some() {
-        return first.or_else(|_| parse_with(buf, fl, None, false));
-    }
-    if let Ok(p) = parse_with(buf, Flavor::Frida, None, true) {
+    best_effort(buf, flavors)
+}
+
+/// Nothing is fully consistent (unusual runtime, damaged file): the release
+/// that comes closest.
+fn best_effort(buf: &[u8], flavors: &[Flavor]) -> PResult<Program> {
+    let version = buf.first().copied().unwrap_or(0);
+    let flavors: Vec<Flavor> = flavors.iter().copied().filter(|f| f.era().accepts_version(version)).collect();
+    // opcodes that differ from function to function
+    if let Some(p) = flavors.iter().find_map(|&fl| parse_with(buf, fl, None, true).ok()) {
         return Ok(p);
     }
-    parse_with(buf, Flavor::Vanilla, None, false).or(first)
+    let mut best = None;
+    let mut error = ParseError { msg: "no byte code found".into(), offset: 0 };
+    for &fl in &flavors {
+        for d in fl.candidates() {
+            match parse_with(buf, fl, Some(*d), false) {
+                // (the tag of a script is that of an array in other releases)
+                Ok(p) if !matches!(p.values[0], Value::Function(_) | Value::Module(_)) => {}
+                Ok(p) => {
+                    let (eval, score) = dialect_score(&p);
+                    let score = (eval, unknown_atoms(&p) == 0, score);
+                    if best.as_ref().map_or(true, |(s, _)| score > *s) {
+                        best = Some((score, p));
+                    }
+                }
+                // the one that got furthest knows the format
+                Err(e) if e.offset > error.offset => error = e,
+                Err(_) => {}
+            }
+        }
+    }
+    best.map(|(_, p)| p).ok_or(error)
+}
+
+/// Instructions that name an atom the file does not have.
+fn unknown_atoms(p: &Program) -> usize {
+    let mut n = 0;
+    for f in p.functions() {
+        let mut pc = 0;
+        while pc < f.bytecode.len() {
+            let info = f.dialect.info(f.bytecode[pc]);
+            if info.size == 0 || pc + info.size as usize > f.bytecode.len() {
+                break;
+            }
+            if takes_atom(info.fmt) {
+                let atom = rd_u32(&f.bytecode[pc + 1..], p.big_endian);
+                n += usize::from(matches!(p.atoms.resolve(atom), AtomRef::Invalid(_)));
+            }
+            pc += info.size as usize;
+        }
+    }
+    n
 }
 
 /// The best fully consistent reading of `buf` (see `parse_program_inner`).
@@ -1318,7 +1438,12 @@ fn looks_like_blob(b: &[u8]) -> bool {
     if n == 0 || n > MAX_ATOMS as u64 {
         return false;
     }
-    for _ in 0..n {
+    // the atoms of a file differ from each other, unlike what the same bytes
+    // over and over make: reading that to the end from every offset takes
+    // very long
+    let (mut seen, mut repeated) = (HashMap::new(), 0);
+    for k in 0..n {
+        let start = pos;
         let Some(v) = leb(b, &mut pos) else { return false };
         let len = (v >> 1) as usize;
         if len > MAX_STRING_LEN {
@@ -1327,6 +1452,14 @@ fn looks_like_blob(b: &[u8]) -> bool {
         pos += if v & 1 != 0 { len * 2 } else { len };
         if pos > b.len() {
             return false;
+        }
+        let atom = &b[start..pos];
+        // (their first bytes find most of the same ones)
+        if k >= 16 && seen.insert(&atom[..atom.len().min(16)], atom) == Some(atom) {
+            repeated += 1;
+            if repeated > 16 + seen.len() {
+                return false;
+            }
         }
     }
     match b[0] & !0x40 {
@@ -1482,8 +1615,92 @@ mod tests {
 
     #[test]
     fn bigdecimal() {
-        assert_eq!(bigdecimal_digits(&[0x45, 0x23, 0x01]), "12345");
-        assert_eq!(bigdecimal_digits(&[0x00]), "0");
+        assert_eq!(bigdecimal_digits(&[0x45, 0x23, 0x01], 5), "12345");
+        assert_eq!(bigdecimal_digits(&[0x34, 0x12], 4), "1234");
+        assert_eq!(bigdecimal_digits(&[0x00], 1), "0");
+    }
+
+    /// `v` as the only constant of a script, in the format of 2024 (version
+    /// 2) or 2025 (version 4).
+    fn constant(version: u8, v: &[u8]) -> PResult<Program> {
+        let tag = if version == 2 { TAG_FUNCTION_BYTECODE } else { 12 };
+        let mut bytes = vec![version, 0, tag, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0x29];
+        bytes.extend(v);
+        parse_program(&bytes, None)
+    }
+
+    fn number(version: u8, v: &[u8]) -> String {
+        match &constant(version, v).unwrap().functions()[0].cpool[0] {
+            Value::BigNum { digits, .. } => digits.clone(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn numbers_of_the_bignum_extension() {
+        // what qjsc -fbignum writes for 15m, 1234m, -1.5m and 0x1.8p0l
+        assert_eq!(number(2, &[TAG_BIG_DECIMAL, 0x14, 2, 0x15]), "15");
+        assert_eq!(number(2, &[TAG_BIG_DECIMAL, 0x1c, 4, 0x34, 0x12]), "1234");
+        assert_eq!(number(2, &[TAG_BIG_DECIMAL, 0x12, 2, 0x15]), "-15e-1");
+        assert_eq!(number(2, &[TAG_BIG_DECIMAL, 0x18, 3, 0x23, 0x01]), "123");
+        assert_eq!(number(2, &[TAG_BIG_FLOAT, 0x10, 1, 0xc0]), "0xc0p-7");
+    }
+
+    #[test]
+    fn long_big_numbers_take_no_time() {
+        // 2^999999 and 2^(2^29) in a few bytes: decimal digits take forever
+        let power = |n: u32| {
+            let mut v = vec![TAG_BIG_INT];
+            let mut e = (n + 1 + 3) << 2;
+            while e >= 0x80 {
+                v.push(e as u8 | 0x80);
+                e >>= 7;
+            }
+            v.extend([e as u8, 1, 0x80]);
+            v
+        };
+        assert_eq!(number(2, &power(999_999)), format!("0x8{}", "0".repeat(249_999)));
+        assert!(constant(2, &power((1 << 29) - 5)).is_err());
+        // a megabyte of two's complement
+        let mut v = vec![TAG_BIG_INT, 0x80, 0x80, 0x40];
+        v.resize(4 + (1 << 20), 0x11);
+        assert_eq!(number(4, &v), format!("0x{}", "1".repeat(2 << 20)));
+    }
+
+    #[test]
+    fn json_modules_count_atoms_from_one() {
+        // {"a": [1], "b": null}, as qjsc 2025-09-13 writes it before the module that imports it
+        let bytes = [5, 2, 2, b'a', 2, b'b', 8, 2, 2, 9, 1, 5, 2, 4, 1];
+        let p = parse_program(&bytes, None).unwrap();
+        let Value::Object(props) = &p.values[0] else { panic!() };
+        assert_eq!(props.iter().map(|(k, _)| p.atoms.text(*k)).collect::<Vec<_>>(), ["a", "b"]);
+        assert!(p.consistent && p.size == bytes.len());
+    }
+
+    #[test]
+    fn shared_memory_is_limited() {
+        // 64 MB each, in 14 bytes
+        let mut v = vec![9, 100];
+        for _ in 0..100 {
+            v.extend([16, 0x80, 0x80, 0x80, 0x20, 0, 0, 0, 0, 0, 0, 0, 0]);
+        }
+        assert_eq!(constant(4, &v).unwrap_err().msg, "values too large");
+    }
+
+    #[test]
+    fn what_follows_a_program_does_not_change_it() {
+        let bytes = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/04_classes.bin")).unwrap();
+        let want = crate::disasm::disasm_text(&parse_program(&bytes, None).unwrap());
+        // 'A' and 'B' are also the version byte of a big-endian file
+        for tail in ["A", "B", "AB", "A\x01\x02a", "\x02\x01\x02a", "\x05", "B\x02\x02a\x02b\x0e"] {
+            let file = [&bytes, tail.as_bytes()].concat();
+            let p = parse_program(&file, None).unwrap();
+            assert!(!p.big_endian && p.size == bytes.len(), "{tail:?}");
+            assert_eq!(crate::disasm::disasm_text(&p), want, "{tail:?}");
+            assert_eq!(p.atoms.user.len(), 10, "{tail:?}");
+            let found = scan_programs(&file, None);
+            assert!(found.len() == 1 && !found[0].program.big_endian, "{tail:?}");
+        }
     }
 
     #[test]

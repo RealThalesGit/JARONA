@@ -86,3 +86,17 @@ fn ignores_noise_and_empty_atom_tables() {
     }
     assert!(scan_programs(&dump, None).is_empty());
 }
+
+/// Bytes that look like a huge atom table from nearly every offset.
+#[test]
+fn repeated_bytes_take_no_time() {
+    let blob = read("tests/fixtures/04_classes.bin");
+    for pattern in [&[2u8, 0xff, 0x7f][..], &[2, 0x80, 0x40, 0], &[2, 0x80, 0x80, 0x40, 0, 0, 0, 0]] {
+        let mut dump = pattern.repeat(1_000_000 / pattern.len());
+        dump.extend(&blob);
+        let start = std::time::Instant::now();
+        let found = scan_programs(&dump, None);
+        assert_eq!(found.iter().map(|f| f.offset).collect::<Vec<_>>(), [dump.len() - blob.len()], "{pattern:x?}");
+        assert!(start.elapsed().as_secs() < 30, "{pattern:x?}: {:?}", start.elapsed());
+    }
+}

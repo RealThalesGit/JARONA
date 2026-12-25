@@ -1251,6 +1251,10 @@ fn reorder(
         place_finally(&contents, &next, &mut order);
     }
     let (mut out, mut at) = (Vec::new(), HashMap::new());
+    // (a loop that starts the function may have its test last)
+    if order.first() != Some(&skip(0)) {
+        out.push(jump(Op::Goto, skip(0) as u32));
+    }
     for (k, &n) in order.iter().enumerate() {
         at.insert(n as u32, out.len());
         out.extend(parts[n].code.iter().cloned());

@@ -6,6 +6,7 @@ use super::engine::*;
 use std::rc::Rc;
 
 use super::exec::Flow;
+use crate::bytecode::insn::Insn;
 use crate::bytecode::opcodes::{Era, Op};
 use crate::bytecode::Flavor;
 
@@ -33,6 +34,7 @@ struct Snapshot {
     gotos: usize,
     hoisted: usize,
     trouble: usize,
+    unlike: usize,
 }
 
 impl<'a> Eng<'a> {
@@ -51,6 +53,7 @@ impl<'a> Eng<'a> {
             gotos: self.gotos.len(),
             hoisted: self.hoisted.len(),
             trouble: self.trouble,
+            unlike: self.unlike,
         }
     }
 
@@ -68,6 +71,7 @@ impl<'a> Eng<'a> {
         self.gotos.truncate(s.gotos);
         self.hoisted.truncate(s.hoisted);
         self.trouble = s.trouble;
+        self.unlike = s.unlike;
         self.pure_array.set(None);
     }
 
@@ -208,7 +212,7 @@ impl<'a> Eng<'a> {
             self.stack_base = self.stack_base.min(st.len());
             self.settle_held(i, end, &mut held, &mut st, out);
             let mut pending = self.impure_entries(&st, &inherited);
-            let mark = out.len();
+            let mut mark = out.len();
             self.inside = false;
             self.holding = !held.is_empty();
             self.tested = match (self.code.insns[i].is_cond_jump(), i.checked_sub(1).and_then(|p| self.op_at(p))) {
@@ -232,8 +236,9 @@ impl<'a> Eng<'a> {
                 continue;
             }
             if held.is_empty() && pending.is_empty() {
-                if let Some(t) = self.block_from(i, end, st.len()) {
-                    self.labeled_block(i, t, &st, out, &mut opened);
+                let own = st.iter().filter(|v| !inherited.contains(&v.id)).count();
+                if let Some((t, pc)) = self.block_from(i, end, st.len(), own > 0) {
+                    self.labeled_block((i, t), pc, &st, out, &mut opened);
                     i = t;
                     continue;
                 }
@@ -260,9 +265,16 @@ impl<'a> Eng<'a> {
                 let below: Vec<u32> =
                     pending.iter().copied().filter(|&id| Some(id) != tested && Some(id) != test).collect();
                 self.spill_all(&below, &mut st, out);
+                mark = out.len();
             }
             if self.code.insns[i].op == Op::Catch {
                 self.spill_all(&pending, &mut st, out);
+            }
+            match self.is_outside(i, &st) {
+                // a `break` that some order may show
+                true if self.code.insns[i].op == Op::ReturnUndef => self.unlike += 1,
+                true => self.trouble += 1,
+                false => {}
             }
             let flow = match self.idiom(i, end, &mut st, out) {
                 Some(f) => f,
@@ -302,32 +314,119 @@ impl<'a> Eng<'a> {
         left
     }
 
-    /// The end of a labeled block to open at `i`: a target of `blocks`, if
-    /// the code up to it is only entered at `i`.
-    fn block_from(&self, i: usize, end: usize, height: usize) -> Option<usize> {
+    /// Does the instruction at `i` act after the statement around it is left?
+    /// Another order of the code can put there what follows the statement:
+    /// written inside it, it would come before `finally` or the end of the
+    /// iterator.
+    fn is_outside(&self, i: usize, st: &Stack) -> bool {
+        let Some(&(at, id)) = self.frames.last() else { return false };
+        if st.get(at).is_some_and(|v| v.id == id) {
+            return false;
+        }
+        // (a constant is the same on both sides, and so is `return`)
+        !matches!(
+            self.code.insns[i].op,
+            Op::Undefined
+                | Op::Null
+                | Op::PushFalse
+                | Op::PushTrue
+                | Op::PushI32
+                | Op::PushAtomValue
+                | Op::Nop
+                | Op::Goto
+                | Op::Gosub
+                | Op::Drop
+                | Op::Nip
+                | Op::NipCatch
+                | Op::Rot3r
+                | Op::Rot4l
+                | Op::Rot5l
+                | Op::Swap
+                | Op::Await
+                | Op::CloseLoc
+                | Op::IteratorClose
+                | Op::IteratorCloseReturn
+                | Op::Return
+                | Op::ReturnAsync
+        )
+    }
+
+    /// [`Self::region_exit`] for the body of a statement that keeps values on
+    /// the stack, the last of them below `above` others.
+    fn region_in(
+        &mut self,
+        (start, end): (usize, usize),
+        st: Stack,
+        above: usize,
+        exit_pc: u32,
+        out: &mut Vec<Stmt>,
+    ) -> Option<Stack> {
+        let at = st.len() - 1 - above;
+        self.frames.push((at, st[at].id));
+        let r = self.region_exit(start, end, st, exit_pc, out);
+        self.frames.pop();
+        r
+    }
+
+    /// The end of a labeled block to open at `i` and where it leads: a target
+    /// of `blocks`, if the code up to it is only entered at `i`.  `inside`:
+    /// values of the statement at `i` are on the stack, and the block may not
+    /// use them.
+    fn block_from(&self, i: usize, end: usize, height: usize, inside: bool) -> Option<(usize, u32)> {
         if self.blocks.is_empty() || self.pure_depth > 0 {
             return None;
         }
+        // a loop that starts here and goes on after the block is around it
+        let back = if self.active_loops.contains(&i) { None } else { self.find_backedge(i, end) };
         let closed = |t: usize| {
+            // the `finally` of a `try` around the block (`return` calls it),
+            // not of one in it
+            let around = |f: Option<u32>| {
+                !(i..t).any(|k| {
+                    let x = &self.code.insns[k];
+                    x.op == Op::Gosub && x.target == f && self.op_at(k + 1) == Some(Op::Throw)
+                })
+            };
             (i..t).all(|k| {
                 let x = &self.code.insns[k];
                 // (a `try` or a `finally` must not go on after it)
-                !(matches!(x.op, Op::Catch | Op::Gosub) && x.target.is_some_and(|h| self.idx(h) >= t))
-                    && self.jump_srcs[k].iter().all(|&s| s < t && (k == i || s >= i))
+                let after = x.target.is_some_and(|h| self.idx(h) >= t);
+                !(after && (x.op == Op::Catch || x.op == Op::Gosub && !around(x.target)))
+                    && (k == i || self.jump_srcs[k].iter().all(|&s| s < t && s >= i))
             })
+        };
+        // one that ends in an arm of an `if` is opened there
+        let in_arm = |t: usize| {
+            (i..t).any(|k| {
+                let to = self.code.insns[k].target.map_or(0, |u| self.idx(u));
+                // (the other arm follows the `goto` that ends the first one)
+                let first = k + 1 + usize::from(self.code.insns[k].op == Op::Goto);
+                let own = |q: usize| self.jump_srcs[q].iter().all(|&s| s > k && s < to);
+                let jumps = matches!(self.code.insns[k].op, Op::Goto | Op::IfTrue | Op::IfFalse);
+                jumps && to > t && to <= end && (first..to).all(own)
+            })
+        };
+        let uses_below = |k: usize| {
+            let depth = self.depth[k];
+            depth >= 0 && depth - stack_effect(&self.code.insns[k]).0 < height as i32
         };
         let targets = self.blocks.iter().filter(|&&pc| {
             let open = |c: &Brk| c.block && c.break_pc == Some(pc);
             !self.ctxs.iter().any(open)
         });
         targets
-            .map(|&pc| self.idx(pc))
-            .filter(|&t| {
+            // (where the region goes on, wherever that is)
+            .map(|&pc| (if self.exits.last() == Some(&(end, pc)) { end } else { self.idx(pc) }, pc))
+            .filter(|&(t, pc)| {
+                let to = self.idx(pc);
                 t > i + 1
                     && t <= end
-                    && self.depth.get(t).copied() == Some(height as i32)
-                    && self.jump_srcs.get(t).is_some_and(|s| s.iter().any(|&s| s >= i && s < t))
+                    && back.map_or(true, |b| b < t)
+                    && self.depth.get(to).copied() == Some(height as i32)
+                    && self.jump_srcs.get(to).is_some_and(|s| s.iter().any(|&s| s >= i && s < t))
                     && closed(t)
+                    && !in_arm(t)
+                    && !(inside && (i..t).any(uses_below))
             })
             .max()
     }
@@ -385,9 +484,16 @@ impl<'a> Eng<'a> {
         out.push(Stmt::Labeled("with".into(), Box::new(Stmt::Block(body))));
     }
 
-    /// `L1: { ... break L1; ... }` for the code from `i` to `t`.
-    fn labeled_block(&mut self, i: usize, t: usize, st: &Stack, out: &mut Vec<Stmt>, opened: &mut Vec<usize>) {
-        let pc = self.pc(t);
+    /// `L1: { ... break L1; ... }` for the code from `i` to `t`.  What follows
+    /// it is at `pc`.
+    fn labeled_block(
+        &mut self,
+        (i, t): (usize, usize),
+        pc: u32,
+        st: &Stack,
+        out: &mut Vec<Stmt>,
+        opened: &mut Vec<usize>,
+    ) {
         self.ctxs.push(Brk {
             block: true,
             break_pc: Some(pc),
@@ -403,7 +509,15 @@ impl<'a> Eng<'a> {
         let Some(ctx) = self.ctxs.pop() else { return };
         let label = ctx.label.filter(|_| ctx.used_label);
         // what comes before the first jump need not be in the block
-        let first = label.as_ref().and_then(|l| body.iter().position(|s| breaks_to(s, l))).unwrap_or(body.len());
+        let mut first = label.as_ref().and_then(|l| body.iter().position(|s| breaks_to(s, l))).unwrap_or(body.len());
+        // (but the variables of a `for (let ...)` that starts it)
+        if matches!(body.get(first), Some(Stmt::While(..) | Stmt::For(..))) {
+            let own = |s: &Stmt| {
+                let names = super::passes::block_names(std::slice::from_ref(s));
+                !names.is_empty() && names.iter().all(|n| self.is_renewed(n))
+            };
+            first = body[..first].iter().rposition(|s| !own(s)).map_or(0, |k| k + 1);
+        }
         let rest = body.split_off(first);
         out.append(&mut body);
         if let (Some(l), false) = (label, rest.is_empty()) {
@@ -759,7 +873,12 @@ impl<'a> Eng<'a> {
         if i + 1 == end && self.is_region_exit(t, end) {
             return Flow::Next;
         }
-        if let Some(s) = self.jump_stmt(t) {
+        // (after the end of a round, not the `continue` that skips it)
+        let round = i.checked_sub(1).filter(|k| self.rounds.contains(k)).and_then(|_| {
+            let to_next = |c: &&Brk| c.is_loop && c.cont_pc.is_some_and(|pc| self.same_target(pc, t));
+            self.ctxs.iter().rev().find(to_next)?.round_pc
+        });
+        if let Some(s) = self.jump_stmt(round.unwrap_or(t)) {
             out.push(s);
             return Flow::Stop;
         }
@@ -1124,8 +1243,15 @@ impl<'a> Eng<'a> {
                 // `if (c) { ...; if (d) continue; } y();`: the inner test goes
                 // on to `y`, past a jump that leaves the round
                 let last = self.code.insns[tix - 1].target;
-                let goes_on = last.is_some_and(|t| self.jump_stmt_peek(t))
-                    && self.jump_srcs[a].iter().any(|&s| s >= j && s + 1 < tix && self.code.insns[s].is_cond_jump());
+                let mut goes_on =
+                    self.jump_srcs[a].iter().any(|&s| s >= j && s + 1 < tix && self.code.insns[s].is_cond_jump());
+                if let Some(t) = last.filter(|t| goes_on && !self.jump_stmt_peek(*t)) {
+                    // (a labeled block that ends there may show it)
+                    if !self.wanted.contains(&t) {
+                        self.wanted.push(t);
+                    }
+                    goes_on = false;
+                }
                 if goes_on || (a..b).any(gotos) {
                     else_range = None;
                 }
@@ -1436,6 +1562,20 @@ impl<'a> Eng<'a> {
                 || (c.is_loop && c.round_pc.is_some_and(|b| self.same_target(b, t)))
                 || (c.is_loop && c.head_pc.is_some_and(|b| self.same_target(b, t)))
         })
+    }
+
+    /// Does instruction `i` take the catch offset from below the value of a
+    /// `return`?  Before 2024 a `nip` does it.
+    fn takes_catch(&self, i: usize) -> bool {
+        if self.op_at(i) != Some(Op::Nip) {
+            return matches!(self.op_at(i), Some(Op::NipCatch | Op::IteratorCloseReturn));
+        }
+        // the way out of the statements around, up to the call of `finally`,
+        // the end of the iterator or the `return` itself
+        let mut rest = self.code.insns[i..].iter().skip_while(|x| matches!(x.op, Op::Nip | Op::Await));
+        let Some(x) = rest.next() else { return false };
+        let closes = matches!(x.op, Op::Gosub | Op::IteratorCloseReturn | Op::Rot3r) || x.leaves();
+        closes || x.op == Op::Swap && rest.next().is_some_and(|x| self.prog.atoms.text(x.atom) == "return")
     }
 
     /// Does [from, to) end with `return` or `throw`, with no jump past it?
@@ -1867,6 +2007,11 @@ impl<'a> Eng<'a> {
         if self.same_target(self.pc(b + 1), t) {
             return None;
         }
+        // the end of a round of the loop around is not in this one: the jump
+        // over it is a `continue` of that loop
+        if (b + 1..ti).any(|k| self.rounds.contains(&k)) {
+            return None;
+        }
         let mut entered = false;
         for e in b + 1..ti {
             for &s in &self.jump_srcs[e] {
@@ -1891,19 +2036,41 @@ impl<'a> Eng<'a> {
     /// Returns E, where the loop with the instructions from `h` on and the
     /// body from `body` on ends, if that is later than `from`.
     fn body_past_backedge(&self, h: usize, body: usize, b: usize, from: usize, end: usize) -> Option<usize> {
+        // (in `for (let ...; TEST; UPDATE)` the update is last)
+        if body == h && self.round_end(h, b).is_some() {
+            return None;
+        }
         let insns = &self.code.insns;
+        // The last instruction of the statement that goes on at `k`.  A
+        // `return` out of a `try` or `for of` takes the catch offset from
+        // below its value: the depth is that of the loop again, but the value
+        // is still there.
+        let statement_end = |k: usize| {
+            let mut returns = false;
+            (k..end).find(|&q| {
+                returns |= self.takes_catch(q);
+                insns[q].leaves() || (!returns && self.depth.get(q + 1) == self.depth.get(h))
+            })
+        };
         let mut e = from;
         let mut handlers = 0;
         loop {
             let mut next = e;
             // jumps over the code after the back jump
-            for x in &insns[h..e] {
+            for (k, x) in insns.iter().enumerate().take(e).skip(h) {
                 let Some(t) = x.target.filter(|&t| t > x.pc) else { continue };
-                if x.op == Op::Gosub {
+                // (one that leaves the statement around the loop, a `try` or
+                // `for of`, says nothing about the end of the loop)
+                if x.op == Op::Gosub || (0..self.depth[h]).contains(&self.depth[k]) {
                     continue;
                 }
                 if x.op == Op::Catch {
-                    handlers = handlers.max(self.idx(t));
+                    let handler = self.idx(t);
+                    handlers = handlers.max(handler);
+                    // (the whole `try` is in the body)
+                    if e > from && handler >= e {
+                        next = next.max(statement_end(handler).map_or(end, |q| q + 1));
+                    }
                     continue;
                 }
                 if self.idx(t) <= e || (e < insns.len() && self.same_target(self.pc(e), t)) || self.lands_on_return(t) {
@@ -1945,13 +2112,12 @@ impl<'a> Eng<'a> {
                     _ => uses.then_some(i64::from(x.arg)),
                 };
                 if var.is_some_and(|v| own.contains(&v)) {
-                    let stop = (k..end).find(|&q| insns[q].leaves() || self.depth.get(q + 1) == self.depth.get(h));
-                    next = next.max(stop.map_or(end, |q| q + 1));
+                    next = next.max(statement_end(k).map_or(end, |q| q + 1));
                 }
             }
             // `return a ??= v`: still in the middle of an expression
             if next == e && e > from && e < end && self.depth[e] > self.depth[h] {
-                next = (e..end).find(|&q| insns[q].leaves() || self.depth[q + 1] == self.depth[h]).map_or(e, |q| q + 1);
+                next = statement_end(e).map_or(e, |q| q + 1);
             }
             if next == e {
                 break;
@@ -2192,7 +2358,9 @@ impl<'a> Eng<'a> {
             let only_backedge = self.jump_srcs.get(h).is_some_and(|v| v.iter().all(|&s| s == b || s < h));
             if !only_backedge {
                 // a `continue` jumps to the header: keep a while loop
-            } else if let Some(c) = (body_start..b).rev().find(|&k| self.code.insns[k].op == Op::CloseLoc) {
+            } else if let Some(c) =
+                (body_start..b).rev().find(|&k| self.code.insns[k].op == Op::CloseLoc && self.depth[k] >= 0)
+            {
                 if c + 1 < b {
                     cands.push(c);
                 }
@@ -2202,7 +2370,7 @@ impl<'a> Eng<'a> {
         cands.dedup();
         for u in cands {
             // the variables of the iteration end right before the update
-            let close = (u..b).rev().find(|&k| self.code.insns[k].op == Op::CloseLoc);
+            let close = (u..b).rev().find(|&k| self.code.insns[k].op == Op::CloseLoc && self.depth[k] >= 0);
             // (a `continue` goes past the end of the round)
             let after_round = |k: usize| k > 0 && self.rounds.contains(&(k - 1));
             let u = close.unwrap_or(if after_round(u) { u - 1 } else { u });
@@ -2247,9 +2415,7 @@ impl<'a> Eng<'a> {
             let t = x.target.unwrap_or(0);
             // `while (a && !b)` leaves with `lnot; if_false`: an `if_true` to
             // the exit is an `if (b) break;` that starts the body
-            let breaks = |x: &crate::bytecode::insn::Insn| {
-                x.op == Op::IfTrue && x.target.is_some_and(|t| self.same_target(t, exit_pc))
-            };
+            let breaks = |x: &Insn| x.op == Op::IfTrue && x.target.is_some_and(|t| self.same_target(t, exit_pc));
             let limit = (k..b).find(|&m| breaks(&self.code.insns[m])).unwrap_or(b);
             if limit > k && (self.same_target(t, exit_pc) || t == exit_pc) {
                 if let Some(mut s) = self.try_pure(h, k, &st) {
@@ -2318,7 +2484,7 @@ impl<'a> Eng<'a> {
             // what uses the body's own variables is no update but the end of
             // the body, so nothing `continue`s there
             let own = super::passes::bound_to_block(&body, &us);
-            if own > 0 && super::passes::has_own_continue(&body) {
+            if own > 0 && continues_loop(&body, &ctx) {
                 self.restore(snap);
                 self.uses_tmp.truncate(tmps.0);
                 self.tmp_count = tmps.1;
@@ -2369,20 +2535,23 @@ impl<'a> Eng<'a> {
     /// they become a `break` out of a labeled block around the body.
     ///
     /// QuickJS (2024-01-13) hangs on a `break label` out of a `finally`
-    /// block there: then the `continue`s repeat the condition instead.
+    /// block there: then the `continue`s repeat the condition instead.  The
+    /// condition is at `start`.
     fn continue_to_cond(
         &mut self,
         body: Vec<Stmt>,
         cond_stmts: &[Stmt],
         cond: Option<&Expr>,
+        start: u32,
         ctx: &mut Brk,
     ) -> Vec<Stmt> {
-        if cond_stmts.is_empty() || !super::passes::has_own_continue(&body) {
+        if cond_stmts.is_empty() || !continues_loop(&body, ctx) {
             return body;
         }
+        let own = ctx.label.clone();
         let mut probe = body.clone();
         let l = format!("L{}", self.label_count + 1);
-        if !super::passes::own_continue_replace(&mut probe, &Stmt::Break(Some(l)), false) {
+        if !super::passes::own_continue_replace(&mut probe, &Stmt::Break(Some(l)), own.as_deref()) {
             let l = self.new_label();
             // QuickJS 2024 treats an unqualified break in this labeled
             // block as an exit from the block. Name the loop explicitly.
@@ -2391,15 +2560,47 @@ impl<'a> Eng<'a> {
                 ctx.label.get_or_insert_with(|| self.new_label());
                 ctx.used_label = true;
             }
+            if let Some(own) = &own {
+                ctx.used_label = names_label(&probe, own) || names_label(cond_stmts, own);
+            }
             return vec![Stmt::Labeled(l, Box::new(Stmt::Block(probe)))];
         }
-        let mut again = cond_stmts.to_vec();
-        if let Some(c) = cond {
-            again.push(Stmt::If(negate(c.clone()), vec![Stmt::Break(None)], None));
+        // (in a nested loop or `switch`, only the label leads to this one)
+        let mut nested = own.as_ref().is_some_and(|l| super::passes::continues_to(&body, l));
+        super::passes::visit_nested(&body, &mut |s| nested |= matches!(s, Stmt::Switch(..)));
+        let own = nested.then(|| {
+            ctx.used_label = true;
+            ctx.label.get_or_insert_with(|| self.new_label()).clone()
+        });
+        // (before the `finally` of a statement around the `continue`, or in
+        // reach of its `catch`)
+        let ctx = &*ctx;
+        let mut early = false;
+        super::passes::visit_nested(&body, &mut |s| {
+            early |= match s {
+                Stmt::Try(b, c, f) => {
+                    let c = c.as_ref().filter(|_| f.is_some());
+                    continues_loop(b, ctx) || c.is_some_and(|c| continues_loop(&c.1, ctx))
+                }
+                Stmt::ForOf(_, _, b, _) => own.as_ref().is_some_and(|l| super::passes::continues_to(b, l)),
+                _ => false,
+            }
+        });
+        if early {
+            self.trouble += 1;
+            // (a labeled block may show it)
+            self.wanted.push(start);
         }
-        again.push(Stmt::Continue(None));
+        let mut again = cond_stmts.to_vec();
+        if let Some(l) = &own {
+            label_breaks(&mut again, l);
+        }
+        if let Some(c) = cond {
+            again.push(Stmt::If(negate(c.clone()), vec![Stmt::Break(own.clone())], None));
+        }
+        again.push(Stmt::Continue(own.clone()));
         let mut body = body;
-        super::passes::own_continue_replace(&mut body, &Stmt::Block(again), false);
+        super::passes::own_continue_replace(&mut body, &Stmt::Block(again), own.as_deref());
         body
     }
 
@@ -2651,6 +2852,7 @@ impl<'a> Eng<'a> {
             (cond_stmts, cond, ctx) = (cstmts, cnd, cx);
             break;
         }
+        let start = self.pc(c);
         if cond.is_none()
             && !cond_stmts.iter().any(|s| !matches!(s, Stmt::Comment(_)))
             && self.code.insns[b].op != Op::Goto
@@ -2706,13 +2908,13 @@ impl<'a> Eng<'a> {
                 Stmt::DoWhile(body, Expr::Seq(v))
             }
             Some(cnd) => {
-                let mut body = self.continue_to_cond(body, &cond_stmts, Some(&cnd), &mut ctx);
+                let mut body = self.continue_to_cond(body, &cond_stmts, Some(&cnd), start, &mut ctx);
                 body.extend(cond_stmts);
                 body.push(Stmt::If(negate(cnd), vec![Stmt::Break(None)], None));
                 Stmt::While(Expr::Bool(true), body)
             }
             None => {
-                let mut body = self.continue_to_cond(body, &cond_stmts, None, &mut ctx);
+                let mut body = self.continue_to_cond(body, &cond_stmts, None, start, &mut ctx);
                 super::passes::head_continues(&mut body, true, own.as_deref());
                 body.extend(cond_stmts);
                 Stmt::While(Expr::Bool(true), body)
@@ -2787,7 +2989,7 @@ impl<'a> Eng<'a> {
         });
         let mut body = Vec::new();
         self.active_loops.push(i + 2);
-        let _ = self.region_exit(i + 2, ni, body_st, next_pc, &mut body);
+        let _ = self.region_in((i + 2, ni), body_st, 1, next_pc, &mut body);
         self.active_loops.pop();
         let ctx = self.ctxs.pop().unwrap();
         let binding = self.loop_bind[slot]
@@ -2803,8 +3005,12 @@ impl<'a> Eng<'a> {
     ///   nip_catch; nip; swap; get_field2 return; dup; is_undefined_or_null;
     ///   if_true A; call_method 0; iterator_check_object; await; goto B;
     ///   A: drop; B: drop
-    /// The value stays on the stack.
+    /// The value stays on the stack.  Early releases of 2020 have one
+    /// instruction for it:
+    ///   iterator_close_return; async_iterator_close; if_true A; await; A: drop
     fn return_from_loop(&mut self, i: usize, st: &mut Stack) -> Option<Flow> {
+        let early = [Op::IteratorCloseReturn, Op::AsyncIteratorClose, Op::IfTrue, Op::Await, Op::Drop];
+        let early = early.iter().enumerate().all(|(k, op)| self.op_at(i + k) == Some(*op)).then_some(early.len());
         let first: &[Op] = match self.op_at(i)? {
             Op::NipCatch => &[Op::NipCatch, Op::Nip, Op::Swap],
             // (up to 2023)
@@ -2823,10 +3029,9 @@ impl<'a> Eng<'a> {
             Op::Drop,
         ];
         let same = first.iter().chain(&rest).enumerate().all(|(k, op)| self.op_at(i + k) == Some(*op));
-        let get = self.insn(i + first.len())?;
-        if !same || self.prog.atoms.text(get.atom) != "return" {
-            return None;
-        }
+        let named = |x: &Insn| self.prog.atoms.text(x.atom) == "return";
+        let later = (same && self.insn(i + first.len()).is_some_and(named)).then_some(first.len() + rest.len());
+        let len = early.or(later)?;
         let v = self.pop(st);
         while let Some(x) = st.pop() {
             if matches!(self.mk_of(&x.e), Some(Mk::CatchOffset)) {
@@ -2835,7 +3040,7 @@ impl<'a> Eng<'a> {
         }
         st.truncate(st.len().saturating_sub(2));
         st.push(v);
-        Some(Flow::Goto(i + first.len() + rest.len()))
+        Some(Flow::Goto(i + len))
     }
 
     // ---------------------------------------------------------- idioms --
@@ -2872,7 +3077,7 @@ impl<'a> Eng<'a> {
 
     /// `dup; fclosure; set_home_object; call_method 0` on a class: static
     /// field initialiser.
-    fn static_init_call(&mut self, ins: &crate::bytecode::insn::Insn, st: &mut Stack) -> Option<Flow> {
+    fn static_init_call(&mut self, ins: &Insn, st: &mut Stack) -> Option<Flow> {
         if ins.arg != 0 || st.len() < 2 {
             return None;
         }
@@ -2930,7 +3135,7 @@ impl<'a> Eng<'a> {
     /// Rest element of an array pattern:
     /// `array_from 0; push_0; L: for_of_next k; if_true E; define_array_el; inc; goto L; E: drop; drop`
     fn array_rest(&mut self, i: usize, st: &mut Stack) -> Option<Flow> {
-        let ops: Vec<&crate::bytecode::insn::Insn> = (i + 1..i + 10).filter_map(|k| self.insn(k)).collect();
+        let ops: Vec<&Insn> = (i + 1..i + 10).filter_map(|k| self.insn(k)).collect();
         if ops.len() < 9 {
             return None;
         }
@@ -2974,12 +3179,14 @@ impl<'a> Eng<'a> {
         let k = (i + 5..self.code.insns.len()).find(|&k| self.code.insns[k].op == Op::IfTrue)?;
         let ln = self.idx(self.code.insns[k].target?);
         let tail: Vec<Op> = (ln..ln + 4).filter_map(|k| self.op_at(k)).collect();
-        if tail != [Op::GetField, Op::Nip, Op::Nip, Op::Nip] {
+        // (early releases of 2020 have the value there already)
+        let skip = usize::from(tail.first() == Some(&Op::GetField));
+        if tail.get(skip..skip + 3) != Some(&[Op::Nip; 3]) {
             return None;
         }
         let v = self.popx(st);
         self.push(st, Expr::Yield(Some(Box::new(v)), true));
-        Some(Flow::Goto(ln + 4))
+        Some(Flow::Goto(ln + skip + 3))
     }
 
     // ---------------------------------------------------------- switch --
@@ -3337,6 +3544,7 @@ impl<'a> Eng<'a> {
         }
         // the finally block ends with `ret`
         let mut fin_end = None;
+        let mut returns = false;
         // does it end with `break` or the like?
         let mut leaves = false;
         let mut try_end = end_idx;
@@ -3349,6 +3557,7 @@ impl<'a> Eng<'a> {
                 .find(|&k| self.code.insns[k].op == Op::Ret && self.depth[k] == d);
             match r {
                 Some(r) => {
+                    returns = true;
                     fin_end = Some(r);
                     try_end = try_end.max(r + 1);
                 }
@@ -3359,7 +3568,12 @@ impl<'a> Eng<'a> {
                     // (past the region: the handlers of a loop's last try)
                     let lim = if fa >= end { self.code.insns.len() } else { end };
                     let stop = (fa + 1..lim).find(|&k| self.jump_srcs[k].iter().any(|&s| s < fa)).unwrap_or(lim);
-                    let stop = self.finally_leaves(fa, stop, st.len()).unwrap_or(stop);
+                    let done = lc.checked_sub(1).filter(|&g| self.op_at(g) == Some(Op::Goto) && self.depth[g] >= 0);
+                    let done = done.and_then(|g| self.insn(g)?.target).map(|t| self.idx(t));
+                    let next = self.finally_leaves(fa, stop, st.len());
+                    // (what is before the end of the `try` block belongs to
+                    // the `finally` block: it was copied there)
+                    let stop = next.filter(|&k| k == stop || done != Some(stop)).unwrap_or(stop);
                     fin_end = Some(stop);
                     try_end = try_end.max(stop);
                 }
@@ -3389,27 +3603,12 @@ impl<'a> Eng<'a> {
         } else {
             self.pc(try_end)
         };
-        // what follows is after `finally`, not in the block: there is only a
-        // jump to it there
-        if let Some(fa) = finally_at.map(|k| self.pc(k)) {
-            let code = &self.code.insns[i..end_idx.max(i)];
-            let more = |k: usize| {
-                let called = code[k].op == Op::Gosub && code[k].target == Some(fa);
-                let next = code[k + 1..].iter().find(|x| !matches!(x.op, Op::CloseLoc | Op::Nop));
-                // (`throw` and `return` keep the value on the stack)
-                let mut after = code[k + 1..].iter().filter(|x| !matches!(x.op, Op::CloseLoc | Op::Nop)).skip(1);
-                called && next.is_some_and(|x| x.op == Op::Drop) && after.next().is_some_and(|x| x.op != Op::Goto)
-            };
-            if (0..code.len()).any(more) {
-                self.trouble += 1;
-            }
-        }
         // try block
         let mut body_st = st.clone();
         let m = self.mk(Mk::CatchOffset);
         self.push(&mut body_st, m);
         let mut body = Vec::new();
-        let after_body = self.region_exit(i + 1, lc, body_st, lend_pc, &mut body);
+        let after_body = self.region_in((i + 1, lc), body_st, 0, lend_pc, &mut body);
         // catch clause
         let mut catch = None;
         let mut after_catch = None;
@@ -3447,7 +3646,7 @@ impl<'a> Eng<'a> {
             let mut cst2 = bs.unwrap_or_else(|| st.clone());
             let m = self.mk(Mk::CatchOffset);
             self.push(&mut cst2, m);
-            after_catch = self.region_exit(c2 + 1, h2, cst2, lend_pc, &mut cbody);
+            after_catch = self.region_in((c2 + 1, h2), cst2, 0, lend_pc, &mut cbody);
             catch = Some((param, cbody));
         }
         // finally
@@ -3463,11 +3662,22 @@ impl<'a> Eng<'a> {
                 self.push(&mut fst, m);
             }
             let mut fbody = Vec::new();
-            let falls = self.region(fa, fe, fst, &mut fbody).is_some();
+            let height = fst.len();
+            let after = self.region(fa, fe, fst, &mut fbody);
+            let falls = after.is_some();
             // it never completes normally: what looks like that is a jump
-            leaves = falls && self.op_at(fe) != Some(Op::Ret);
+            // (a `ret` there can be that of a `finally` around this one)
+            leaves = falls && !returns;
             if leaves {
-                let stmt = self.jump_stmt(self.pc(fe)).unwrap_or_else(|| {
+                // (`return_undef` may leave values)
+                let mut left = after.unwrap_or_default();
+                let mut left = left.split_off(height.min(left.len()));
+                self.cur = fe;
+                self.flush_stack(&mut left, &mut fbody);
+                // (only jumps lead to the end of a region after a `goto`)
+                let exit = self.exits.last().filter(|x| x.0 == fe && self.op_at(fe - 1) == Some(Op::Goto));
+                let to = exit.map_or_else(|| self.pc(fe), |x| x.1);
+                let stmt = self.jump_stmt(to).unwrap_or_else(|| {
                     let l = self.new_label();
                     label = Some(l.clone());
                     Stmt::Break(Some(l))
@@ -3509,10 +3719,13 @@ impl<'a> Eng<'a> {
             (from + 1..=stop).find(|&k| self.op_at(k - 1) == Some(Op::Drop) && self.depth.get(k) == Some(&height))?;
         // not with a jump, which says where it goes, nor when it leaves a
         // statement around too
-        match self.code.insns[k..stop].iter().position(|x| x.op != Op::Drop) {
-            Some(0) if self.op_at(k) == Some(Op::Goto) || self.code.insns[k].leaves() => return None,
-            Some(0) | None => {}
-            Some(_) => return None,
+        let mut rest = self.code.insns[k..stop].iter().map(|x| x.op);
+        if matches!(self.op_at(k), Some(Op::Goto)) || self.insn(k).is_some_and(|x| x.leaves()) {
+            return None;
+        }
+        let more = rest.find(|op| !matches!(op, Op::CloseLoc | Op::Nop));
+        if more == Some(Op::Drop) && rest.any(|op| op != Op::Drop) {
+            return None;
         }
         let inside = |s: &usize| (from..k).contains(s);
         (!(k + 1..self.code.insns.len()).any(|t| self.jump_srcs[t].iter().any(inside))).then_some(k)
@@ -3551,6 +3764,21 @@ fn has_effects(stmts: &[Stmt]) -> bool {
         Stmt::Decl(_, ds) => ds.iter().any(|(_, init)| init.is_some()),
         _ => true,
     })
+}
+
+/// Does a `continue` in `body` lead to the next round of the loop `ctx`?
+fn continues_loop(body: &[Stmt], ctx: &Brk) -> bool {
+    super::passes::has_own_continue(body)
+        || ctx.label.as_ref().is_some_and(|l| ctx.used_label && super::passes::continues_to(body, l))
+}
+
+/// Does a jump in `body` name the label?
+fn names_label(body: &[Stmt], label: &str) -> bool {
+    let mut found = false;
+    super::passes::visit_nested(body, &mut |s| {
+        found |= matches!(s, Stmt::Break(Some(l)) | Stmt::Continue(Some(l)) if l.ends_with(label));
+    });
+    found
 }
 
 /// Is there a `break label` in `s`?

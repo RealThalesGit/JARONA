@@ -57,6 +57,29 @@ enum Step {
 /// names.)
 const STORES: [&str; 6] = ["put_loc", "put_arg", "put_var_ref", "set_loc", "set_arg", "set_var_ref"];
 
+/// The end of a function, with `return;` or without one.
+const NO_VALUE: &str = "the end, without a value";
+
+/// What can come between leaving a `try` or a `for of` and the `return`.
+const CLOSING: [&str; 16] = [
+    "gosub",
+    "nip",
+    "rot3r",
+    "undefined",
+    "iterator_close",
+    "async_iterator_close",
+    "swap",
+    "get_field2",
+    "dup",
+    "is_undefined_or_null",
+    "if_true",
+    "call_method",
+    "iterator_check_object",
+    "await",
+    "goto",
+    "drop",
+];
+
 #[derive(PartialEq)]
 enum Made {
     Constant,
@@ -103,7 +126,7 @@ impl Steps<'_> {
         // `typeof x == "function"` has an instruction
         let is_type = code.iter().rev().take(2).any(|i| i.op == Op::Typeof);
         let near: Vec<&Insn> = code[k.saturating_sub(100)..].iter().collect();
-        let (less, more) = if constant_left(&near) { ("`>`", "`<`") } else { ("`<`", "`>`") };
+        let (less, more) = if constant_left(&near, self.code.insns[k].pc) { ("`>`", "`<`") } else { ("`<`", "`>`") };
         match self.name(k) {
             "strict_eq" | "eq" if is_type => (OTHER, false),
             "strict_neq" | "neq" if is_type => (OTHER, true),
@@ -154,6 +177,30 @@ impl Steps<'_> {
         }
     }
 
+    /// Where the value that the `return` at `k` gives back is made: before the
+    /// `finally` blocks run and the iterators of `for of` are closed.
+    fn returned(&self, k: usize) -> Option<usize> {
+        let mut k = k;
+        while k > 0 {
+            let leaves_block = |k: &usize| matches!(self.name(*k), "nip_catch" | "iterator_close_return");
+            let closes = |k: &usize| CLOSING.contains(&self.name(*k));
+            if let Some(at) = (0..k).rev().take_while(|k| leaves_block(k) || closes(k)).find(leaves_block) {
+                k = at;
+            } else if matches!(self.name(k - 1), "gosub" | "nip" | "await") {
+                k -= 1;
+            } else {
+                break;
+            }
+        }
+        k.checked_sub(1)
+    }
+
+    /// `undefined`, or `void 0`
+    fn is_undefined(&self, k: usize) -> bool {
+        let i = &self.code.insns[k];
+        i.op == Op::Undefined || self.name(k) == "get_var" && self.prog.atoms.text(i.atom) == "undefined"
+    }
+
     fn at(&self, k: usize) -> Step {
         let i = &self.code.insns[k];
         let then = |what: &str| Step::Then(what.into());
@@ -178,8 +225,14 @@ impl Steps<'_> {
             Op::Await => then("`await`"),
             Op::Yield => then("`yield`"),
             Op::Throw => Step::End("`throw`".into()),
-            Op::Return => {
-                Step::End(if before == Made::Constant { "the end, with a constant" } else { "the end" }.into())
+            Op::ReturnUndef => Step::End(NO_VALUE.into()),
+            Op::Return | Op::ReturnAsync => {
+                let end = match self.returned(k) {
+                    Some(k) if self.is_undefined(k) => NO_VALUE,
+                    Some(k) if self.value(k) == Made::Constant => "the end, with a constant",
+                    _ => "the end",
+                };
+                Step::End(end.into())
             }
             _ if i.leaves() || i.op == Op::Ret => Step::End("the end".into()),
             _ => match self.name(k) {

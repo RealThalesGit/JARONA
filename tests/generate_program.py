@@ -153,6 +153,8 @@ class G:
         body = self.block(0, self.r.randrange(4, 9))
         return ('var a = 1, b = 2, c = 3, d = 0;\nvar o = { x: 1, y: "q", w: { v: 5 } };\n'
                 'var arr = [3, 4, 5];\nvar out = [];\n'
+                # (the text of a function is never the same)
+                'Function.prototype.toString = () => "function";\n'
                 'function main() {\n%s\n}\n'
                 'try { main(); } catch (e) { out.push("top", String(e)); }\n'
                 'print(JSON.stringify(out), a, b, c, d, JSON.stringify(o), arr.join());\n' % body)

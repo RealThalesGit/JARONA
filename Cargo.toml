@@ -1,6 +1,6 @@
 [package]
 name = "jarona"
-version = "7.8.0"
+version = "8.0.0"
 edition = "2021"
 description = "Standalone QuickJS bytecode disassembler and decompiler"
 license-file = "LICENSE"

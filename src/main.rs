@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 use std::ffi::OsString;
-use std::io::Write;
+use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -186,13 +186,20 @@ fn run(mut cli: Cli) -> Result<(), String> {
     }
     let path = cli.input();
     let meta = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    if meta.len() == 0 {
-        return Err(format!("{}: empty file", path.display()));
+    let most = if cli.scan || cli.heap { MAX_SCAN_SIZE } else { MAX_FILE_SIZE };
+    // (a pipe does not tell its size)
+    let mut file = Vec::new();
+    if meta.len() <= most {
+        std::fs::File::open(path)
+            .and_then(|f| f.take(most + 1).read_to_end(&mut file))
+            .map_err(|e| format!("{}: {e}", path.display()))?;
     }
-    if meta.len() > if cli.scan || cli.heap { MAX_SCAN_SIZE } else { MAX_FILE_SIZE } {
+    if meta.len().max(file.len() as u64) > most {
         return Err(format!("{}: file too large", path.display()));
     }
-    let mut file = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if file.is_empty() {
+        return Err(format!("{}: empty file", path.display()));
+    }
 
     let force = if cli.vanilla {
         Some(Flavor::Vanilla)
@@ -337,6 +344,15 @@ fn run(mut cli: Cli) -> Result<(), String> {
             }
         );
     }
+    let rest = &payload[prog.size.min(payload.len())..];
+    if rest.iter().any(|&b| b != 0) {
+        eprintln!(
+            "warning: the last {} bytes, from offset {}, are not byte code that can be read (cut or damaged file, or \
+             other data): the output is without them",
+            rest.len(),
+            prog.size
+        );
+    }
     if prog.unclear_typeof {
         eprintln!(
             "warning: this file may come from QuickJS 2020-09-06 or 2020-07-05, and nothing in it tells which: \
@@ -436,11 +452,19 @@ fn write_output(cli: &Cli, out: &str) -> Result<(), String> {
         Some(p) => std::fs::write(p, out).map_err(|e| format!("{}: {e}", p.display()))?,
         None => {
             let mut so = std::io::stdout().lock();
-            // A closed pipe (e.g. `| head`) is not an error worth reporting.
-            let _ = so.write_all(out.as_bytes()).and_then(|_| so.flush());
+            match so.write_all(out.as_bytes()).and_then(|_| so.flush()) {
+                // A closed pipe (e.g. `| head`) is not an error worth reporting.
+                Err(e) if e.kind() != ErrorKind::BrokenPipe => return Err(format!("standard output: {e}")),
+                _ => {}
+            }
         }
     }
     Ok(())
+}
+
+/// A name from the input, for the comment that goes before a script.
+fn in_comment(name: &str) -> String {
+    name.replace("*/", "*_").replace(char::is_control, "_")
 }
 
 /// `--scan`: every program found in the input.
@@ -458,7 +482,7 @@ fn scan(cli: &Cli, file: &[u8], force: Option<Flavor>) -> Result<(), String> {
             .iter()
             .find_map(|f| f.debug.as_ref().map(|d| prog.atoms.text(d.filename)))
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "?".into());
+            .map_or("?".into(), |s| in_comment(&s));
         let dialect = funcs.first().map_or("?", |f| f.dialect.name());
         let summary = format!(
             "#{n} at 0x{:x}: {} bytes, source {file_name}, atoms {}, opcodes {dialect}, {} functions",
@@ -487,13 +511,7 @@ fn scan(cli: &Cli, file: &[u8], force: Option<Flavor>) -> Result<(), String> {
             eprint!("{}", disasm::stats(prog));
         }
     }
-    match &cli.output {
-        Some(p) => std::fs::write(p, out).map_err(|e| format!("{}: {e}", p.display()))?,
-        None => {
-            let mut so = std::io::stdout().lock();
-            let _ = so.write_all(out.as_bytes()).and_then(|_| so.flush());
-        }
-    }
+    write_output(cli, &out)?;
     if found.is_empty() {
         return Err("no byte code found".into());
     }
@@ -742,7 +760,7 @@ fn heap_text(cli: &Cli, mut scan: bytecode::heap::Scan, added: bool) -> (String,
     for (n, r) in scan.programs.iter_mut().enumerate() {
         let prog = &mut r.program;
         let funcs = prog.functions().len() - usize::from(!r.complete);
-        let name = if r.file.is_empty() { "?" } else { &r.file };
+        let name = if r.file.is_empty() { "?".into() } else { in_comment(&r.file) };
         let dialect = prog.functions().first().map_or("?", |f| f.dialect.name());
         let summary = format!(
             "#{n} at 0x{:x}: source {name}, atoms {}, opcodes {dialect}, {funcs} functions{}",

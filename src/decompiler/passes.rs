@@ -317,6 +317,59 @@ pub(super) fn block_names(body: &[Stmt]) -> HashSet<String> {
     names
 }
 
+/// Those of the variables `locals` that are used outside the block that
+/// declares them (a copy of the code in another order can leave that out).
+/// Functions in `body` may have variables of the same name.
+pub fn used_outside<'a>(body: &[Stmt], locals: &HashSet<&'a String>) -> Vec<&'a String> {
+    type Uses<'a> = HashMap<&'a String, usize>;
+    fn count<'a>(body: &[Stmt], names: &HashSet<&'a String>, uses: &mut Uses<'a>) {
+        visit_stmts(body, &mut |e| {
+            if let Expr::Id(n) = e {
+                if let Some(n) = names.get(n) {
+                    *uses.entry(n).or_default() += 1;
+                }
+            }
+        });
+    }
+    /// `scope`: the lists of statements that make one block.
+    fn go<'a>(scope: &[&[Stmt]], left: &HashSet<&'a String>, seen: &mut Uses<'a>) {
+        let names: HashSet<String> = scope.iter().flat_map(|b| block_names(b)).collect();
+        let (own, left): (HashSet<_>, HashSet<_>) = left.iter().partition(|n| names.contains(n.as_str()));
+        for b in scope.iter().filter(|_| !own.is_empty()) {
+            count(b, &own, seen);
+        }
+        for s in scope.iter().flat_map(|b| b.iter()) {
+            let mut s = s;
+            while let Stmt::Labeled(_, x) = s {
+                s = x;
+            }
+            match s {
+                Stmt::If(_, a, b) => {
+                    go(&[a], &left, seen);
+                    go(&[b.as_deref().unwrap_or_default()], &left, seen);
+                }
+                Stmt::While(_, b)
+                | Stmt::DoWhile(b, _)
+                | Stmt::For(_, _, _, b)
+                | Stmt::ForIn(_, _, b)
+                | Stmt::ForOf(_, _, b, _)
+                | Stmt::Block(b) => go(&[b], &left, seen),
+                Stmt::Switch(_, cases) => go(&cases.iter().map(|c| &c.body[..]).collect::<Vec<_>>(), &left, seen),
+                Stmt::Try(b, c, f) => {
+                    go(&[b], &left, seen);
+                    go(&[c.as_ref().map_or(&[], |c| &c.1[..])], &left, seen);
+                    go(&[f.as_deref().unwrap_or_default()], &left, seen);
+                }
+                _ => {}
+            }
+        }
+    }
+    let (mut all, mut seen) = (Uses::new(), Uses::new());
+    go(&[body], locals, &mut seen);
+    count(body, &seen.keys().copied().collect(), &mut all);
+    all.into_iter().filter(|(n, uses)| seen.get(n) != Some(uses)).map(|(n, _)| n).collect()
+}
+
 /// How many of the statements `next`, up to the last that uses a name
 /// declared in the block `body`, must stay in that block.
 pub fn bound_to_block(body: &[Stmt], next: &[Stmt]) -> usize {
@@ -1128,7 +1181,7 @@ fn own_continue_ends(body: &mut [Stmt], end: &Stmt, f: &mut dyn FnMut(&mut Stmt)
     }
 }
 
-fn continues_to(body: &[Stmt], label: &str) -> bool {
+pub fn continues_to(body: &[Stmt], label: &str) -> bool {
     let mut found = false;
     walk_blocks_mut(&mut body.to_vec(), &mut |b| {
         found |= b.iter().any(|s| matches!(s, Stmt::Continue(Some(l)) if l.trim_start_matches(ROUND_END) == label));
@@ -1247,49 +1300,48 @@ fn is_own(label: &Option<String>) -> bool {
     label.as_ref().map_or(true, |l| l == OWN_CONTINUE)
 }
 
-/// Replace the `continue`s of `body` that target the loop owning it with
-/// `by`.  Returns whether one was inside a `finally` block.
-pub fn own_continue_replace(body: &mut [Stmt], by: &Stmt, in_finally: bool) -> bool {
-    let mut fin = false;
-    for s in body.iter_mut() {
-        match s {
-            Stmt::Continue(l) if is_own(l) => {
-                *s = by.clone();
-                fin |= in_finally;
-            }
-            Stmt::If(_, a, b) => {
-                fin |= own_continue_replace(a, by, in_finally);
-                if let Some(b) = b {
-                    fin |= own_continue_replace(b, by, in_finally);
+/// Replace the `continue`s of `body` that target the loop owning it, which
+/// has the label `own`, with `by`.  Returns whether one was inside a
+/// `finally` block.
+pub fn own_continue_replace(body: &mut [Stmt], by: &Stmt, own: Option<&str>) -> bool {
+    /// `inner`: in another loop, where only the label leads to this one.
+    fn go(body: &mut [Stmt], by: &Stmt, own: Option<&str>, inner: bool, in_finally: bool) -> bool {
+        let mut fin = false;
+        for s in body.iter_mut() {
+            match s {
+                Stmt::Continue(l) if (!inner && is_own(l)) || (l.is_some() && l.as_deref() == own) => {
+                    *s = by.clone();
+                    fin |= in_finally;
                 }
-            }
-            Stmt::Block(b) => fin |= own_continue_replace(b, by, in_finally),
-            Stmt::Labeled(_, x) => {
-                if !matches!(
-                    **x,
-                    Stmt::While(..) | Stmt::DoWhile(..) | Stmt::For(..) | Stmt::ForIn(..) | Stmt::ForOf(..)
-                ) {
-                    fin |= own_continue_replace(std::slice::from_mut(&mut **x), by, in_finally);
+                Stmt::If(_, a, b) => {
+                    fin |= go(a, by, own, inner, in_finally);
+                    fin |= go(b.as_deref_mut().unwrap_or_default(), by, own, inner, in_finally);
                 }
-            }
-            Stmt::Switch(_, cases) => {
-                for c in cases {
-                    fin |= own_continue_replace(&mut c.body, by, in_finally);
+                Stmt::While(_, b)
+                | Stmt::DoWhile(b, _)
+                | Stmt::For(_, _, _, b)
+                | Stmt::ForIn(_, _, b)
+                | Stmt::ForOf(_, _, b, _) => fin |= go(b, by, own, true, in_finally),
+                Stmt::Block(b) => fin |= go(b, by, own, inner, in_finally),
+                Stmt::Labeled(_, x) => fin |= go(std::slice::from_mut(&mut **x), by, own, inner, in_finally),
+                Stmt::Switch(_, cases) => {
+                    for c in cases {
+                        fin |= go(&mut c.body, by, own, inner, in_finally);
+                    }
                 }
-            }
-            Stmt::Try(b, c, f) => {
-                fin |= own_continue_replace(b, by, in_finally);
-                if let Some((_, cb)) = c {
-                    fin |= own_continue_replace(cb, by, in_finally);
+                Stmt::Try(b, c, f) => {
+                    fin |= go(b, by, own, inner, in_finally);
+                    if let Some((_, cb)) = c {
+                        fin |= go(cb, by, own, inner, in_finally);
+                    }
+                    fin |= go(f.as_deref_mut().unwrap_or_default(), by, own, inner, true);
                 }
-                if let Some(f) = f {
-                    fin |= own_continue_replace(f, by, true);
-                }
+                _ => {}
             }
-            _ => {}
         }
+        fin
     }
-    fin
+    go(body, by, own, false, false)
 }
 
 /// Does `body` hold a `continue` to a do-while loop's header (see
@@ -1667,11 +1719,12 @@ fn prefix_updates(body: &mut [Stmt]) {
     }
 }
 
-/// Remove empty statements and placeholders.
-fn cleanup(body: &mut Vec<Stmt>) {
+/// Remove empty statements and placeholders.  `waits`: `return undefined` waits
+/// for its value and `return` does not (in an asynchronous generator).
+fn cleanup(body: &mut Vec<Stmt>, waits: bool) {
     body.retain(|s| !matches!(s, Stmt::Expr(Expr::Undefined) | Stmt::Expr(Expr::Internal(_))));
     for s in body.iter_mut() {
-        if matches!(s, Stmt::Return(Some(Expr::Undefined))) {
+        if !waits && matches!(s, Stmt::Return(Some(Expr::Undefined))) {
             *s = Stmt::Return(None);
         }
     }
@@ -1892,6 +1945,7 @@ pub fn function_body(eng: &mut Eng, params: &mut [Param], body: &mut Vec<Stmt>) 
     }
     fold_temporaries(&mut eng.uses_tmp, &eng.copies, body);
     let mut vars = Vec::new();
+    let waits = eng.f.flags.func_kind == 3;
     walk_blocks_mut(body, &mut |b| {
         effect_statements(b);
         drop_dead_branches(b, &mut vars);
@@ -1899,7 +1953,7 @@ pub fn function_body(eng: &mut Eng, params: &mut [Param], body: &mut Vec<Stmt>) 
     strip_tail_return(body);
     walk_blocks_mut(body, &mut |b| {
         continue_to_else(b);
-        cleanup(b);
+        cleanup(b, waits);
         tests_first(b);
         form_for_loops(b, &mergeable, &rounds);
         renewed_loops(b, &rounds);
@@ -1915,6 +1969,7 @@ pub fn function_body(eng: &mut Eng, params: &mut [Param], body: &mut Vec<Stmt>) 
         }
     });
     eng.label_count = labels;
+    walk_blocks_mut(body, &mut |b| b.iter_mut().for_each(own_label));
     // (the passes of an enclosing block still change the inner ones)
     walk_blocks_mut(body, &mut |b| {
         unreached_jumps(b);
@@ -1977,6 +2032,48 @@ pub fn function_body(eng: &mut Eng, params: &mut [Param], body: &mut Vec<Stmt>) 
     if !vars.is_empty() {
         let bare = vars.into_iter().map(|n| (Pattern::Target(Box::new(Expr::Id(n))), None)).collect();
         body.insert(0, Stmt::Decl(DeclKind::Var, bare));
+    }
+}
+
+/// `L1: switch (x) { ... break L1; ... }` -> without the label, if every use
+/// of it is a `break` of the loop or `switch` itself.
+fn own_label(s: &mut Stmt) {
+    fn breaks<'a>(body: &'a mut [Stmt], label: &str, own: &mut Vec<&'a mut Option<String>>) {
+        for s in body {
+            match s {
+                Stmt::Break(l) if l.as_deref() == Some(label) => own.push(l),
+                Stmt::If(_, a, b) => {
+                    breaks(a, label, own);
+                    breaks(b.as_deref_mut().unwrap_or_default(), label, own);
+                }
+                Stmt::Block(b) => breaks(b, label, own),
+                Stmt::Try(b, c, f) => {
+                    breaks(b, label, own);
+                    breaks(c.as_mut().map(|c| &mut c.1[..]).unwrap_or_default(), label, own);
+                    breaks(f.as_deref_mut().unwrap_or_default(), label, own);
+                }
+                _ => {}
+            }
+        }
+    }
+    let Stmt::Labeled(label, inner) = s else { return };
+    let mut uses = 0;
+    visit_nested(std::slice::from_ref(&**inner), &mut |s| {
+        uses += usize::from(matches!(s, Stmt::Break(Some(l)) | Stmt::Continue(Some(l)) if l.ends_with(&*label)));
+    });
+    let mut own = Vec::new();
+    match &mut **inner {
+        Stmt::Switch(_, cases) => cases.iter_mut().for_each(|c| breaks(&mut c.body, label, &mut own)),
+        Stmt::While(_, b)
+        | Stmt::DoWhile(b, _)
+        | Stmt::For(_, _, _, b)
+        | Stmt::ForIn(_, _, b)
+        | Stmt::ForOf(_, _, b, _) => breaks(b, label, &mut own),
+        _ => return,
+    }
+    if own.len() == uses {
+        own.into_iter().for_each(|l| *l = None);
+        *s = std::mem::replace(&mut **inner, Stmt::Block(Vec::new()));
     }
 }
 
@@ -2079,10 +2176,20 @@ fn fold_temporaries(tmps: &mut Vec<String>, copies: &[(String, Expr)], body: &mu
     });
 }
 
-/// Puts an expression in place of a name.
+/// Puts an expression in place of a temporary, which functions inside may
+/// have another of.
 struct Put<'a>(&'a str, &'a Expr);
 
 impl Walk for Put<'_> {
+    fn func(&mut self, _: &mut FuncDef) {}
+
+    fn class(&mut self, c: &mut ClassDef) {
+        if let Some(e) = &mut c.extends {
+            self.expr(e);
+        }
+        c.members.iter_mut().for_each(|m| self.key(&mut m.key));
+    }
+
     fn expr(&mut self, e: &mut Expr) {
         if is_id(e, self.0) {
             *e = self.1.clone();

@@ -632,11 +632,10 @@
   [0x027F] get_var                  console    ; stack -0 +1
   [0x0284] get_field2               log    ; stack -1 +2
   [0x0289] get_var                  str    ; stack -0 +1
-  [0x028E] push_atom_value          multi
-line    ; stack -0 +1
+  [0x028E] push_atom_value          multi\nline    ; stack -0 +1
   [0x0293] push_atom_value               ; stack -0 +1
   [0x0298] get_length                  ; stack -1 +1
-  [0x0299] push_atom_value               ; stack -0 +1
+  [0x0299] push_atom_value          \x00    ; stack -0 +1
   [0x029E] get_field2               charCodeAt    ; stack -1 +2
   [0x02A3] push_0                      ; stack -0 +1
   [0x02A4] call_method              nargs=1    ; stack -2 +1

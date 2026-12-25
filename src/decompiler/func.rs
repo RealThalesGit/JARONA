@@ -14,9 +14,10 @@ pub struct FuncOut {
     pub def: FuncDef,
     pub closure_names: Vec<String>,
     pub warnings: Vec<String>,
-    /// See [`Eng::trouble`].
-    pub trouble: usize,
-    /// See [`Eng::wanted`].
+    /// See [`Eng::trouble`], and [`Eng::unlike`] for the same trouble.
+    pub trouble: (usize, usize),
+    /// See [`Eng::gotos`] and [`Eng::wanted`].
+    pub gotos: Vec<u32>,
     pub wanted: Vec<u32>,
     /// Global declarations (scripts only).
     pub globals: Vec<(String, Option<DeclKind>)>,
@@ -27,6 +28,8 @@ thread_local! {
     /// Functions that may still be decompiled again: each one comes with
     /// those inside it.
     static AGAIN: Cell<usize> = const { Cell::new(0) };
+    /// A function around looks for an order that only reads better.
+    static LOOKING: Cell<bool> = const { Cell::new(false) };
 }
 const MAX_AGAIN: usize = 20_000;
 
@@ -45,35 +48,65 @@ pub fn decompile_function(prog: &Program, f: &Function, parent: Option<&Env>, ro
     let be = prog.big_endian;
     let first = Code::of(f, be);
     let mut best = attempt(prog, f, &first, &[], parent, role, depth);
-    if best.trouble == 0 || f.unreadable {
+    if best.trouble == (0, 0) || f.unreadable {
         return best;
     }
     let may_go_on = || AGAIN.with(|a| a.get()) > 0;
+    let script = matches!(role, Role::Script | Role::Module);
+    if best.trouble.0 == 0 {
+        // it is right: each order once, without those of the functions inside
+        // (they would multiply)
+        if LOOKING.with(|l| l.get()) {
+            return best;
+        }
+        let better = |code: &Code| {
+            LOOKING.with(|l| l.set(true));
+            let new = attempt(prog, f, code, &[], parent, role, depth);
+            LOOKING.with(|l| l.set(false));
+            new.trouble == (0, 0)
+        };
+        let code = super::flow::other_orders(f, be, script).take_while(|_| may_go_on()).find(better);
+        return code.map_or(best, |code| attempt(prog, f, &code, &[], parent, role, depth));
+    }
     let with_blocks = |mut best: FuncOut, code: &Code| {
-        // (a block may show where the next one is needed)
+        // (a block may show where the next one is needed, also when the
+        // result is only as good)
         let mut blocks: Vec<u32> = Vec::new();
+        let mut targets = [best.gotos.clone(), best.wanted.clone()];
         for _ in 0..3 {
-            let known = blocks.len();
-            for &t in &best.wanted {
-                if !blocks.contains(&t) {
-                    blocks.push(t);
+            let mut tried = blocks.clone();
+            let mut next = None;
+            // (a form that was given up may want a block that is in the way)
+            for more in &targets {
+                let mut all = blocks.clone();
+                for &t in more {
+                    if !all.contains(&t) {
+                        all.push(t);
+                    }
+                }
+                if all == tried {
+                    continue;
+                }
+                if best.trouble == (0, 0) || code.insns.len() > MAX_BLOCK_CODE || !may_go_on() {
+                    return best;
+                }
+                tried.clone_from(&all);
+                let new = attempt(prog, f, code, &all, parent, role, depth);
+                if new.trouble < best.trouble || next.is_none() && new.trouble == best.trouble {
+                    next = Some((all, [new.gotos.clone(), new.wanted.clone()]));
+                }
+                if new.trouble < best.trouble {
+                    best = new;
                 }
             }
-            if blocks.len() == known || best.trouble == 0 || code.insns.len() > MAX_BLOCK_CODE || !may_go_on() {
-                break;
-            }
-            let new = attempt(prog, f, code, &blocks, parent, role, depth);
-            if new.trouble >= best.trouble {
-                break;
-            }
-            best = new;
+            let Some(next) = next else { break };
+            (blocks, targets) = next;
         }
         best
     };
     // (what was not obfuscated may be worse after the clean-up; what is in
     // order now is better with labeled blocks than scrambled)
     let original = || f.clean.iter().map(|_| Code::original(f, be));
-    let script = matches!(role, Role::Script | Role::Module);
     let mut other: Option<(FuncOut, Code)> = None;
     for code in super::flow::other_orders(f, be, script).chain(original().filter(|_| !first.ordered)) {
         if !may_go_on() {
@@ -81,7 +114,7 @@ pub fn decompile_function(prog: &Program, f: &Function, parent: Option<&Env>, ro
         }
         let new = attempt(prog, f, &code, &[], parent, role, depth);
         if new.trouble < other.as_ref().map_or(best.trouble, |o| o.0.trouble) {
-            let done = new.trouble == 0;
+            let done = new.trouble == (0, 0);
             other = Some((new, code));
             if done {
                 break;
@@ -90,7 +123,7 @@ pub fn decompile_function(prog: &Program, f: &Function, parent: Option<&Env>, ro
     }
     let other = other.map(|(new, code)| with_blocks(new, &code));
     if let Some(new) = other {
-        if new.trouble == 0 {
+        if new.trouble == (0, 0) {
             return new;
         }
         best = with_blocks(best, &first);
@@ -100,7 +133,7 @@ pub fn decompile_function(prog: &Program, f: &Function, parent: Option<&Env>, ro
     } else {
         best = with_blocks(best, &first);
     }
-    if !first.ordered || best.trouble == 0 || !may_go_on() {
+    if !first.ordered || best.trouble == (0, 0) || !may_go_on() {
         return best;
     }
     // (one that does not work out leaves the others)
@@ -111,7 +144,7 @@ pub fn decompile_function(prog: &Program, f: &Function, parent: Option<&Env>, ro
                 return false;
             }
             let new = with_blocks(attempt(prog, f, code, &[], parent, role, depth), code);
-            let good = new.trouble == 0;
+            let good = new.trouble == (0, 0);
             if good {
                 some = Some(new);
             }
@@ -177,11 +210,19 @@ fn attempt(
     // (the passes would have to copy what it still holds)
     eng.closure_cache.clear();
     super::passes::function_body(&mut eng, &mut params, &mut body);
+    let lexical = f.vardefs.iter().zip(&eng.env.vardef_names).filter(|(v, _)| v.is_lexical);
+    let outside = super::passes::used_outside(&body, &lexical.map(|(_, name)| name).collect());
+    let outside = outside.into_iter().filter(|name| !has_inside(prog, f, name)).count();
+    eng.trouble += outside;
     if depth <= 200 && f.cpool.iter().enumerate().any(|(k, v)| eng.pool_uses[k] == 0 && matches!(v, Value::Function(_)))
     {
         eng.restore_declarations(&mut body);
     }
     let name = eng.own_name();
+    for t in &eng.gotos {
+        let name = name.as_deref().unwrap_or("<anonymous>");
+        eng.warnings.push(format!("the jump to 0x{t:04x} is only a comment (in {name})"));
+    }
     let style = match role {
         Role::ClassCtor { .. } => FuncStyle::ClassConstructor,
         _ => FuncStyle::Normal,
@@ -192,11 +233,20 @@ fn attempt(
         def,
         closure_names: eng.env.closure_names,
         warnings: eng.warnings,
-        trouble: eng.trouble,
+        trouble: (eng.trouble, eng.unlike),
+        gotos: eng.gotos,
         wanted: eng.wanted,
         globals: eng.globals,
         declared_globals: eng.declared_globals,
     }
+}
+
+/// Does a function in `f` have a variable of its own with this name?
+fn has_inside(prog: &Program, f: &Function, name: &str) -> bool {
+    f.cpool.iter().any(|v| match v {
+        Value::Function(g) => g.vardefs.iter().any(|v| prog.atoms.text(v.name) == name) || has_inside(prog, g, name),
+        _ => false,
+    })
 }
 
 /// The loops of `body`, without those of functions in it.
@@ -602,11 +652,41 @@ fn already_strict(body: &mut Vec<Stmt>) {
     }
 }
 
+/// The value of a field after the statements `before` it.
+fn field_value(before: Vec<Stmt>, val: Expr, temps: &[Stmt]) -> Expr {
+    let mut all = Vec::new();
+    for s in &before {
+        match s {
+            Stmt::Expr(e) => all.push(e.clone()),
+            _ => all.clear(),
+        }
+    }
+    let used = super::passes::used_ids(&[&before[..], &[Stmt::Expr(val.clone())]].concat());
+    let temps =
+        temps.iter().filter(|t| super::passes::block_names(std::slice::from_ref(*t)).iter().any(|n| used.contains(n)));
+    let mut body: Vec<Stmt> = temps.cloned().collect();
+    if body.is_empty() && all.len() == before.len() {
+        // `x = 1; a = x` -> `a = x = 1`
+        let stored = matches!(all.last(), Some(Expr::Assign(op, t, _))
+            if *op != "define" && matches!(&**t, Pattern::Target(t) if **t == val && matches!(val, Expr::Id(_))));
+        if !stored {
+            all.push(val);
+        }
+        return if all.len() == 1 { all.remove(0) } else { Expr::Seq(all) };
+    }
+    body.extend(before);
+    body.push(Stmt::Return(Some(val)));
+    let (is_async, is_generator, style) = (false, false, FuncStyle::Arrow);
+    let f = FuncDef { name: None, params: Vec::new(), body, is_async, is_generator, style, called: None };
+    Expr::Call { callee: Box::new(Expr::Func(Shared::new(f))), args: Vec::new(), optional: false }
+}
+
 /// Class fields (and static blocks) from the body of a field
 /// initialiser function.
 fn fields_from(body: &[Stmt], is_static: bool) -> Vec<ClassMember> {
     let mut v = Vec::new();
     let mut block: Vec<Stmt> = Vec::new();
+    let mut temps: Vec<Stmt> = Vec::new();
     let flush = |block: &mut Vec<Stmt>, v: &mut Vec<ClassMember>| {
         if !block.is_empty() && is_static {
             v.push(ClassMember {
@@ -641,12 +721,15 @@ fn fields_from(body: &[Stmt], is_static: bool) -> Vec<ClassMember> {
         };
         match field {
             Some((key, val)) => {
-                flush(&mut block, &mut v);
+                let val = if block.is_empty() { val } else { field_value(std::mem::take(&mut block), val, &temps) };
                 let init = if val == Expr::Undefined { None } else { Some(val) };
                 v.push(ClassMember { is_static, key, kind: ClassMemberKind::Field(init) });
             }
             None => match s {
                 Stmt::Return(None) => {}
+                Stmt::Decl(_, ds) if ds.iter().all(|d| d.1.is_none()) => {
+                    temps.extend(ds.iter().map(|d| Stmt::Decl(DeclKind::Let, vec![d.clone()])));
+                }
                 // a static block is compiled as a closure called on the class
                 Stmt::Expr(Expr::Call { callee, args, .. })
                     if matches!(args.as_slice(), [Expr::This])

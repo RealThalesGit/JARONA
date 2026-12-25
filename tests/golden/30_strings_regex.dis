@@ -37,9 +37,9 @@
   ;   c[0] _function_1
   ;   c[1] [ "a", "b", "c" ]
   ;   c[2] "ab+c"
-  ;   c[3] "\x03\x01\x00+\x00\x00\x00\b\x06\x00\x00\x00\x04\x07õÿÿÿ\x0b\x00\x01A\x00\x1c\x04\x00\x00\x00\x01\x00\x00\x00ÿÿÿ\x01\x00\x00\x00\x01B\x00\n\x01C\x00\f\x00\n"
+  ;   c[3] "\x03\x01\x00+\x00\x00\x00\b\x06\x00\x00\x00\x04\x07õÿÿÿ\x0b\x00\x01A\x00\x1c\x04\x00\x00\x00\x01\x00\x00\x00ÿÿÿ\x7f\x01\x00\x00\x00\x01B\x00\n\x01C\x00\f\x00\n"
   ;   c[4] "\\d+"
-  ;   c[5] "\x00\x01\x00)\x00\x00\x00\b\x06\x00\x00\x00\x04\x07õÿÿÿ\x0b\x00\x1c\b\x00\x00\x00\x01\x00\x00\x00ÿÿÿ\x01\x00\x00\x00\x15\x01\x000\x009\x00\n\f\x00\n"
+  ;   c[5] "\x00\x01\x00)\x00\x00\x00\b\x06\x00\x00\x00\x04\x07õÿÿÿ\x0b\x00\x1c\b\x00\x00\x00\x01\x00\x00\x00ÿÿÿ\x7f\x01\x00\x00\x00\x15\x01\x000\x009\x00\n\f\x00\n"
   ; ----- Bytecode (298 bytes) -----
   [0x0000] check_define_var         name 128    ; stack -0 +0
   [0x0006] check_define_var         n 128    ; stack -0 +0
@@ -103,15 +103,13 @@
   [0x00E3] put_loc0                    ; stack -1 +0
   [0x00E4] get_var                  console    ; stack -0 +1
   [0x00E9] get_field2               log    ; stack -1 +2
-  [0x00EE] push_atom_value          multi
-line    ; stack -0 +1
+  [0x00EE] push_atom_value          multi\nline    ; stack -0 +1
   [0x00F3] get_field2               split    ; stack -1 +2
-  [0x00F8] push_atom_value          
-    ; stack -0 +1
+  [0x00F8] push_atom_value          \n    ; stack -0 +1
   [0x00FD] call_method              nargs=1    ; stack -2 +1
   [0x0100] get_length                  ; stack -1 +1
   [0x0101] push_atom_value          quote's    ; stack -0 +1
-  [0x0106] push_atom_value          tab	    ; stack -0 +1
+  [0x0106] push_atom_value          tab\t    ; stack -0 +1
   [0x010B] get_length                  ; stack -1 +1
   [0x010C] call_method              nargs=3    ; stack -2 +1
   [0x010F] put_loc0                    ; stack -1 +0

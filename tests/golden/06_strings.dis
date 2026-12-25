@@ -62,9 +62,7 @@
   [0x00FE] call_method              nargs=3    ; stack -2 +1
   [0x0101] call_method              nargs=1    ; stack -2 +1
   [0x0104] put_loc0                    ; stack -1 +0
-  [0x0105] push_atom_value          multi
-line
-string    ; stack -0 +1
+  [0x0105] push_atom_value          multi\nline\nstring    ; stack -0 +1
   [0x010A] put_var_init             tmpl    ; stack -1 +0
   [0x010F] get_var                  console    ; stack -0 +1
   [0x0114] get_field2               log    ; stack -1 +2

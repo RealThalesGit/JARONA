@@ -1016,8 +1016,7 @@
   [0x0034] get_field2               log    ; stack -1 +2
   [0x0039] get_var                  out    ; stack -0 +1
   [0x003E] get_field2               join    ; stack -1 +2
-  [0x0043] push_atom_value          
-    ; stack -0 +1
+  [0x0043] push_atom_value          \n    ; stack -0 +1
   [0x0048] call_method              nargs=1    ; stack -2 +1
   [0x004B] call_method              nargs=1    ; stack -2 +1
   [0x004E] drop                        ; stack -1 +0

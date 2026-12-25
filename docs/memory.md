@@ -137,8 +137,8 @@ simulated memory and recovers the script from there.
 ### Modified runtimes
 
 A modified QuickJS can keep its table of atoms elsewhere in `JSRuntime`, or
-have the built-in atoms in another order: both are found by the names in the
-table, without the gadget.
+have the built-in atoms in another order, or with others added between them:
+all are found by the names in the table, without the gadget.
 
 One that has an instruction set of its own, rather than the opcodes of QuickJS
 with other numbers, is not read: its functions are marked as not readable.
@@ -269,8 +269,8 @@ top-level code is freed, together with nested functions that never became
 closures. Functions kept by hooks, callbacks and exports survive. They are
 printed as `name_<address> = function (…) {…}`, with byte code identical to
 the original. Classes are not rebuilt (their methods are printed one by
-one). Tagged template objects and big integers in a constant pool become
-`undefined`, with a warning.
+one). Constants that cannot be read (tagged templates in a Windows gadget,
+BigFloat) become `undefined`, with a warning.
 
 ## Finding serialised byte code
 

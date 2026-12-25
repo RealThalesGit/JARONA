@@ -17,7 +17,8 @@ python3 tests/roundtrip.py tests/generate_program.py /path/to/quickjs
 python3 tests/roundtrip.py tests/generate_modern.py /path/to/quickjs [--strip]
 # Statements in a scrambled order, as obfuscators leave them.
 python3 tests/roundtrip.py tests/generate_flattened.py /path/to/quickjs [--strip]
-# Every combination of loop, `switch`, `try` or `if` with every jump.
+# Every combination of loop, `switch`, `try` or `if` with every jump, and of
+# loops without a condition with every way out, in every kind of function.
 python3 tests/jumps.py /path/to/quickjs [--strip]
 # Every expression with effects in every place it can be used.
 python3 tests/effects.py /path/to/quickjs [--strip]
@@ -25,6 +26,9 @@ python3 tests/effects.py /path/to/quickjs [--strip]
 # passes, decompiled and run again: 2,000 of them, or --count and --seed.
 python3 tests/test262.py /path/to/quickjs /path/to/test262 [--strip]
 # --first 100000 --count 5000: other seeds.
+# Damage the output of the fixtures at random: how much does --verify find?
+# --older BINARY: does it point at what an older version got wrong?
+python3 tests/damages.py /path/to/quickjs [--show]
 # Shrink a failing example to a few lines.
 python3 tests/reduce.py target/roundtrip-xxxx/123/input.js /path/to/quickjs
 QJS_DIR=/path/to/quickjs sh tests/run-behaviour.sh   # every fixture
@@ -48,8 +52,12 @@ builds the programs. The `-debug` packages are slower and larger: they have
 debug symbols and overflow checks, for reports of a crash. To publish a release, set the version in `Cargo.toml`
 and push the tag of the same version, such as `v7.1.0`.
 
-The random programs do not cover the whole language: classes, generators,
-`async`, destructuring and spread are left to the fixtures.
+`generate_program.py` does not cover the whole language: classes, generators,
+`async`, destructuring and spread are left to `generate_modern.py` and the
+fixtures.
+
+To see that a test finds a bug that was corrected, run it with the program of
+before: every script has `--binary`, and `run-*.sh` take `JARONA_BIN`.
 
 ## What the round trip checks
 

@@ -489,6 +489,13 @@ pub struct ImportSpec {
     pub local: String,
 }
 
+/// `"m" with { type: "json" }`
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModuleSource {
+    pub name: String,
+    pub attributes: Vec<(String, JsString)>,
+}
+
 /// `a = 1, b` in a declaration.
 pub type Declarators = Vec<(Pattern, Option<Expr>)>;
 
@@ -520,11 +527,11 @@ pub enum Stmt {
     Try(Vec<Stmt>, Option<(Option<Pattern>, Vec<Stmt>)>, Option<Vec<Stmt>>),
     Func(Shared<FuncDef>),
     Class(Box<ClassDef>),
-    Import(String, Vec<ImportSpec>),
+    Import(ModuleSource, Vec<ImportSpec>),
     /// `export { a as b, ... } [from "m"]`
-    ExportNames(Vec<(String, String)>, Option<String>),
+    ExportNames(Vec<(String, String)>, Option<ModuleSource>),
     /// `export * [as ns] from "m"`
-    ExportAll(Option<String>, String),
+    ExportAll(Option<String>, ModuleSource),
     ExportDefault(Expr),
     Comment(String),
 }

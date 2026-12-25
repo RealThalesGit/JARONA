@@ -12,9 +12,11 @@
 //! fork of the same releases (they are identical), for 32-bit (NaN-boxed
 //! values) and 64-bit processes, little-endian.
 
+use std::cell::Cell;
 use std::collections::hash_map::DefaultHasher;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
+use std::ops::RangeInclusive;
 use std::sync::Arc;
 
 use crate::gadget::Numbering;
@@ -23,8 +25,8 @@ use super::jsstring::JsString;
 use super::opcodes::{score_walk, Dialect, Era, Fmt};
 use super::value::{
     bignum_to_decimal, twos_complement_to_decimal, AtomTable, ClosureVar, DebugInfo, ExportEntry, Flavor, FuncFlags,
-    Function, ImportEntry, Module, Program, Value, VarDef, ATOM_TAG_INT, CLOSURE_ARG, CLOSURE_LOCAL, CLOSURE_REF,
-    MAX_BYTECODE_LEN, MAX_CPOOL, MAX_STRING_LEN,
+    Function, ImportEntry, Module, Program, Value, VarDef, ATOM_TAG_INT, CLOSURE_ARG, CLOSURE_LOCAL,
+    CLOSURE_MODULE_DECL, CLOSURE_REF, MAX_BYTECODE_LEN, MAX_CPOOL, MAX_STRING_LEN,
 };
 
 /// One mapped range of the image.
@@ -85,6 +87,13 @@ impl Image {
             return Err("the map lists no ranges".into());
         }
         segs.sort_by_key(|s| s.addr);
+        // an object can lie across two of them
+        segs.dedup_by(|s, last| {
+            let next =
+                (s.addr, s.off, s.writable) == (last.addr + last.len, last.off + last.len as usize, last.writable);
+            last.len += if next { s.len } else { 0 };
+            next
+        });
         let ptr = if segs.iter().any(|s| s.addr + s.len > 1 << 32) { 8 } else { 4 };
         Ok(Image { data, segs, ptr, note: String::new(), numbering: None })
     }
@@ -181,6 +190,12 @@ struct Layout {
     line_num: u64,
     size: u64,
     value_size: u64,
+    /// `JSObject`: the flags (the byte, the bit of `fast_array`), the class,
+    /// the properties, what depends on the class.
+    obj_fast: (u64, u8),
+    obj_class: u64,
+    obj_prop: u64,
+    obj_u: u64,
     /// `JSContext.rt`.
     ctx_rt: u64,
     /// `JSRuntime.atom_size` / `JSRuntime.atom_array`.
@@ -231,6 +246,10 @@ impl Layout {
             line_num: filename + 4,
             size: align(filename + 16) + 2 * p,
             value_size: if p == 8 { 16 } else { 8 },
+            obj_fast: (5, 3),
+            obj_class: 6,
+            obj_prop: hdr + p,
+            obj_u: hdr + 3 * p,
             ctx_rt: hdr,
             rt_atom_size: mf_state_info + 8,
             rt_atom_array: align(mf_state_info + 16) + p,
@@ -273,6 +292,10 @@ impl Layout {
             line_num: 0,
             size: align(filename + 12) + 2 * p,
             value_size: if p == 8 { 16 } else { 8 },
+            obj_fast: (hdr, 4),
+            obj_class: hdr + 2,
+            obj_prop: hdr + 8 + p,
+            obj_u: hdr + 8 + 2 * p,
             ctx_rt: hdr,
             // JSMallocContext (62 list heads, a header, the malloc
             // functions and state) and rt_info come first
@@ -308,6 +331,7 @@ impl Layout {
     }
 }
 
+const GC_JS_OBJECT: u8 = 0;
 const GC_FUNCTION_BYTECODE: u8 = 1;
 const GC_JS_CONTEXT: u8 = 5;
 
@@ -332,8 +356,18 @@ struct Runtime {
     atom_size: u32,
     flavor: Flavor,
     /// The stock numbers of the built-in atoms, when they are in another
-    /// order.
+    /// order or a modified QuickJS has more of them.
     order: Option<Vec<u32>>,
+    /// The atoms `order` moved past the stock table: number given, number in
+    /// memory.
+    added: HashMap<u32, u32>,
+}
+
+impl Runtime {
+    /// Where an atom that `order` numbered (not a stock one) is in memory.
+    fn in_memory(&self, x: u32) -> u32 {
+        self.added.get(&x).copied().unwrap_or(x)
+    }
 }
 
 /// A function object as read from memory, before the tree is built.
@@ -353,6 +387,19 @@ struct Links {
     exports: Vec<ExportEntry>,
     star_exports: Vec<i32>,
     imports: Vec<ImportEntry>,
+}
+
+impl Links {
+    /// Change every atom number.
+    fn each_atom(&mut self, change: &mut dyn FnMut(&mut u32)) {
+        let exports = self.exports.iter_mut().flat_map(|e| [&mut e.local_name, &mut e.export_name]);
+        let imports = self.imports.iter_mut().map(|i| &mut i.import_name);
+        self.req_modules.iter_mut().chain(exports).chain(imports).for_each(change);
+    }
+
+    fn names(&self) -> usize {
+        self.req_modules.len() + self.exports.len() + self.star_exports.len() + self.imports.len()
+    }
 }
 
 /// What was recovered from one runtime.
@@ -381,15 +428,40 @@ pub struct Scan {
     pub programs: Vec<Recovered>,
 }
 
+/// An array object.
+struct Array {
+    len: u64,
+    /// The properties after the length.
+    rest: u64,
+    /// Where the pointer to the elements of a fast array is.
+    fast: Option<u64>,
+}
+
 struct Reader<'a> {
     img: &'a Image,
     l: Layout,
     runtimes: HashMap<u64, Option<Runtime>>,
+    /// How many bytes may still be copied from the image: any number of
+    /// (false) objects can share what they point to.
+    left: Cell<u64>,
+}
+
+/// How much may be copied from an image of `len` bytes.  Real ones need far
+/// less: a dump of more than a gigabyte, a few megabytes.
+fn most_copied(len: u64) -> u64 {
+    (8 * len + (1 << 26)).min(1 << 29)
 }
 
 impl<'a> Reader<'a> {
     fn new(img: &'a Image, q2026: bool, msvc: bool) -> Reader<'a> {
-        Reader { img, l: Layout::new(img.ptr, q2026, msvc), runtimes: HashMap::new() }
+        let left = most_copied(img.data.len() as u64);
+        Reader { img, l: Layout::new(img.ptr, q2026, msvc), runtimes: HashMap::new(), left: Cell::new(left) }
+    }
+
+    /// Take `n` bytes from what may be copied.
+    fn copy(&self, n: u64) -> Option<()> {
+        self.left.set(self.left.get().checked_sub(n)?);
+        Some(())
     }
 
     /// Every function object of the image, by address.
@@ -441,6 +513,8 @@ impl<'a> Reader<'a> {
     /// The runtime that has `atom_size` atoms, and the address of their table
     /// at `array`.
     fn atom_table(&self, atom_size: u32, array: u64) -> Option<Runtime> {
+        /// Built-in atoms a modified QuickJS adds, at most.
+        const MOST_ADDED: u32 = 256;
         if atom_size < 100 || atom_size as usize > super::value::MAX_ATOMS * 4 {
             return None;
         }
@@ -475,27 +549,53 @@ impl<'a> Reader<'a> {
                 better((1..t.len()).filter(|&i| entry(i as u32).is_some_and(|s| s.eq_str(t[i]))).count(), fl);
             }
         }
-        if let Some((_, flavor)) = better(0, flavors[0]) {
-            return Some(Runtime { atom_array, atom_size, flavor, order: None });
+        // (a name that another one replaces tells of a modified QuickJS; one
+        // that cannot be read, of a partial dump)
+        let intact = |fl: Flavor| (1..).zip(&fl.table()[1..]).all(|(i, s)| entry(i).map_or(true, |e| e.eq_str(s)));
+        if let Some((_, flavor)) = better(0, flavors[0]).filter(|(_, fl)| intact(*fl)) {
+            return Some(Runtime { atom_array, atom_size, flavor, order: None, added: HashMap::new() });
         }
         // the same names in another order
         if !fits().any(|fl| fl.table()[1..].iter().any(|s| first.eq_str(s))) {
             return None;
         }
-        for fl in fits() {
-            let t = fl.table();
-            let known: HashSet<&str> = t[1..].iter().copied().collect();
-            let found: HashSet<String> =
-                (1..t.len() as u32).filter_map(|i| Some(entry(i)?.to_string_lossy())).collect();
-            better(found.iter().filter(|s| known.contains(s.as_str())).count(), fl);
-        }
-        let (_, flavor) = better(0, flavors[0])?;
-        let table = flavor.table();
-        let known: HashMap<&str, u32> = (1..).zip(&table[1..]).map(|(i, s)| (*s, i)).collect();
-        let stock = |i: u32| known.get(entry(i)?.to_string_lossy().as_str()).copied();
-        // (0 is no atom)
-        let atoms = (0..table.len() as u32).map(|i| stock(i).filter(|_| i != 0).unwrap_or(i)).collect();
-        Some(Runtime { atom_array, atom_size, flavor, order: Some(atoms) })
+        // (a modified QuickJS may have some of its own between them)
+        let last = |fl: Flavor| atom_size.min(fl.table().len() as u32 + MOST_ADDED);
+        let names: Vec<Option<String>> =
+            (0..fits().map(last).max()?).map(|i| entry(i).filter(|_| i != 0).map(|s| s.to_string_lossy())).collect();
+        // in-memory number -> stock number; two atoms can have the same name
+        let stock = |fl: Flavor| -> Vec<Option<u32>> {
+            let mut known: HashMap<&str, Vec<u32>> = HashMap::new();
+            for (i, s) in fl.table().iter().enumerate().skip(1).rev() {
+                known.entry(s).or_default().push(i as u32);
+            }
+            names[..last(fl) as usize].iter().map(|n| known.get_mut(n.as_deref()?)?.pop()).collect()
+        };
+        // (of two tables with all their names here, the longer one)
+        let (.., flavor, mut found) = fits()
+            .map(|fl| (stock(fl), fl))
+            .map(|(names, fl)| (names.iter().flatten().count(), fl, names))
+            .filter(|(ok, fl, _)| enough(*ok, fl.table()))
+            .min_by_key(|(ok, fl, _)| (fl.table().len() - 1 - ok, std::cmp::Reverse(*ok)))?;
+        // (also the script's own atoms that have numbers of the stock table)
+        found.truncate((found.iter().rposition(|n| n.is_some())? + 1).max(flavor.table().len()));
+        // The others follow the stock table, in the numbers this frees; when
+        // stock names are missing too, those are not enough.
+        let mut free = (flavor.table().len() as u32..found.len() as u32).chain(atom_size..);
+        let mut added = HashMap::new();
+        let order = (0u32..)
+            .zip(found)
+            .map(|(i, n)| match n {
+                Some(n) => n,
+                None if i == 0 => 0, // no atom
+                None => {
+                    let n = free.next().unwrap_or(i);
+                    added.insert(n, i);
+                    n
+                }
+            })
+            .collect();
+        Some(Runtime { atom_array, atom_size, flavor, order: Some(order), added })
     }
 
     /// Atom `i` of an atom array: a `JSString`, unless the slot is free.
@@ -521,6 +621,7 @@ impl<'a> Reader<'a> {
         if len as usize > MAX_STRING_LEN {
             return None;
         }
+        self.copy(len + 16)?;
         if wide {
             let b = self.img.slice(chars, len * 2)?;
             Some(JsString::from_utf16(b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect()))
@@ -592,12 +693,15 @@ impl<'a> Reader<'a> {
             has_debug: bit(f2, 2),
         };
         let bc_len = u64::from(img.u32(a + l.bc_len)?);
-        let bytecode = img.slice(img.ptr(a + l.bc_buf)?, bc_len)?.to_vec();
         let arg_count = img.u16(a + l.arg_count)?;
         let var_count = img.u16(a + l.arg_count + 2)?;
+        let lists = [u64::from(arg_count) + u64::from(var_count), u64::from(img.u32(a + l.closure_var_count)?)];
+        let constants = u64::from(img.u32(a + l.cpool_count)?);
+        self.copy(bc_len + lists[0] * l.vardef_size + lists[1] * 8 + constants * l.value_size)?;
+        let bytecode = img.slice(img.ptr(a + l.bc_buf)?, bc_len)?.to_vec();
         let early = self.runtimes.get(&rt)?.as_ref()?.flavor.era() == Era::Q2020_09;
         let mut vardefs = Vec::new();
-        let locals = u64::from(arg_count) + u64::from(var_count);
+        let [locals, cv] = lists;
         let base = img.ptr(a + l.vardefs)?;
         if locals > 0 && base != 0 {
             for k in 0..locals {
@@ -633,7 +737,6 @@ impl<'a> Reader<'a> {
             }
         }
         let mut closure_vars = Vec::new();
-        let cv = u64::from(img.u32(a + l.closure_var_count)?);
         // Stock QuickJS 2026 declares `closure_type` as an enum bit-field:
         // MSVC gives it an int of its own, and the other fields follow
         // (Frida's fork made it a uint8_t)
@@ -702,10 +805,9 @@ impl<'a> Reader<'a> {
         let mut cpool = Vec::new();
         let mut children = Vec::new();
         let mut lost = 0;
-        let cp = u64::from(img.u32(a + l.cpool_count)?);
-        if cp > 0 {
+        if constants > 0 {
             let base = img.ptr(a + l.cpool)?;
-            for k in 0..cp {
+            for k in 0..constants {
                 let (tag, payload) = self.value_at(base + k * l.value_size)?;
                 let v = match tag {
                     TAG_INT => Value::Int32(payload as u32 as i32),
@@ -783,36 +885,60 @@ impl<'a> Reader<'a> {
     /// The strings of a tagged template: an array with those the escapes make
     /// and, as `raw`, one with those written.
     fn template(&self, at: u64) -> Option<Value> {
-        let (items, properties) = self.strings(at)?;
-        let (tag, raw) = self.value_at(properties)?;
-        let (raw, _) = self.strings((tag == TAG_OBJECT).then_some(raw)?)?;
-        let whole = items.len() == raw.len() && raw.iter().all(|v| matches!(v, Value::String(_)));
-        whole.then(|| Value::Template { items, raw: Box::new(Value::Array(raw)) })
+        let items = self.array(at)?;
+        // `raw` comes after the elements in one read from byte code, before
+        // them in one that was compiled
+        let size = self.l.value_size;
+        let raw_at = |a: u64| self.value_at(a).and_then(|(tag, v)| (tag == TAG_OBJECT).then_some(v));
+        let (raw, first) = match raw_at(items.rest) {
+            Some(raw) => (raw, items.rest + size),
+            None => (raw_at(items.rest + items.len * size)?, items.rest),
+        };
+        let raw = self.array(raw)?;
+        let written = self.elements(&raw, raw.rest)?;
+        let whole = items.len == raw.len && written.iter().all(|v| matches!(v, Value::String(_)));
+        let items = self.elements(&items, first).filter(|_| whole)?;
+        Some(Value::Template { items, raw: Box::new(Value::Array(written)) })
+    }
+
+    /// The words of writable memory that point into `range`, tagged or not:
+    /// their addresses and the pointers.
+    fn pointers<'b>(&'b self, range: RangeInclusive<u64>) -> impl Iterator<Item = (u64, u64)> + 'b {
+        let (img, p) = (self.img, self.l.p);
+        let segs = img.segs.iter().filter(|s| s.writable);
+        let words =
+            segs.filter_map(move |s| Some((s.addr..).step_by(p as usize).zip(words(img.slice(s.addr, s.len)?, p))));
+        words.flatten().filter(move |(_, pointer)| range.contains(pointer))
     }
 
     /// What the modules whose top levels are among `tops` import and export,
-    /// by the address of these.  Once a module has run, that is gone.
+    /// by the address of these.
     fn modules(&self, tops: &HashMap<u64, Flavor>) -> HashMap<u64, Links> {
-        let mut found = HashMap::new();
-        let (Some(first), Some(last)) = (tops.keys().min(), tops.keys().max()) else { return found };
-        for s in self.img.segs.iter().filter(|s| s.writable) {
-            let Some(memory) = self.img.slice(s.addr, s.len) else { continue };
-            for (a, word) in (s.addr..).step_by(8).zip(memory.chunks_exact(8)) {
-                // (most of the memory is something else: look at it once)
-                let word = u64::from_le_bytes(word.try_into().unwrap());
-                let pointer = if self.l.p == 8 { word & 0x00ff_ffff_ffff_ffff } else { word & 0xffff_ffff };
-                if !(*first..=*last).contains(&pointer) {
-                    continue;
+        let mut found: HashMap<u64, Links> = HashMap::new();
+        let range = |k: &mut dyn Iterator<Item = u64>| k.fold((u64::MAX, 0), |(a, b), x| (a.min(x), b.max(x)));
+        let (first, last) = range(&mut tops.keys().copied());
+        // a module has its top level, and a closure of it once it is linked
+        let mut values: HashMap<(i32, u64), u64> = tops.keys().map(|f| ((TAG_FUNCTION_BYTECODE, *f), *f)).collect();
+        // (32-bit ARM aligns what depends on the class to 8 bytes)
+        let gaps = if self.l.p == 4 { &[0, 4][..] } else { &[0] };
+        for (a, f) in self.pointers(first..=last).filter(|(_, f)| tops.contains_key(f)) {
+            for object in gaps.iter().filter_map(|gap| a.checked_sub(self.l.obj_u + gap)) {
+                if self.l.gc_type(self.img, object) == Some(GC_JS_OBJECT) {
+                    values.insert((TAG_OBJECT, object), f);
                 }
-                if found.len() == tops.len() {
-                    return found;
-                }
-                let Some((TAG_FUNCTION_BYTECODE, f)) = self.value_at(a) else { continue };
-                let Some(flavor) = tops.get(&f) else { continue };
+            }
+        }
+        let (first, last) = range(&mut values.keys().map(|v| v.1));
+        for (a, _) in self.pointers(first..=last) {
+            let Some(&f) = self.value_at(a).and_then(|v| values.get(&v)) else { continue };
+            for gap in gaps {
                 // (the values are aligned, what precedes them may not be)
-                let module = |gap: u64| self.module(a.checked_sub(self.l.value_size + gap)?, flavor.era());
-                if let Some(m) = module(0).or_else(|| if self.l.p == 4 { module(4) } else { None }) {
-                    found.insert(f, m);
+                let end = a.checked_sub(self.l.value_size + gap);
+                // (any zeros look like the tables of a module without names)
+                if let Some(m) = end.and_then(|end| self.module(end, tops[&f].era())) {
+                    if found.get(&f).map_or(true, |old| m.names() > old.names()) {
+                        found.insert(f, m);
+                    }
                 }
             }
         }
@@ -828,6 +954,7 @@ impl<'a> Reader<'a> {
             let (start, count, size) = (img.ptr(at)?, u64::from(img.u32(at + p)?), u64::from(img.u32(at + p + 4)?));
             let fits =
                 count <= size && size as usize <= MAX_CPOOL && (count == 0 || img.readable(start, count * entry));
+            self.copy(if fits { count * entry } else { 0 })?;
             fits.then(|| (0..count).map(move |k| start + k * entry))
         };
         let attributes = era >= Era::Q2025_09;
@@ -858,34 +985,37 @@ impl<'a> Reader<'a> {
         })
     }
 
-    /// The elements of the array of strings at `at`, and where the
-    /// properties that follow them are.
-    fn strings(&self, at: u64) -> Option<(Vec<Value>, u64)> {
+    /// The array object at `at`.
+    fn array(&self, at: u64) -> Option<Array> {
         const CLASS_ARRAY: u16 = 2;
-        const FAST_ARRAY: u8 = 1 << 3;
-        let (img, p) = (self.img, self.l.p);
-        // (`JSObject` of the releases before 2026, not under MSVC)
-        if self.l.q2026 || self.l.str_wide.is_some() || img.u16(at + 6)? != CLASS_ARRAY {
+        let (img, l) = (self.img, &self.l);
+        // (not under MSVC)
+        if l.str_wide.is_some() || img.u16(at + l.obj_class)? != CLASS_ARRAY {
             return None;
         }
-        let after = at + self.l.link + 2 * p; // the shape, the properties
-        let properties = img.ptr(after + p)?;
-        // the first one is the length
-        let (tag, n) = self.value_at(properties)?;
-        if tag != TAG_INT || n == 0 || n as usize > MAX_CPOOL {
+        // the first property is the length
+        let properties = img.ptr(at + l.obj_prop)?;
+        let (tag, len) = self.value_at(properties)?;
+        if tag != TAG_INT || len == 0 || len as usize > MAX_CPOOL {
             return None;
         }
-        let size = self.l.value_size;
-        let rest = properties + size;
-        // constant elements are ordinary properties
-        let (from, next) =
-            if img.u8(at + 5)? & FAST_ARRAY != 0 { (img.ptr(after + 4 * p)?, rest) } else { (rest, rest + n * size) };
-        let item = |k: u64| match self.value_at(from + k * size)? {
+        let (flags, bit) = l.obj_fast;
+        let fast = (img.u8(at + flags)? >> bit & 1 != 0).then_some(at + l.obj_u + l.p);
+        Some(Array { len, rest: properties + l.value_size, fast })
+    }
+
+    /// The elements of an array of strings.  Constant ones are ordinary
+    /// properties, from `first` on.
+    fn elements(&self, a: &Array, first: u64) -> Option<Vec<Value>> {
+        let item = |at: u64| match self.value_at(at)? {
             (TAG_STRING, s) => self.string(s).map(Value::String),
             (TAG_UNDEFINED, _) => Some(Value::Undefined),
             _ => None,
         };
-        Some(((0..n).map(item).collect::<Option<_>>()?, next))
+        let all = |from: u64| (0..a.len).map(|k| item(from + k * self.l.value_size)).collect::<Option<Vec<_>>>();
+        let Some(fast) = a.fast else { return all(first) };
+        // (32-bit ARM aligns what depends on the class to 8 bytes)
+        [0, 4].into_iter().find_map(|gap| all(self.img.ptr(fast + gap)?))
     }
 
     /// The digits of the `JSBigInt` at `at`.
@@ -895,11 +1025,11 @@ impl<'a> Reader<'a> {
         let (img, p) = (self.img, self.l.p);
         if self.l.q2026 {
             // two's complement after a length
-            let len = u64::from(img.u32(at + 4)?);
+            let len = u64::from(img.u32(at)?);
             if tag != TAG_BIG_INT_2026 || len == 0 || len > MANY {
                 return None;
             }
-            return Some(twos_complement_to_decimal(img.slice(at + 8, len * p)?));
+            return Some(twos_complement_to_decimal(img.slice(at + p, len * p)?));
         }
         if tag != TAG_BIG_INT {
             return None;
@@ -945,6 +1075,14 @@ impl<'a> Reader<'a> {
         }
         Some((norm(tag), v & 0xffff_ffff))
     }
+}
+
+/// The words of `memory`, as pointers of `p` bytes without a tag.
+fn words(memory: &[u8], p: u64) -> impl Iterator<Item = u64> + '_ {
+    memory.chunks_exact(p as usize).map(|w| match w.try_into() {
+        Ok(w) => u64::from_le_bytes(w) & 0x00ff_ffff_ffff_ffff,
+        Err(_) => u64::from(u32::from_le_bytes(w.try_into().unwrap())),
+    })
 }
 
 /// `JSVarDef` gained `is_static_private` (before `var_kind`) during the
@@ -1030,8 +1168,17 @@ fn is_code(d: Dialect, f: &Function) -> bool {
         }
         pc += (info.size as usize).max(1);
     }
-    let ends =
-        ["return", "return_undef", "return_async", "throw", "throw_error", "ret", "tail_call", "tail_call_method"];
+    let ends = [
+        "return",
+        "return_undef",
+        "return_async",
+        "throw",
+        "throw_error",
+        "throw_var",
+        "ret",
+        "tail_call",
+        "tail_call_method",
+    ];
     (ends.contains(&last) || last.starts_with("goto")) && operand_errors(d, f, &|_| true) == 0
 }
 
@@ -1243,9 +1390,13 @@ fn is_module(f: &Function) -> bool {
     is_module_code(f, f.dialect)
 }
 
+fn owns_variables(f: &Function) -> bool {
+    f.closure_vars.iter().any(|v| v.is_local || v.closure_type == CLOSURE_MODULE_DECL)
+}
+
 fn is_module_code(f: &Function, d: Dialect) -> bool {
     let is = |pc: usize, names: &[&str]| f.bytecode.get(pc).is_some_and(|&b| names.contains(&d.info(b).name));
-    is(0, &["push_this"]) && is(1, &["if_false", "if_false8"]) && f.closure_vars.iter().any(|v| v.is_local)
+    is(0, &["push_this"]) && is(1, &["if_false", "if_false8"]) && owns_variables(f)
 }
 
 /// The code of scripts (not Frida's own) in an image.
@@ -1272,7 +1423,7 @@ pub fn top_levels(img: &Image) -> TopLevels {
             let (array, table) = (runtime.atom_array, runtime.flavor.table());
             let text = |atom: u32| match table.get(atom as usize) {
                 Some(s) => s.to_string(),
-                None => r.atom_entry(array, atom).map_or(String::new(), |s| s.to_string_lossy()),
+                None => r.atom_entry(array, runtime.in_memory(atom)).map_or(String::new(), |s| s.to_string_lossy()),
             };
             if f.func.debug.as_ref().is_some_and(|d| is_frida_runtime(&text(d.filename))) {
                 continue;
@@ -1331,16 +1482,33 @@ fn stock_atom(order: &Option<Vec<u32>>, x: u32) -> u32 {
     order.as_ref().and_then(|o| o.get(x as usize)).copied().unwrap_or(x)
 }
 
-/// Give the built-in atoms of `code` their stock numbers.
-fn renumber_atoms(code: &mut [u8], dialect: Dialect, order: &Option<Vec<u32>>) {
+/// Change every atom number in `code`.
+fn renumber_atoms(code: &mut [u8], dialect: Dialect, change: &mut dyn FnMut(&mut u32)) {
     let mut pc = 0;
     while let Some(info) = code.get(pc).map(|op| dialect.info(*op)).filter(|i| i.size > 0) {
         if matches!(info.fmt, Fmt::atom | Fmt::atom_u8 | Fmt::atom_u16 | Fmt::atom_label_u8 | Fmt::atom_label_u16) {
             let Some(atom) = code.get_mut(pc + 1..pc + 5) else { return };
-            let old = u32::from_le_bytes([atom[0], atom[1], atom[2], atom[3]]);
-            atom.copy_from_slice(&stock_atom(order, old).to_le_bytes());
+            let mut x = u32::from_le_bytes([atom[0], atom[1], atom[2], atom[3]]);
+            change(&mut x);
+            atom.copy_from_slice(&x.to_le_bytes());
         }
         pc += usize::from(info.size);
+    }
+}
+
+/// Change every atom number of `f` and the functions in it.
+fn each_atom(f: &mut Function, d: Dialect, change: &mut dyn FnMut(&mut u32)) {
+    change(&mut f.name);
+    f.vardefs.iter_mut().for_each(|v| change(&mut v.name));
+    f.closure_vars.iter_mut().for_each(|v| change(&mut v.name));
+    f.debug.iter_mut().for_each(|d| change(&mut d.filename));
+    if !f.unreadable {
+        renumber_atoms(&mut f.bytecode, d, change);
+    }
+    for c in &mut f.cpool {
+        if let Value::Function(c) = c {
+            each_atom(c, d, change);
+        }
     }
 }
 
@@ -1370,6 +1538,7 @@ fn recover_with(img: &Image, q2026: bool, msvc: bool, known: &HashSet<u64>) -> S
         let flavor = runtime.flavor;
         let (array, size) = (runtime.atom_array, runtime.atom_size);
         let order = runtime.order.clone();
+        let added = runtime.added.clone();
         // Live functions carry their own bounds: the numbering whose
         // operands all fit (atoms that exist, locals, constants and jump
         // targets in range) is the right one; ties go to the stock one.
@@ -1386,20 +1555,20 @@ fn recover_with(img: &Image, q2026: bool, msvc: bool, known: &HashSet<u64>) -> S
             let raw = raw.get_mut(a).unwrap();
             raw.func.unreadable = !is_code(dialect, &raw.func);
             if order.is_some() && !raw.func.unreadable {
-                renumber_atoms(&mut raw.func.bytecode, dialect, &order);
+                renumber_atoms(&mut raw.func.bytecode, dialect, &mut |x| *x = stock_atom(&order, *x));
             }
         }
 
-        let tops = addrs.iter().filter(|a| !referenced.contains(a) && is_module_code(&raw[a].func, dialect));
+        // (nothing in the code of a module of 2020 tells that it is one)
+        let maybe = |f| is_module_code(f, dialect) || (flavor.era() == Era::Q2020_09 && owns_variables(f));
+        let tops = addrs.iter().filter(|a| !referenced.contains(a) && maybe(&raw[a].func));
         let mut modules = r.modules(&tops.map(|a| (*a, flavor)).collect());
         for m in modules.values_mut().filter(|_| order.is_some()) {
-            let exports = m.exports.iter_mut().flat_map(|e| [&mut e.local_name, &mut e.export_name]);
-            let imports = m.imports.iter_mut().map(|i| &mut i.import_name);
-            for x in m.req_modules.iter_mut().chain(exports).chain(imports) {
-                *x = stock_atom(&order, *x);
-            }
+            m.each_atom(&mut |x| *x = stock_atom(&order, *x));
         }
 
+        // (an atom without a place in the image has no name)
+        let size = size.min(u32::try_from(img.data.len() as u64 / r.l.p).unwrap_or(u32::MAX));
         // the atoms of this runtime that its functions use
         let mut used = HashSet::new();
         for a in &addrs {
@@ -1410,12 +1579,14 @@ fn recover_with(img: &Image, q2026: bool, msvc: bool, known: &HashSet<u64>) -> S
             used.extend(m.exports.iter().flat_map(|e| [e.local_name, e.export_name]));
             used.extend(m.imports.iter().map(|i| i.import_name));
         }
+        let size = added.keys().map(|n| n + 1).max().map_or(size, |n| n.max(size));
         let max = used.iter().filter(|&&x| x & ATOM_TAG_INT == 0 && x >= first && x < size).max().copied();
         let mut user = vec![JsString::from_str(""); max.map_or(0, |m| (m - first + 1) as usize)];
         for &x in &used {
             if x & ATOM_TAG_INT == 0 && x >= first && x < size {
-                user[(x - first) as usize] =
-                    r.atom_entry(array, x).unwrap_or_else(|| JsString::from_str(&format!("_atom_{x}")));
+                user[(x - first) as usize] = r
+                    .atom_entry(array, added.get(&x).copied().unwrap_or(x))
+                    .unwrap_or_else(|| JsString::from_str(&format!("_atom_{x}")));
             }
         }
         let base_atoms = AtomTable { user, first_atom: first, flavor };
@@ -1450,20 +1621,34 @@ fn recover_with(img: &Image, q2026: bool, msvc: bool, known: &HashSet<u64>) -> S
             let (tops, rest): (Vec<_>, Vec<_>) = built.into_iter().partition(|(_, f)| is_top(f));
             let groups = tops.into_iter().map(|t| (true, vec![t])).chain((!rest.is_empty()).then_some((false, rest)));
             for (complete, mut built) in groups {
-                let mut atoms = base_atoms.clone();
                 let addr = built[0].0;
+                let mut links = modules.remove(&addr).filter(|_| complete);
+                // of the atoms of the runtime, those of this program
+                let mut name = fname;
+                let mut each = |change: &mut dyn FnMut(&mut u32)| {
+                    built.iter_mut().for_each(|(_, f)| each_atom(f, dialect, change));
+                    links.iter_mut().for_each(|l| l.each_atom(change));
+                    change(&mut name);
+                };
+                let mut own = BTreeSet::new();
+                each(&mut |x| own.extend((*x >= first && *x - first < base_atoms.user.len() as u32).then_some(*x)));
+                let own: Vec<u32> = own.into_iter().collect();
+                each(&mut |x| *x = own.binary_search(x).map_or(*x, |k| first + k as u32));
+                let user = own.iter().map(|x| base_atoms.user[(x - first) as usize].clone()).collect();
+                let mut atoms = AtomTable { user, first_atom: first, flavor };
                 let mut root =
                     if complete { built.pop().unwrap().1 } else { synthetic_root(built, &mut atoms, dialect) };
                 set_dialect(&mut root, dialect);
                 fix_var_kinds(&mut root, shift);
                 let mut n = 0;
                 number(&mut root, &mut n);
-                let value = if complete && is_module(&root) {
-                    let links = modules.remove(&addr).unwrap_or_default();
+                let value = if complete && is_module(&root) || links.as_ref().is_some_and(|l| l.names() > 0) {
+                    let links = links.unwrap_or_default();
                     let has_tla = root.flags.func_kind != 0;
                     Value::Module(Box::new(Module {
-                        name: fname,
+                        name,
                         req_modules: links.req_modules,
+                        attributes: Vec::new(),
                         exports: links.exports,
                         star_exports: links.star_exports,
                         imports: links.imports,
@@ -1474,7 +1659,7 @@ fn recover_with(img: &Image, q2026: bool, msvc: bool, known: &HashSet<u64>) -> S
                     Value::Function(Box::new(root))
                 };
                 let unreadable = count_unreadable(&value);
-                let names = if complete { Vec::new() } else { atoms.user[base_atoms.user.len()..].to_vec() };
+                let names = if complete { Vec::new() } else { atoms.user[own.len()..].to_vec() };
                 programs.push(Recovered {
                     names: names.iter().map(|n| n.to_string_lossy()).collect(),
                     file: if fname == 0 { String::new() } else { base_atoms.text(fname) },
@@ -1515,6 +1700,12 @@ mod tests {
     /// `function mix(a, b) { return (a + b) * 1.5; }` from `mix.js`, laid
     /// out the way QuickJS does for pointer size `p`.
     fn image(p: u64, q2026: bool, msvc: bool, stripped: bool) -> (Vec<u8>, String) {
+        let flavor = if q2026 { Flavor::Vanilla2026 } else { Flavor::Vanilla };
+        image_with(p, q2026, msvc, stripped, flavor.table())
+    }
+
+    /// The same with the built-in atoms `table`.
+    fn image_with(p: u64, q2026: bool, msvc: bool, stripped: bool, table: &[&str]) -> (Vec<u8>, String) {
         let base: u64 = if p == 8 { 0x7f00_1234_0000 } else { 0x1000_0000 };
         let mut mem = vec![0u8; 1 << 20];
         let mut top = 64usize;
@@ -1535,8 +1726,6 @@ mod tests {
         // QuickJS 2026 objects follow an 8-byte allocator header holding the
         // GC type (byte 3) and the reference count (bytes 4..8)
         let hdr = if q2026 { 8 } else { 0 };
-        let flavor = if q2026 { Flavor::Vanilla2026 } else { Flavor::Vanilla };
-        let table = flavor.table();
         let user = ["mix", "a", "b", "mix.js"];
         let n_atoms = table.len() + user.len();
         let array = alloc(n_atoms * p as usize);
@@ -1694,8 +1883,111 @@ mod tests {
         }
         let atom = opcode_of(Dialect::Vanilla, "push_atom_value");
         let mut code = [atom, 2, 0, 0, 0, atom, 200, 0, 0, 0];
-        renumber_atoms(&mut code, Dialect::Vanilla, &Some(vec![0, 7, 5]));
+        let order = Some(vec![0, 7, 5]);
+        renumber_atoms(&mut code, Dialect::Vanilla, &mut |x| *x = stock_atom(&order, *x));
         assert_eq!(code, [atom, 5, 0, 0, 0, atom, 200, 0, 0, 0]);
+    }
+
+    /// A modified QuickJS with built-in atoms of its own between the stock
+    /// ones: these keep their numbers, the others follow the stock table.
+    #[test]
+    fn added_atoms() {
+        let l = Layout::new(8, false, false);
+        let (mut mem, map) = image(8, false, false, false);
+        let base = Image::from_dump(mem.clone(), &map).unwrap().segs[0].addr;
+        let table = Flavor::Vanilla.table();
+        let count = table.len() + 4;
+        let u64_at = |m: &[u8], at: usize| u64::from_le_bytes(m[at..at + 8].try_into().unwrap());
+        let (size_at, array_at) = (l.rt_atom_size as usize, l.rt_atom_array as usize);
+        let rt = (0..mem.len() - 1200)
+            .step_by(16)
+            .find(|rt| mem[rt + size_at..][..4] == (count as u32).to_le_bytes() && u64_at(&mem, rt + array_at) > base)
+            .unwrap();
+        let old = (u64_at(&mem, rt + array_at) - base) as usize;
+        let mut entries: Vec<u64> = (0..count).map(|i| u64_at(&mem, old + i * 8)).collect();
+        let (first, added) = (55, 21);
+        for k in 0..added {
+            let at = 0x90000 + k * 32;
+            let text = format!("added{k:02}");
+            mem[at..at + 4].copy_from_slice(&1u32.to_le_bytes());
+            mem[at + 4..at + 8].copy_from_slice(&(text.len() as u32).to_le_bytes());
+            mem[at + 16..at + 16 + text.len()].copy_from_slice(text.as_bytes());
+            entries.insert(first + k, base + at as u64);
+        }
+        for (i, e) in entries.iter().enumerate() {
+            mem[0x80000 + i * 8..][..8].copy_from_slice(&e.to_le_bytes());
+        }
+        mem[rt + size_at..][..4].copy_from_slice(&(entries.len() as u32).to_le_bytes());
+        mem[rt + array_at..][..8].copy_from_slice(&(base + 0x80000).to_le_bytes());
+
+        let img = Image::from_dump(mem, &map).unwrap();
+        let reader = Reader::new(&img, false, false);
+        let runtime = reader.read_runtime(base + rt as u64).unwrap();
+        assert_eq!(runtime.flavor, Flavor::Vanilla);
+        let mut numbers = HashSet::new();
+        for i in 1..entries.len() as u32 {
+            let text = reader.atom_entry(runtime.atom_array, i).unwrap().to_string_lossy();
+            let n = stock_atom(&runtime.order, i);
+            assert!(numbers.insert(n), "atom {i}: {n} is taken");
+            match table.get(n as usize) {
+                Some(s) => assert_eq!(text, *s),
+                None => assert_eq!(runtime.in_memory(n), i, "{text}"),
+            }
+        }
+        assert_eq!(stock_atom(&runtime.order, first as u32), table.len() as u32);
+    }
+
+    /// Built-in atoms added, missing and with other names, in any place: every
+    /// name is still the right one.
+    #[test]
+    fn other_sets_of_atoms() {
+        for flavor in [Flavor::Vanilla, Flavor::Frida, Flavor::OldFrida, Flavor::Frida2020_09, Flavor::Frida2026] {
+            let q2026 = flavor.era() == Era::Q2026;
+            let n = flavor.table().len();
+            let own = ["own1", "own2", "own3"];
+            // (where, how many are taken out, how many are put in)
+            for (at, out, put) in [
+                (0, 0, 0),
+                (55, 0, 3),
+                (55, 3, 0),
+                (55, 2, 3),
+                (n - 2, 0, 3),
+                (n - 2, 1, 1),
+                (n - 3, 3, 0),
+                (n - 3, 3, 1),
+            ] {
+                let mut table = flavor.table().to_vec();
+                table.splice(at..at + out, own[..put].iter().copied());
+                for p in [4, 8] {
+                    let what = format!("{flavor:?}, {p}-byte pointers: {out} atoms at {at} replaced by {put}");
+                    let (mem, map) = image_with(p, q2026, false, false, &table);
+                    let mut scan = recover(&Image::from_dump(mem, &map).unwrap());
+                    assert_eq!(scan.functions, 1, "{what}");
+                    let r = &mut scan.programs[0];
+                    assert_eq!((r.program.atoms.flavor.era(), &r.file[..]), (flavor.era(), "mix.js"), "{what}");
+                    let js = crate::decompiler::decompile_program(&mut r.program);
+                    assert!(js.contains("= function mix(a, b) {"), "{what}: {js}");
+                    // its four and the global it is assigned to
+                    assert_eq!(r.program.atoms.user.len(), 5, "{what}");
+                }
+            }
+        }
+    }
+
+    /// `JSBigInt` of QuickJS 2026: a length, then the limbs (of the size of a
+    /// pointer).
+    #[test]
+    fn big_integers_of_2026() {
+        for p in [4u64, 8] {
+            let base = if p == 8 { 0x7f00_1234_0000u64 } else { 0x1000_0000 };
+            let mut mem = vec![0xa5u8; 256];
+            let n = -123456789012345678901234567890i128;
+            mem[16..20].copy_from_slice(&(16 / p as u32).to_le_bytes());
+            mem[16 + p as usize..][..16].copy_from_slice(&n.to_le_bytes());
+            let img = Image::from_dump(mem, &format!("0 0x{base:x} 256 rw-")).unwrap();
+            let r = Reader::new(&img, true, false);
+            assert_eq!(r.big_int(TAG_BIG_INT_2026, base + 16), Some(n.to_string()), "{p}-byte pointers");
+        }
     }
 
     /// Code compiled with "use strip" has no names for its locals.
@@ -1781,6 +2073,22 @@ mod tests {
         assert_all_readable(&funcs);
     }
 
+    /// `f() { delete super.x; }` ends with an error thrown: `throw_var` in the
+    /// releases of 2020.
+    #[test]
+    fn code_can_end_with_an_error() {
+        let funcs = functions_in(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/compat"));
+        let mut seen = HashSet::new();
+        for (_, f) in funcs {
+            let named = |n: &str| (0..=255u8).find(|b| f.dialect.info(*b).name == n);
+            let throw = named("throw_error").or_else(|| named("throw_var")).unwrap();
+            let bytecode = vec![throw, 0, 0, 0, 0, 3];
+            seen.insert(f.dialect.info(throw).name);
+            assert!(is_code(f.dialect, &Function { bytecode, ..f.clone() }), "{}", f.dialect.name());
+        }
+        assert_eq!(seen.len(), 2);
+    }
+
     /// The same on the byte code files of the directories in
     /// `JARONA_READABLE` (separated by `:`): other releases, real scripts.
     #[test]
@@ -1827,6 +2135,94 @@ mod tests {
         }
         println!("{total} functions, passed: {encrypted} encrypted, {renumbered} renumbered");
         assert!(total > 200 && encrypted * 100 <= total && renumbered * 100 <= total);
+    }
+
+    /// Memory next to each other can be listed as several ranges.
+    #[test]
+    fn objects_across_ranges() {
+        let (mem, map) = image(8, false, false, false);
+        let base = Image::from_dump(mem.clone(), &map).unwrap().segs[0].addr;
+        let map: String = (0..mem.len()).step_by(64).map(|k| format!("{k} {} 64 rw-\n", base + k as u64)).collect();
+        assert_eq!(recover(&Image::from_dump(mem.clone(), &map).unwrap()).functions, 1);
+    }
+
+    /// Values that share what they point to cannot fill the memory.
+    #[test]
+    fn work_is_limited() {
+        let (mut mem, map) = image(8, false, false, false);
+        let (base, l) = (0x7f00_1234_0000u64, Layout::new(8, false, false));
+        let f = {
+            let img = Image::from_dump(mem.clone(), &map).unwrap();
+            let raw = Reader::new(&img, false, false).functions();
+            let at = *raw.keys().next().unwrap();
+            (at - base) as usize
+        };
+        // a string of 1 MiB, 20000 constants that are all it
+        let (text, constants) = (mem.len(), mem.len() + (1 << 20) + 32);
+        mem.resize(constants + 20000 * 16, b'x');
+        mem[text + 4..text + 8].copy_from_slice(&(1u32 << 20).to_le_bytes());
+        for k in 0..20000 {
+            let at = constants + k * 16;
+            mem[at..at + 8].copy_from_slice(&(base + text as u64).to_le_bytes());
+            mem[at + 8..at + 16].copy_from_slice(&i64::from(TAG_STRING).to_le_bytes());
+        }
+        mem[f + l.cpool as usize..][..8].copy_from_slice(&(base + constants as u64).to_le_bytes());
+        mem[f + l.cpool_count as usize..][..4].copy_from_slice(&20000u32.to_le_bytes());
+        let img = Image::from_dump(mem.clone(), &format!("0 0x{base:x} {} rw-", mem.len())).unwrap();
+        let scan = recover(&img);
+        let program = &scan.programs[0].program;
+        let strings =
+            program.functions().iter().flat_map(|f| &f.cpool).filter(|v| matches!(v, Value::String(_))).count();
+        assert!((1..500).contains(&strings) && scan.programs[0].lost_values == 20000 - strings, "{strings}");
+    }
+
+    #[test]
+    fn large_images_have_a_limit_too() {
+        assert_eq!(most_copied(1 << 20), (8 << 20) + (1 << 26));
+        assert_eq!(most_copied(1 << 31), 1 << 29);
+    }
+
+    /// Images with wrong pointers, counts and flags, or cut short.
+    #[test]
+    fn damaged_images_are_harmless() {
+        let mut s = 7u64;
+        let mut next = |n: usize| {
+            s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (s >> 33) as usize % n
+        };
+        for (p, q2026, msvc) in
+            [(4, false, false), (8, false, false), (4, true, false), (8, true, false), (8, true, true)]
+        {
+            let (mem, map) = image(p, q2026, msvc, false);
+            let base = Image::from_dump(mem.clone(), &map).unwrap().segs[0].addr;
+            let used = mem.iter().rposition(|b| *b != 0).unwrap() + 1;
+            // the runtime, the context, the function and what it points to
+            // come after the atoms
+            let from = used - 1600;
+            for round in 0..15 {
+                let mut mem = mem[..used + 64].to_vec();
+                for _ in 0..1 + round % 4 {
+                    let at = from + next(1600 / 4) * 4;
+                    let value = match next(5) {
+                        0 => base + next(used) as u64,
+                        1 => base + mem.len() as u64 - next(16) as u64,
+                        2 => u64::MAX,
+                        3 => next(1 << 20) as u64,
+                        _ => 1 << next(63),
+                    };
+                    mem[at..at + p as usize].copy_from_slice(&value.to_le_bytes()[..p as usize]);
+                }
+                if round % 5 == 0 {
+                    mem.truncate(used - next(1600));
+                }
+                let img = Image::from_dump(mem.clone(), &format!("0 0x{base:x} {} rw-", mem.len())).unwrap();
+                top_levels(&img);
+                for r in &mut recover(&img).programs {
+                    crate::disasm::disasm_text(&r.program);
+                    crate::decompiler::decompile_program(&mut r.program);
+                }
+            }
+        }
     }
 
     #[test]

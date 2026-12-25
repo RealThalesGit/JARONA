@@ -71,7 +71,9 @@ class G:
         if k == 12:
             return 'arr.map(q => %s).join()' % self.ch('q * 2', 'q + ' + self.var(), '({ q }).q')
         if k == 13:
-            return '((%s = %s, { x: w = 3 } = o) => str(%s) + w)(%s)' % ('u', e(), 'u', self.ch('', 'undefined', '7'))
+            kind, self.kind = self.kind, None
+            x, self.kind = e(), kind
+            return '((u = %s, { x: w = 3 } = o) => str(u) + w)(%s)' % (x, self.ch('', 'undefined', '7'))
         if k == 14 and self.kind == 'async':
             return '(await %s)' % self.ch(e(), 'later(%s)' % e())
         if k == 15 and self.kind == 'gen':
@@ -140,7 +142,8 @@ class G:
 
     def leave(self):
         """A statement that leaves the loop or the function."""
-        xs = ['return %s;' % self.expr(1)]
+        # (often what was made in this round of the loop)
+        xs = ['return %s;' % self.expr(1), 'return %s;' % (self.scope[-1] or self.const or ['a'])[-1]]
         if self.loops:
             xs += ['break;', 'break;', 'break;', 'continue;', 'continue;']
             named = [l for l in self.loops if l]
@@ -179,7 +182,10 @@ class G:
     def body(self, d):
         """Body of a loop: may be left anywhere, also right at its end."""
         g = self.new('g')
-        s = ['if (++%s > 7) %s' % (g, self.ch('break;', '{ out.push("g"); break; }'))]
+        # (a `break` here would be a way out of every loop without a condition)
+        end = self.ch('return %s;' % g, 'throw new Error("g");') if self.p(.3) else self.ch(
+            'break;', '{ out.push("g"); break; }')
+        s = ['if (++%s > 7) %s' % (g, end)]
         self.scope.append([])
         nc = len(self.const)
         for _ in range(self.r.randrange(1, 5)):
@@ -226,6 +232,35 @@ class G:
         tail = ' while (%s);' % c if k == 6 else ''
         pre = '%s: ' % lab if lab else ''
         return 'let %s = 0;\n%s%s {\n%s\n}%s' % (g, pre, head, '\n'.join(s), tail)
+
+    def search(self, d):
+        """A loop that only ends with a value it has found, or with an error."""
+        i, v, w = self.new('i'), self.new(), self.new()
+        get = '%s++ > %d && [%s, %s]' % (i, self.r.randrange(4), i, self.expr(1))
+        if self.kind == 'async' and self.p(.6):
+            get = 'await later(%s)' % get
+        elif self.kind == 'gen' and self.p(.6):
+            get = '(yield %s, %s)' % (i, get)
+        s = ['if (%s > 7) throw new Error("%s");' % (i, i), 'const %s = %s;' % (v, get)]
+        if self.p(.3):
+            s.append('const %s = %s && [%s];' % (w, v, v))
+            v = w
+        saved, self.loops, self.scope = self.loops, [], self.scope + [[]]
+        self.const.append(v)
+        found = [self.stmt(d + 2)] if self.p(.4) else []
+        self.const.pop()
+        self.loops, self.scope = saved, self.scope[:-1]
+        if self.p(.2):
+            found.append('fs.push(() => %s);' % v)
+        found.append('return %s;' % self.ch(v, v, v, 'str(%s)' % v, '%s.length' % v))
+        s.append(self.ch('if (%s) {\n%s\n}', 'if (!%s) continue;\n%s') % (v, '\n'.join(found)))
+        s = '%s {\n%s\n}' % (self.ch('while (true)', 'for (;;)'), '\n'.join(s))
+        if self.p(.4):
+            x = self.new('i')
+            s = 'for (const %s of arr) {\n%s\n}' % (x, s)
+        if self.p(.6):
+            s = 'try {\n%s\n} %s' % (s, self.ch('finally {\nout.push("f");\n}', 'catch (e) {\nout.push(str(%s));\n}' % i))
+        return 'let %s = 0;\nif (%s) {\n%s\n}' % (i, self.cond(), s)
 
     def function(self, d, kind=None, method=False):
         saved = self.kind, self.loops, self.scope, self.this, self.const
@@ -340,7 +375,9 @@ class G:
         return '%s;' % self.expr()
 
     def rare_stmt(self, d):
-        k = self.r.randrange(9)
+        k = self.r.randrange(11)
+        if k > 8:
+            return self.search(d)
         if k == 0:
             l = self.new('B')
             s = self.block(d + 1)
@@ -384,10 +421,16 @@ class G:
         return '''var a = 1, b = 2;
 var o = { x: 1, in: { y: 4 }, s: "q" };
 var arr = [3, 4, 5], out = [], fs = [];
+Function.prototype.toString = () => "function";
 function str(x) { return typeof x === "object" && x ? JSON.stringify(x) : String(x); }
 function tag(s, ...x) { return s.raw.join("_") + x.length; }
 function later(x) { return new Promise(r => r(x)); }
-function take(g) { const r = []; for (const x of g) { r.push(str(x)); if (r.length > 5) break; } return r; }
+function take(g) {
+  const r = [];
+  let x;
+  while (!(x = g.next(r.length)).done && r.length < 6) r.push(str(x.value));
+  return r.concat("=" + str(x.value), str(g.return(7).value));
+}
 %sfunction main() {
 %s
 }

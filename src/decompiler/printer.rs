@@ -372,7 +372,7 @@ impl Printer {
                 self.out.push_str(if names.is_empty() { "}" } else { " }" });
                 if let Some(m) = from {
                     self.out.push_str(" from ");
-                    self.out.push_str(&quote_js(&JsString::from_str(m)));
+                    self.module_source(m);
                 }
                 self.out.push(';');
             }
@@ -383,7 +383,7 @@ impl Printer {
                     self.module_export_name(ns);
                 }
                 self.out.push_str(" from ");
-                self.out.push_str(&quote_js(&JsString::from_str(m)));
+                self.module_source(m);
                 self.out.push(';');
             }
             Stmt::ExportDefault(e) => {
@@ -417,7 +417,20 @@ impl Printer {
         }
     }
 
-    fn import(&mut self, module: &str, specs: &[ImportSpec]) {
+    fn module_source(&mut self, m: &ModuleSource) {
+        self.out.push_str(&quote_js(&JsString::from_str(&m.name)));
+        for (i, (key, value)) in m.attributes.iter().enumerate() {
+            self.out.push_str(if i == 0 { " with { " } else { ", " });
+            self.module_export_name(key);
+            self.out.push_str(": ");
+            self.out.push_str(&quote_js(value));
+        }
+        if !m.attributes.is_empty() {
+            self.out.push_str(" }");
+        }
+    }
+
+    fn import(&mut self, module: &ModuleSource, specs: &[ImportSpec]) {
         let mut default: Option<String> = None;
         let mut namespaces: Vec<String> = Vec::new();
         let mut named: Vec<String> = Vec::new();
@@ -468,7 +481,7 @@ impl Printer {
                 self.out.push_str(&parts.join(", "));
                 self.out.push_str(" from ");
             }
-            self.out.push_str(&quote_js(&JsString::from_str(module)));
+            self.module_source(module);
             self.out.push(';');
         }
     }

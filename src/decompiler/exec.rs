@@ -4,7 +4,9 @@ use std::rc::Rc;
 
 use super::ast::*;
 use super::engine::*;
+use crate::bytecode::insn::VAR_GLOBAL_FUNCTION_DECL;
 use crate::bytecode::opcodes::{Era, Op};
+use crate::bytecode::value::{ClosureVar, CLOSURE_MODULE_DECL};
 use crate::bytecode::JsString;
 
 /// What the region driver should do after an instruction.
@@ -547,7 +549,10 @@ impl<'a> Eng<'a> {
                     Expr::Await(x) if self.f.flags.func_kind == 3 => *x,
                     v => v,
                 };
-                let v = if matches!(v, Expr::Undefined) { None } else { Some(v) };
+                // (`return undefined` too, unlike `return`)
+                let before = [i.wrapping_sub(2), i.wrapping_sub(1)].map(|k| self.op_at(k));
+                let written = matches!(before, [Some(Undefined | GetVar), Some(Await)]);
+                let v = if matches!(v, Expr::Undefined) && !written { None } else { Some(v) };
                 return self.do_return(v, out);
             }
             CheckCtorReturn => {
@@ -1184,7 +1189,7 @@ impl<'a> Eng<'a> {
     /// Values still on the stack when the function returns: the optimiser
     /// removes the `drop`s before a return, so their side effects must be
     /// emitted here.
-    fn flush_stack(&mut self, st: &mut Stack, out: &mut Vec<Stmt>) {
+    pub(super) fn flush_stack(&mut self, st: &mut Stack, out: &mut Vec<Stmt>) {
         self.finish_patterns(st, out);
         // (`x;` at the end, which throws if there is no `x`)
         let last = st.last().filter(|v| is_read(&v.e)).cloned();
@@ -1234,7 +1239,9 @@ impl<'a> Eng<'a> {
         self.pure_depth == 0
             && st[base..].iter().any(|v| {
                 // (`with (o) x = (f(), 1)` looks for `x` first)
-                let place = !self.in_with.is_empty() && matches!(self.mk_of(&v.e), Some(Mk::Ref(_)));
+                // (a function in the `with` does too)
+                let with = || !self.in_with.is_empty() || self.code.insns.iter().any(|x| x.op == Op::WithMakeRef);
+                let place = matches!(self.mk_of(&v.e), Some(Mk::Ref(_))) && with();
                 v.id != id
                     && (place || !matches!(v.e, Expr::Internal(_)))
                     && !self.consumed.contains(&v.id)
@@ -1376,6 +1383,8 @@ impl<'a> Eng<'a> {
                 }
                 return;
             }
+            // (what the script stores there is no other value)
+            "arguments" if !matches!(&v.e, Expr::Id(n) if n == "arguments") => {}
             "new.target" | "arguments" | "this.active_func" | "<home_object>" | "<brand>" => {
                 if keep {
                     st.push(v);
@@ -1552,7 +1561,12 @@ impl<'a> Eng<'a> {
         match var {
             Var::Local(i) => self.f.vardefs.get(*i).is_some_and(|vd| vd.var_kind == 1 || vd.var_kind == 2),
             Var::Closure(i) => {
-                self.role == Role::Module && self.f.closure_vars.get(*i).is_some_and(|cv| !cv.is_lexical && cv.is_local)
+                // (QuickJS 2026 tells which are functions)
+                let declared = |cv: &ClosureVar| {
+                    cv.is_local || cv.closure_type == CLOSURE_MODULE_DECL && cv.var_kind == VAR_GLOBAL_FUNCTION_DECL
+                };
+                let vars = &self.f.closure_vars;
+                self.role == Role::Module && vars.get(*i).is_some_and(|cv| !cv.is_lexical && declared(cv))
             }
             Var::Global(_) => false,
         }
@@ -1561,7 +1575,7 @@ impl<'a> Eng<'a> {
     /// Store into an arbitrary assignment target (member, reference).
     pub fn store_lhs(&mut self, target: Expr, v: SVal, st: &mut Stack, out: &mut Vec<Stmt>) {
         let updates = std::mem::take(&mut self.updates);
-        self.last_store = (!is_simple_place(&target)).then(|| (target.clone(), updates));
+        self.last_store = (updates || !is_simple_place(&target)).then(|| (target.clone(), updates));
         if let Some(Mk::IterValue(slot)) = self.mk_of(&v.e).cloned() {
             self.loop_bind[slot] = Some(ForBinding { decl: None, pat: Pattern::Target(Box::new(target)) });
             return;

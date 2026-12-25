@@ -771,6 +771,9 @@ impl Cpu {
                         self.r[rd] = if k == 10 { v.reverse_bits() } else { reverse(v, k & 3)? };
                     }
                     (true, 8) if field(20, 3) == 3 => self.r[rd] = v.leading_zeros(),
+                    (true, k @ 8..=10) if field(20, 3) & 6 == 4 && rn != PC && rm != PC => {
+                        self.r[rd] = checksum(self.r[rn], v, 8 << (k & 3), bit(20));
+                    }
                     _ => return None,
                 }
             }
@@ -997,7 +1000,8 @@ impl Cpu {
             }
             // barriers, preload
             let barrier = w & 0xffff_ff80 == 0xf57f_f000 && matches!(field(4, 3), 4..=6);
-            return (barrier || w & 0xfd70_f000 == 0xf550_f000).then_some(());
+            let preload = matches!(w & 0xfd70_f000, 0xf550_f000 | 0xf510_f000 | 0xf450_f000);
+            return (barrier || preload && (!bit(25) || !bit(4))).then_some(());
         }
         if !self.holds(w >> 28) {
             return Some(());
@@ -1117,6 +1121,13 @@ impl Cpu {
                         (0, 0x010f_0000, _) if rd != PC && rm == 0 => self.r[rd] = self.status(),
                         (0, x, _) if x & 0x0ff3_fff0 == 0x0120_f000 && field(18, 2) == 2 && rm != PC => {
                             self.set_status(first[0]);
+                        }
+                        // crc32, crc32c
+                        (0, x, _) if x & 0xdf0 == 0x40 && field(21, 2) < 3 => {
+                            if [rn, rd, rm].contains(&PC) {
+                                return None;
+                            }
+                            self.r[rd] = checksum(self.r[rn], first[0], 8 << field(21, 2), bit(9));
                         }
                         (0, 0x012f_ff10, _) => {
                             let to = self.get(rm);
@@ -1240,7 +1251,8 @@ impl Cpu {
                 let n = if k == 2 { field(0, 12) } else { self.shift_imm(self.get(rm), field(5, 2), field(7, 5)).0 };
                 let offset = if bit(23) { n } else { n.wrapping_neg() };
                 let index = bit(24);
-                if !index && bit(21) {
+                // (without privileges: the same here, but never a jump)
+                if !index && bit(21) && rd == PC {
                     return None;
                 }
                 let size = if bit(22) { 1 } else { 4 };
@@ -2170,6 +2182,12 @@ impl Cpu {
     }
 }
 
+/// `crc32`, `crc32c`: `old` with the lowest `bits` bits of `v`.
+fn checksum(old: u32, v: u32, bits: u32, other: bool) -> u32 {
+    let poly = if other { 0x82f6_3b78 } else { 0xedb8_8320 };
+    (0..bits).fold(old, |r, k| (r >> 1) ^ (((r ^ v >> k) & 1) * poly))
+}
+
 /// `rev`, `rev16`, `revsh`
 fn reverse(v: u32, kind: u32) -> Option<u32> {
     match kind {
@@ -2401,6 +2419,27 @@ mod tests {
         assert_eq!(r0(&[0xe6c0_0071], 0x0001_0002, 0x1122_3344), 0x0023_0046); // uxtab16 r0, r0, r1
                                                                                // uadd8 r2, r0, r1; sel r0, r0, r1
         assert_eq!(r0(&[0xe650_2f91, 0xe680_0fb1], 0xff01_ff01, 0x0202_0202), 0xff02_ff02);
+    }
+
+    #[test]
+    fn checksums() {
+        let bytes = |c: u32| b"123456789".iter().fold(!0, |r, &b| arm(&[c], [r, u32::from(b)], [0.0; 2]));
+        assert_eq!(!bytes(0xe100_0041), 0xcbf4_3926); // crc32b r0, r0, r1
+        assert_eq!(!bytes(0xe100_0241), 0xe306_9283); // crc32cb r0, r0, r1
+        let text = [u32::from_le_bytes(*b"1234"), u32::from_le_bytes(*b"5678")];
+        // crc32w r0, r1, r2 of Thumb, then crc32b r0, r0, r1 of ARM
+        let word = |r, v| run(&[0xfac1, 0xf0a2], [r, v], [0; 2]).0.r[0];
+        let r = word(word(!0, text[0]), text[1]);
+        assert_eq!(!arm(&[0xe100_0041], [r, u32::from(b'9')], [0.0; 2]), 0xcbf4_3926);
+    }
+
+    #[test]
+    fn without_privileges() {
+        // strt r1, [r0], #4; sub r3, r0, #4; ldrbt r2, [r3], #1; add r0, r0, r2
+        let code = [0xe4a0_1004, 0xe240_3004, 0xe4f3_2001, 0xe080_0002];
+        assert_eq!(arm(&code, [0x1000, 0x1234_5678], [0.0; 2]), 0x1004 + 0x78);
+        assert_eq!(arm(&[0xf590_f000, 0xf5d1_f000, 0xf4d0_f000], [5, 0], [0.0; 2]), 5);
+        // pldw, pld, pli
     }
 
     #[test]

@@ -10,6 +10,27 @@ use crate::bytecode::opcodes::{label_target, Fmt, OpInfo};
 use crate::bytecode::reader::{rd_u16, rd_u32};
 use crate::bytecode::value::{AtomTable, BigKind, Function, Module, Program, Value};
 
+fn control(c: char) -> String {
+    match c {
+        '\n' => "\\n".into(),
+        '\r' => "\\r".into(),
+        '\t' => "\\t".into(),
+        '\u{8}' => "\\b".into(),
+        '\u{c}' => "\\f".into(),
+        c => format!("\\x{:02x}", c as u32),
+    }
+}
+
+/// An atom in a listing, where every item has one line.
+fn atom_text(atoms: &AtomTable, atom: u32) -> String {
+    let text = atoms.text(atom);
+    if text.contains(char::is_control) {
+        text.chars().map(|c| if c.is_control() { control(c) } else { c.into() }).collect()
+    } else {
+        text
+    }
+}
+
 fn func_kind_str(kind: u8) -> &'static str {
     match kind {
         1 => "function*",
@@ -24,7 +45,7 @@ fn func_name(atoms: &AtomTable, f: &Function) -> String {
     if f.name == 0 {
         "<anonymous>".into()
     } else {
-        atoms.text(f.name)
+        atom_text(atoms, f.name)
     }
 }
 
@@ -38,14 +59,7 @@ fn quote_listing(s: &JsString) -> String {
             }
             Ok('"') => out.push_str("\\\""),
             Ok('\\') => out.push_str("\\\\"),
-            Ok('\n') => out.push_str("\\n"),
-            Ok('\r') => out.push_str("\\r"),
-            Ok('\t') => out.push_str("\\t"),
-            Ok('\u{8}') => out.push_str("\\b"),
-            Ok('\u{c}') => out.push_str("\\f"),
-            Ok(c) if (c as u32) < 0x20 => {
-                let _ = write!(out, "\\x{:02x}", c as u32);
-            }
+            Ok(c) if c.is_control() => out.push_str(&control(c)),
             Ok(c) => out.push(c),
         }
     }
@@ -65,7 +79,7 @@ pub fn format_value(atoms: &AtomTable, v: &Value, depth: usize, max_depth: usize
         Value::Bool(b) => b.to_string(),
         Value::Int32(i) => i.to_string(),
         Value::Float64(d) => {
-            let s = js_number(*d);
+            let s = if *d == 0.0 && d.is_sign_negative() { "-0".into() } else { js_number(*d) };
             if d.is_finite() && !s.contains(['.', 'e']) {
                 s + ".0"
             } else {
@@ -74,7 +88,8 @@ pub fn format_value(atoms: &AtomTable, v: &Value, depth: usize, max_depth: usize
         }
         Value::String(s) => quote_listing(s),
         Value::Object(props) => {
-            let items: Vec<String> = props.iter().map(|(k, x)| format!("{}: {}", atoms.text(*k), sub(x))).collect();
+            let items: Vec<String> =
+                props.iter().map(|(k, x)| format!("{}: {}", atom_text(atoms, *k), sub(x))).collect();
             format!("{{ {} }}", items.join(", "))
         }
         Value::Array(items) | Value::Template { items, .. } => {
@@ -126,11 +141,11 @@ fn operand_text(atoms: &AtomTable, info: &OpInfo, bc: &[u8], pc: usize, base: us
         Fmt::u32 => format!("0x{:X}", rd_u32(p, be)),
         Fmt::const_ => format!("c[{}]", base + rd_u32(p, be) as usize),
         Fmt::npop => format!("nargs={}", rd_u16(p, be)),
-        Fmt::atom => atoms.text(rd_u32(p, be)),
-        Fmt::atom_u8 => format!("{} {}", atoms.text(rd_u32(p, be)), p[4]),
-        Fmt::atom_u16 => format!("{} {}", atoms.text(rd_u32(p, be)), rd_u16(&p[4..], be)),
+        Fmt::atom => atom_text(atoms, rd_u32(p, be)),
+        Fmt::atom_u8 => format!("{} {}", atom_text(atoms, rd_u32(p, be)), p[4]),
+        Fmt::atom_u16 => format!("{} {}", atom_text(atoms, rd_u32(p, be)), rd_u16(&p[4..], be)),
         Fmt::label8 | Fmt::label16 | Fmt::label | Fmt::label_u16 => target(),
-        Fmt::atom_label_u8 | Fmt::atom_label_u16 => format!("{} {}", atoms.text(rd_u32(p, be)), target()),
+        Fmt::atom_label_u8 | Fmt::atom_label_u16 => format!("{} {}", atom_text(atoms, rd_u32(p, be)), target()),
     }
 }
 
@@ -247,30 +262,37 @@ impl<'a> TextDisasm<'a> {
     fn module_header(&mut self, m: &Module) {
         let atoms = &self.prog.atoms;
         let mut s = String::new();
-        let _ = writeln!(s, "; ===== Module: {} =====", atoms.text(m.name));
+        let _ = writeln!(s, "; ===== Module: {} =====", atom_text(atoms, m.name));
         if !m.req_modules.is_empty() {
             s.push_str("; Imports:\n");
             for r in &m.req_modules {
-                let _ = writeln!(s, ";   from \"{}\"", atoms.text(*r));
+                let _ = writeln!(s, ";   from \"{}\"", atom_text(atoms, *r));
             }
         }
-        if !m.exports.is_empty() {
+        if !m.exports.is_empty() || !m.star_exports.is_empty() {
             s.push_str("; Exports:\n");
             for e in &m.exports {
                 if e.export_type == 0 {
-                    let _ = writeln!(s, ";   export {};", atoms.text(e.export_name));
+                    let _ = writeln!(s, ";   export {};", atom_text(atoms, e.export_name));
                 } else {
-                    let from =
-                        m.req_modules.get(e.var_idx as usize).map(|a| atoms.text(*a)).unwrap_or_else(|| "?".into());
+                    let from = m
+                        .req_modules
+                        .get(e.var_idx as usize)
+                        .map(|a| atom_text(atoms, *a))
+                        .unwrap_or_else(|| "?".into());
                     let _ = writeln!(
                         s,
                         ";   export {{ {} as {} }} from \"{}\";",
-                        atoms.text(e.local_name),
-                        atoms.text(e.export_name),
+                        atom_text(atoms, e.local_name),
+                        atom_text(atoms, e.export_name),
                         from
                     );
                 }
             }
+        }
+        for e in &m.star_exports {
+            let from = m.req_modules.get(*e as usize).map_or("?".into(), |a| atom_text(atoms, *a));
+            let _ = writeln!(s, ";   export * from \"{from}\";");
         }
         s.push('\n');
         self.out.push_str(&s);
@@ -318,7 +340,7 @@ impl<'a> TextDisasm<'a> {
         if let Some(d) = &f.debug {
             self.line(&format!(
                 ";   filename={}  line={}  pc2line_len={}",
-                atoms.text(d.filename),
+                atom_text(atoms, d.filename),
                 d.line_num,
                 d.pc2line.len()
             ));
@@ -329,7 +351,7 @@ impl<'a> TextDisasm<'a> {
                 self.line(&format!(
                     ";   [{:2}] {:<20} scope={} next={} kind={} {}{}{}",
                     i,
-                    atoms.text(vd.name),
+                    atom_text(atoms, vd.name),
                     vd.scope_level,
                     vd.scope_next,
                     vd.var_kind,
@@ -353,7 +375,7 @@ impl<'a> TextDisasm<'a> {
                 self.line(&format!(
                     ";   [{:2}] {:<20} var_idx={} kind={} {}{}{}{}",
                     i,
-                    atoms.text(cv.name),
+                    atom_text(atoms, cv.name),
                     cv.var_idx,
                     cv.var_kind,
                     kind,
@@ -406,7 +428,7 @@ impl<'a> TextDisasm<'a> {
             // QuickJS 2026 names globals by closure variable index
             if info.fmt == Fmt::var_ref && info.name.contains("_var") && !info.name.contains("var_ref") {
                 if let Some(cv) = f.closure_vars.get(rd_u16(&bc[pc + 1..], be) as usize) {
-                    ops = format!("{ops} ({})", atoms.text(cv.name));
+                    ops = format!("{ops} ({})", atom_text(atoms, cv.name));
                 }
             }
             let sep = if ops.is_empty() { "" } else { " " };
@@ -651,4 +673,19 @@ pub fn stats(prog: &Program) -> String {
     let _ = writeln!(out, ";   cpool:        {cpool}");
     let _ = writeln!(out, ";   bytecode:     {bytes} bytes");
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bytecode::Flavor;
+
+    #[test]
+    fn every_item_has_one_line() {
+        let user = vec![JsString::from_str("a\nb\u{1b}[2J\u{85}é")];
+        let atoms = AtomTable { user, first_atom: 10, flavor: Flavor::Vanilla };
+        assert_eq!(atom_text(&atoms, 10), "a\\nb\\x1b[2J\\x85é");
+        assert_eq!(quote_listing(&atoms.user[0]), "\"a\\nb\\x1b[2J\\x85é\"");
+        assert_eq!(format_value(&atoms, &Value::Float64(-0.0), 0, 1), "-0.0");
+    }
 }

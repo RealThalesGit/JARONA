@@ -27,7 +27,16 @@ fn no_compiler() {
 #[test]
 fn good_output() {
     let Some(dir) = qjs_dir() else { return };
-    for name in ["04_classes.bin", "41_obfuscated.bin", "52_stripped.bin", "63_flattened.bin"] {
+    for name in [
+        "04_classes.bin",
+        "41_obfuscated.bin",
+        "52_stripped.bin",
+        "58_finally_continue.bin",
+        "63_flattened.bin",
+        // `"s" >= (i && v)` is written the other way round
+        "75_loop_bindings.bin",
+        "78_return_from_loop.bin",
+    ] {
         let out = verify(&dir, name);
         let text = String::from_utf8_lossy(&out.stderr);
         assert!(out.status.success(), "{name}: {text}");
@@ -45,16 +54,23 @@ fn bad_output() {
     let work = std::env::temp_dir().join(format!("jarona-bad-output-{}", std::process::id()));
     std::fs::create_dir_all(&work).unwrap();
     let fake = work.join("qjsc");
-    for (change, expected) in [("s/return/throw/", "`throw`"), ("s/return/return (/", "does not compile")] {
+    for (name, change, expected) in [
+        ("04_classes.bin", "s/return/throw/", "`throw`"),
+        ("04_classes.bin", "s/return/return (/", "does not compile"),
+        // out of `try ... finally` and `for ... of`
+        ("78_return_from_loop.bin", "s/return [cr];/return;/", "without a value"),
+        ("75_loop_bindings.bin", "s/ <= \"s\"/ > \"s\"/", "`>` is"),
+        ("75_loop_bindings.bin", "s/ <= \"s\"/ >= \"s\"/", "`<`"),
+    ] {
         let script = format!(
             "#!/bin/sh\nsed '{change}' script.js > new.js && mv new.js script.js\nexec '{}' \"$@\"\n",
             real.display()
         );
         std::fs::write(&fake, script).unwrap();
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let out = verify(&work, "04_classes.bin");
+        let out = verify(&work, name);
         let text = String::from_utf8_lossy(&out.stderr);
-        assert!(!out.status.success() && text.contains(expected), "{change}: {text}");
+        assert!(!out.status.success() && text.contains(expected), "{name}: {change}: {text}");
     }
     std::fs::remove_dir_all(&work).unwrap();
 }

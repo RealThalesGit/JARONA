@@ -1,0 +1,2 @@
+# Headers of QuickJS and Frida: not counted in the languages of the project
+tools/*.h linguist-vendored

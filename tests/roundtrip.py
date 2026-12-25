@@ -13,6 +13,8 @@ import tempfile
 from collections import Counter
 from pathlib import Path
 
+from strip import strip_with
+
 
 def program(g):
     return g.program() if modern else g.program(modern=False)
@@ -80,12 +82,7 @@ if __name__ == "__main__":
     modern = probe.returncode == 0 or args.generator.name != "generate_modern.py"
     directive, strip_option = "", []
     if args.strip:
-        # QuickJS 2025 replaced the directive by an option of qjsc
-        usage = subprocess.run([qjsc, "-h"], capture_output=True, text=True)
-        if "\n-s " in usage.stdout + usage.stderr:
-            strip_option = ["-s"]
-        else:
-            directive = '"use strip";'
+        strip_option, directive = strip_with(qjsc)
     Path("target").mkdir(exist_ok=True)
     output = Path(tempfile.mkdtemp(prefix="roundtrip-", dir="target")).resolve()
     print(output, flush=True)

@@ -1,0 +1,363 @@
+
+  ; ===== Function #1: function <anonymous> =====
+  ;   args=1  vars=0  defined_args=1  stack_size=3
+  ;   closure_vars=0  cpool=0  bytecode_len=17  locals=1
+  ;   js_mode=0x00  func_kind=0  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=81_continue_to_condition.js  line=4  pc2line_len=0
+  ; ----- Locals / Args (1) -----
+  ;   [ 0] x                    scope=0 next=0 kind=0 
+  ; ----- Bytecode (17 bytes) -----
+  [0x0000] get_var                  out    ; stack -0 +1
+  [0x0005] get_field2               push    ; stack -1 +2
+  [0x000A] get_arg0                    ; stack -0 +1
+  [0x000B] call_method              nargs=1    ; stack -2 +1
+  [0x000E] drop                        ; stack -1 +0
+  [0x000F] get_arg0                    ; stack -0 +1
+  [0x0010] return                      ; stack -1 +0
+  ; ===== End Function #1 =====
+
+
+  ; ===== Function #2: function fromForIn =====
+  ;   args=2  vars=1  defined_args=2  stack_size=4
+  ;   closure_vars=0  cpool=0  bytecode_len=57  locals=3
+  ;   js_mode=0x00  func_kind=0  has_prototype=1  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=81_continue_to_condition.js  line=5  pc2line_len=10
+  ; ----- Locals / Args (3) -----
+  ;   [ 0] c                    scope=0 next=0 kind=0 
+  ;   [ 1] o                    scope=0 next=0 kind=0 
+  ;   [ 2] k                    scope=4 next=-1 kind=0 const lexical 
+  ; ----- Bytecode (57 bytes) -----
+  [0x0000] catch                    -> 0x0019    ; stack -0 +1
+  [0x0005] set_loc_uninitialized    0    ; stack -0 +0
+  [0x0008] get_arg1                    ; stack -0 +1
+  [0x0009] for_in_start                ; stack -1 +1
+  [0x000A] goto8                    -> 0x0011    ; stack -0 +0
+  [0x000C] put_loc0                    ; stack -1 +0
+  [0x000D] drop                        ; stack -1 +0
+  [0x000E] drop                        ; stack -1 +0
+  [0x000F] goto8                    -> 0x001A    ; stack -0 +0
+  [0x0011] for_in_next                 ; stack -1 +3
+  [0x0012] if_false8                -> 0x000C    ; stack -1 +0
+  [0x0014] drop                        ; stack -1 +0
+  [0x0015] drop                        ; stack -1 +0
+  [0x0016] drop                        ; stack -1 +0
+  [0x0017] goto8                    -> 0x001A    ; stack -0 +0
+  [0x0019] throw                       ; stack -1 +0
+  [0x001A] get_arg0                    ; stack -0 +1
+  [0x001B] push_1                      ; stack -0 +1
+  [0x001C] gt                          ; stack -2 +1
+  [0x001D] if_false8                -> 0x002B    ; stack -1 +0
+  [0x001F] get_var                  log    ; stack -0 +1
+  [0x0024] push_atom_value          more    ; stack -0 +1
+  [0x0029] call1                       ; stack -1 +1
+  [0x002A] drop                        ; stack -1 +0
+  [0x002B] get_var                  log    ; stack -0 +1
+  [0x0030] get_arg0                    ; stack -0 +1
+  [0x0031] inc                         ; stack -1 +1
+  [0x0032] set_arg0                    ; stack -1 +1
+  [0x0033] call1                       ; stack -1 +1
+  [0x0034] push_3                      ; stack -0 +1
+  [0x0035] lt                          ; stack -2 +1
+  [0x0036] if_true8                 -> 0x0000    ; stack -1 +0
+  [0x0038] return_undef                ; stack -0 +0
+  ; ===== End Function #2 =====
+
+
+  ; ===== Function #3: function fromFinally =====
+  ;   args=1  vars=1  defined_args=1  stack_size=6
+  ;   closure_vars=0  cpool=0  bytecode_len=110  locals=2
+  ;   js_mode=0x00  func_kind=0  has_prototype=1  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=81_continue_to_condition.js  line=18  pc2line_len=15
+  ; ----- Locals / Args (2) -----
+  ;   [ 0] c                    scope=0 next=0 kind=0 
+  ;   [ 1] k                    scope=2 next=-1 kind=0 lexical 
+  ; ----- Bytecode (110 bytes) -----
+  [0x0000] set_loc_uninitialized    0    ; stack -0 +0
+  [0x0003] catch                    -> 0x0012    ; stack -0 +1
+  [0x0008] drop                        ; stack -1 +0
+  [0x0009] undefined                   ; stack -0 +1
+  [0x000A] gosub                    -> 0x0018    ; stack -0 +0
+  [0x000F] drop                        ; stack -1 +0
+  [0x0010] goto8                    -> 0x005C    ; stack -0 +0
+  [0x0012] gosub                    -> 0x0018    ; stack -0 +0
+  [0x0017] throw                       ; stack -1 +0
+  [0x0018] catch                    -> 0x001F    ; stack -0 +1
+  [0x001D] get_arg0                    ; stack -0 +1
+  [0x001E] throw                       ; stack -1 +0
+  [0x001F] drop                        ; stack -1 +0
+  [0x0020] catch                    -> 0x0048    ; stack -0 +1
+  [0x0025] get_var                  log    ; stack -0 +1
+  [0x002A] get_arg0                    ; stack -0 +1
+  [0x002B] post_inc                    ; stack -1 +2
+  [0x002C] put_arg0                    ; stack -1 +0
+  [0x002D] call1                       ; stack -1 +1
+  [0x002E] push_3                      ; stack -0 +1
+  [0x002F] gt                          ; stack -2 +1
+  [0x0030] if_false8                -> 0x003E    ; stack -1 +0
+  [0x0032] drop                        ; stack -1 +0
+  [0x0033] undefined                   ; stack -0 +1
+  [0x0034] gosub                    -> 0x004E    ; stack -0 +0
+  [0x0039] drop                        ; stack -1 +0
+  [0x003A] drop                        ; stack -1 +0
+  [0x003B] drop                        ; stack -1 +0
+  [0x003C] goto8                    -> 0x005C    ; stack -0 +0
+  [0x003E] drop                        ; stack -1 +0
+  [0x003F] undefined                   ; stack -0 +1
+  [0x0040] gosub                    -> 0x004E    ; stack -0 +0
+  [0x0045] drop                        ; stack -1 +0
+  [0x0046] goto8                    -> 0x005B    ; stack -0 +0
+  [0x0048] gosub                    -> 0x004E    ; stack -0 +0
+  [0x004D] throw                       ; stack -1 +0
+  [0x004E] get_var                  log    ; stack -0 +1
+  [0x0053] push_atom_value          f    ; stack -0 +1
+  [0x0058] call1                       ; stack -1 +1
+  [0x0059] drop                        ; stack -1 +0
+  [0x005A] ret                         ; stack -1 +0
+  [0x005B] ret                         ; stack -1 +0
+  [0x005C] get_arg0                    ; stack -0 +1
+  [0x005D] post_inc                    ; stack -1 +2
+  [0x005E] put_arg0                    ; stack -1 +0
+  [0x005F] put_loc0                    ; stack -1 +0
+  [0x0060] get_var                  log    ; stack -0 +1
+  [0x0065] get_arg0                    ; stack -0 +1
+  [0x0066] dec                         ; stack -1 +1
+  [0x0067] set_arg0                    ; stack -1 +1
+  [0x0068] call1                       ; stack -1 +1
+  [0x0069] push_6                      ; stack -0 +1
+  [0x006A] lt                          ; stack -2 +1
+  [0x006B] if_true8                 -> 0x0000    ; stack -1 +0
+  [0x006D] return_undef                ; stack -0 +0
+  ; ===== End Function #3 =====
+
+
+  ; ===== Function #4: function* items =====
+  ;   args=0  vars=0  defined_args=0  stack_size=4
+  ;   closure_vars=0  cpool=0  bytecode_len=61  locals=0
+  ;   js_mode=0x00  func_kind=1  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=81_continue_to_condition.js  line=35  pc2line_len=7
+  ; ----- Bytecode (61 bytes) -----
+  [0x0000] initial_yield               ; stack -0 +0
+  [0x0001] catch                    -> 0x0028    ; stack -0 +1
+  [0x0006] push_1                      ; stack -0 +1
+  [0x0007] yield                       ; stack -1 +2
+  [0x0008] if_false8                -> 0x0011    ; stack -1 +0
+  [0x000A] nip_catch                   ; stack -2 +1
+  [0x000B] gosub                    -> 0x002E    ; stack -0 +0
+  [0x0010] return_async                ; stack -1 +0
+  [0x0011] drop                        ; stack -1 +0
+  [0x0012] push_2                      ; stack -0 +1
+  [0x0013] yield                       ; stack -1 +2
+  [0x0014] if_false8                -> 0x001D    ; stack -1 +0
+  [0x0016] nip_catch                   ; stack -2 +1
+  [0x0017] gosub                    -> 0x002E    ; stack -0 +0
+  [0x001C] return_async                ; stack -1 +0
+  [0x001D] drop                        ; stack -1 +0
+  [0x001E] drop                        ; stack -1 +0
+  [0x001F] undefined                   ; stack -0 +1
+  [0x0020] gosub                    -> 0x002E    ; stack -0 +0
+  [0x0025] drop                        ; stack -1 +0
+  [0x0026] goto8                    -> 0x003B    ; stack -0 +0
+  [0x0028] gosub                    -> 0x002E    ; stack -0 +0
+  [0x002D] throw                       ; stack -1 +0
+  [0x002E] get_var                  log    ; stack -0 +1
+  [0x0033] push_atom_value          closed    ; stack -0 +1
+  [0x0038] call1                       ; stack -1 +1
+  [0x0039] drop                        ; stack -1 +0
+  [0x003A] ret                         ; stack -1 +0
+  [0x003B] undefined                   ; stack -0 +1
+  [0x003C] return_async                ; stack -1 +0
+  ; ===== End Function #4 =====
+
+
+  ; ===== Function #5: function fromForOf =====
+  ;   args=2  vars=0  defined_args=2  stack_size=7
+  ;   closure_vars=0  cpool=0  bytecode_len=74  locals=2
+  ;   js_mode=0x00  func_kind=0  has_prototype=1  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=81_continue_to_condition.js  line=43  pc2line_len=9
+  ; ----- Locals / Args (2) -----
+  ;   [ 0] c                    scope=0 next=0 kind=0 
+  ;   [ 1] o                    scope=0 next=0 kind=0 
+  ; ----- Bytecode (74 bytes) -----
+  [0x0000] catch                    -> 0x000F    ; stack -0 +1
+  [0x0005] drop                        ; stack -1 +0
+  [0x0006] undefined                   ; stack -0 +1
+  [0x0007] gosub                    -> 0x0015    ; stack -0 +0
+  [0x000C] drop                        ; stack -1 +0
+  [0x000D] goto8                    -> 0x0031    ; stack -0 +0
+  [0x000F] gosub                    -> 0x0015    ; stack -0 +0
+  [0x0014] throw                       ; stack -1 +0
+  [0x0015] get_var                  items    ; stack -0 +1
+  [0x001A] call0                       ; stack -1 +1
+  [0x001B] for_of_start                ; stack -1 +3
+  [0x001C] goto8                    -> 0x002A    ; stack -0 +0
+  [0x001E] get_arg1                    ; stack -0 +1
+  [0x001F] swap                        ; stack -2 +2
+  [0x0020] put_field                m    ; stack -2 +0
+  [0x0025] iterator_close              ; stack -3 +0
+  [0x0026] drop                        ; stack -1 +0
+  [0x0027] drop                        ; stack -1 +0
+  [0x0028] goto8                    -> 0x003C    ; stack -0 +0
+  [0x002A] for_of_next              0    ; stack -3 +5
+  [0x002C] if_false8                -> 0x001E    ; stack -1 +0
+  [0x002E] drop                        ; stack -1 +0
+  [0x002F] iterator_close              ; stack -3 +0
+  [0x0030] ret                         ; stack -1 +0
+  [0x0031] get_var                  log    ; stack -0 +1
+  [0x0036] get_arg0                    ; stack -0 +1
+  [0x0037] call1                       ; stack -1 +1
+  [0x0038] push_0                      ; stack -0 +1
+  [0x0039] gt                          ; stack -2 +1
+  [0x003A] if_true8                 -> 0x0000    ; stack -1 +0
+  [0x003C] get_var                  log    ; stack -0 +1
+  [0x0041] get_arg0                    ; stack -0 +1
+  [0x0042] inc                         ; stack -1 +1
+  [0x0043] set_arg0                    ; stack -1 +1
+  [0x0044] call1                       ; stack -1 +1
+  [0x0045] push_4                      ; stack -0 +1
+  [0x0046] gt                          ; stack -2 +1
+  [0x0047] if_false8                -> 0x0000    ; stack -1 +0
+  [0x0049] return_undef                ; stack -0 +0
+  ; ===== End Function #5 =====
+
+
+  ; ===== Function #6: function outerInFinally =====
+  ;   args=1  vars=1  defined_args=1  stack_size=7
+  ;   closure_vars=0  cpool=0  bytecode_len=55  locals=2
+  ;   js_mode=0x00  func_kind=0  has_prototype=1  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=81_continue_to_condition.js  line=58  pc2line_len=8
+  ; ----- Locals / Args (2) -----
+  ;   [ 0] c                    scope=0 next=0 kind=0 
+  ;   [ 1] v                    scope=5 next=-1 kind=0 const lexical 
+  ; ----- Bytecode (55 bytes) -----
+  [0x0000] get_arg0                    ; stack -0 +1
+  [0x0001] post_dec                    ; stack -1 +2
+  [0x0002] put_arg0                    ; stack -1 +0
+  [0x0003] push_0                      ; stack -0 +1
+  [0x0004] gt                          ; stack -2 +1
+  [0x0005] if_false8                -> 0x0036    ; stack -1 +0
+  [0x0007] catch                    -> 0x0016    ; stack -0 +1
+  [0x000C] drop                        ; stack -1 +0
+  [0x000D] undefined                   ; stack -0 +1
+  [0x000E] gosub                    -> 0x001C    ; stack -0 +0
+  [0x0013] drop                        ; stack -1 +0
+  [0x0014] goto8                    -> 0x0000    ; stack -0 +0
+  [0x0016] gosub                    -> 0x001C    ; stack -0 +0
+  [0x001B] throw                       ; stack -1 +0
+  [0x001C] set_loc_uninitialized    0    ; stack -0 +0
+  [0x001F] get_var                  items    ; stack -0 +1
+  [0x0024] call0                       ; stack -1 +1
+  [0x0025] for_of_start                ; stack -1 +3
+  [0x0026] goto8                    -> 0x002E    ; stack -0 +0
+  [0x0028] put_loc0                    ; stack -1 +0
+  [0x0029] iterator_close              ; stack -3 +0
+  [0x002A] drop                        ; stack -1 +0
+  [0x002B] drop                        ; stack -1 +0
+  [0x002C] goto8                    -> 0x0000    ; stack -0 +0
+  [0x002E] for_of_next              0    ; stack -3 +5
+  [0x0030] if_false8                -> 0x0028    ; stack -1 +0
+  [0x0032] drop                        ; stack -1 +0
+  [0x0033] iterator_close              ; stack -3 +0
+  [0x0034] goto8                    -> 0x001C    ; stack -0 +0
+  [0x0036] return_undef                ; stack -0 +0
+  ; ===== End Function #6 =====
+
+
+  ; ===== Function #7: function <eval> =====
+  ;   args=0  vars=2  defined_args=0  stack_size=8
+  ;   closure_vars=0  cpool=6  bytecode_len=233  locals=2
+  ;   js_mode=0x00  func_kind=0  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=81_continue_to_condition.js  line=1  pc2line_len=16
+  ; ----- Locals / Args (2) -----
+  ;   [ 0] <ret>                scope=0 next=-1 kind=0 
+  ;   [ 1] c                    scope=2 next=-1 kind=0 const lexical 
+  ; ----- Constant Pool (6 entries) -----
+  ;   c[0] _function_1
+  ;   c[1] _function_2
+  ;   c[2] _function_3
+  ;   c[3] _function_4
+  ;   c[4] _function_5
+  ;   c[5] _function_6
+  ; ----- Bytecode (233 bytes) -----
+  [0x0000] check_define_var         out 128    ; stack -0 +0
+  [0x0006] check_define_var         log 128    ; stack -0 +0
+  [0x000C] check_define_var         fromForIn 64    ; stack -0 +0
+  [0x0012] check_define_var         fromFinally 64    ; stack -0 +0
+  [0x0018] check_define_var         items 64    ; stack -0 +0
+  [0x001E] check_define_var         fromForOf 64    ; stack -0 +0
+  [0x0024] check_define_var         outerInFinally 64    ; stack -0 +0
+  [0x002A] define_var               out 130    ; stack -0 +0
+  [0x0030] define_var               log 128    ; stack -0 +0
+  [0x0036] fclosure8                c[1]    ; stack -0 +1
+  [0x0038] define_func              fromForIn 0    ; stack -1 +0
+  [0x003E] fclosure8                c[2]    ; stack -0 +1
+  [0x0040] define_func              fromFinally 0    ; stack -1 +0
+  [0x0046] fclosure8                c[3]    ; stack -0 +1
+  [0x0048] define_func              items 0    ; stack -1 +0
+  [0x004E] fclosure8                c[4]    ; stack -0 +1
+  [0x0050] define_func              fromForOf 0    ; stack -1 +0
+  [0x0056] fclosure8                c[5]    ; stack -0 +1
+  [0x0058] define_func              outerInFinally 0    ; stack -1 +0
+  [0x005E] array_from               nargs=0    ; stack -0 +1
+  [0x0061] put_var_init             out    ; stack -1 +0
+  [0x0066] fclosure8                c[0]    ; stack -0 +1
+  [0x0068] set_name                 log    ; stack -1 +1
+  [0x006D] put_var_init             log    ; stack -1 +0
+  [0x0072] undefined                   ; stack -0 +1
+  [0x0073] put_loc0                    ; stack -1 +0
+  [0x0074] set_loc_uninitialized    1    ; stack -0 +0
+  [0x0077] push_0                      ; stack -0 +1
+  [0x0078] push_1                      ; stack -0 +1
+  [0x0079] push_2                      ; stack -0 +1
+  [0x007A] array_from               nargs=3    ; stack -0 +1
+  [0x007D] for_of_start                ; stack -1 +3
+  [0x007E] goto8                    -> 0x00E1    ; stack -0 +0
+  [0x0080] put_loc1                    ; stack -1 +0
+  [0x0081] array_from               nargs=0    ; stack -0 +1
+  [0x0084] dup                         ; stack -1 +2
+  [0x0085] put_var                  out    ; stack -1 +0
+  [0x008A] put_loc0                    ; stack -1 +0
+  [0x008B] get_var                  fromForIn    ; stack -0 +1
+  [0x0090] get_loc_check            1    ; stack -0 +1
+  [0x0093] object                      ; stack -0 +1
+  [0x0094] push_1                      ; stack -0 +1
+  [0x0095] define_field             p    ; stack -2 +1
+  [0x009A] push_2                      ; stack -0 +1
+  [0x009B] define_field             q    ; stack -2 +1
+  [0x00A0] call2                       ; stack -1 +1
+  [0x00A1] put_loc0                    ; stack -1 +0
+  [0x00A2] get_var                  fromFinally    ; stack -0 +1
+  [0x00A7] get_loc_check            1    ; stack -0 +1
+  [0x00AA] call1                       ; stack -1 +1
+  [0x00AB] put_loc0                    ; stack -1 +0
+  [0x00AC] get_var                  fromForOf    ; stack -0 +1
+  [0x00B1] get_loc_check            1    ; stack -0 +1
+  [0x00B4] object                      ; stack -0 +1
+  [0x00B5] call2                       ; stack -1 +1
+  [0x00B6] put_loc0                    ; stack -1 +0
+  [0x00B7] get_var                  outerInFinally    ; stack -0 +1
+  [0x00BC] get_loc_check            1    ; stack -0 +1
+  [0x00BF] call1                       ; stack -1 +1
+  [0x00C0] put_loc0                    ; stack -1 +0
+  [0x00C1] get_var                  console    ; stack -0 +1
+  [0x00C6] get_field2               log    ; stack -1 +2
+  [0x00CB] get_var                  out    ; stack -0 +1
+  [0x00D0] get_field2               join    ; stack -1 +2
+  [0x00D5] push_atom_value               ; stack -0 +1
+  [0x00DA] call_method              nargs=1    ; stack -2 +1
+  [0x00DD] call_method              nargs=1    ; stack -2 +1
+  [0x00E0] put_loc0                    ; stack -1 +0
+  [0x00E1] for_of_next              0    ; stack -3 +5
+  [0x00E3] if_false8                -> 0x0080    ; stack -1 +0
+  [0x00E5] drop                        ; stack -1 +0
+  [0x00E6] iterator_close              ; stack -3 +0
+  [0x00E7] get_loc0                    ; stack -0 +1
+  [0x00E8] return                      ; stack -1 +0
+  ; ===== End Function #7 =====
+

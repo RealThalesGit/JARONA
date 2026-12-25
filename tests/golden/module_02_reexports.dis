@@ -148,6 +148,7 @@
 ;   export { default as hi } from "./lib.js";
 ;   export { * as libns } from "./lib.js";
 ;   export twice;
+;   export * from "./lib.js";
 
 
   ; ===== Function #6: function <anonymous> =====

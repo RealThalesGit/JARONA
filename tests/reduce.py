@@ -2,13 +2,16 @@
 
     python3 tests/reduce.py target/roundtrip-xxxx/123/input.js /path/to/quickjs
 
-Removes lines and blocks for as long as the difference stays, and prints what
-is left.  Runs the program: only for generated test programs.
+Removes lines and blocks, then parts of the expressions, for as long as the
+difference stays, and prints what is left.  Runs the program: only for generated test programs.
 """
 import argparse
+import re
 import subprocess
 import tempfile
 from pathlib import Path
+
+from strip import strip_with
 
 
 def differs(text):
@@ -53,6 +56,31 @@ def candidates(lines, i, size):
             yield lines[:i] + lines[i + 1:j] + lines[j + 1:]
 
 
+def simpler(line):
+    """The line with something in brackets, or an operand, made shorter."""
+    for i, c in enumerate(line):
+        if c in "([{":
+            depth = 0
+            for j in range(i, len(line)):
+                depth += (line[j] in "([{") - (line[j] in ")]}")
+                if depth == 0:
+                    inner = line[i + 1:j]
+                    texts = ["1", c + line[j], inner] if c == "(" else ["1", c + line[j]]
+                    texts += [f"({part.strip()})" for part in re.split(r"&&|\|\||\?\?|[?:,;]", inner)]
+                    yield from (line[:i] + text + line[j + 1:] for text in texts if len(text) < j + 1 - i)
+                    break
+
+
+def shorten(lines):
+    """`lines` with every expression as short as it can be."""
+    i = 0
+    while i < len(lines):
+        shorter = (lines[:i] + [text] + lines[i + 1:] for text in simpler(lines[i]))
+        smaller = next((c for c in shorter if differs("\n".join(c))), None)
+        lines, i = (smaller, i) if smaller else (lines, i + 1)
+    return lines
+
+
 def reduce(lines):
     size = max(len(lines) // 2, 1)
     while True:
@@ -81,11 +109,8 @@ if __name__ == "__main__":
     binary = args.binary.resolve()
     source, strip = args.source.read_text(), []
     if args.strip:
-        # (an option of the later releases, a directive before)
-        if b"-s " in subprocess.run([qjsc, "-h"], capture_output=True).stdout:
-            strip = ["-s"]
-        else:
-            source = '"use strip";\n' + source
+        strip, directive = strip_with(qjsc)
+        source = directive + source
     if not differs(source):
         raise SystemExit("the program does not behave differently")
-    print("\n".join(reduce(source.split("\n"))))
+    print("\n".join(reduce(shorten(reduce(source.split("\n"))))))

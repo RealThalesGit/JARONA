@@ -1,0 +1,109 @@
+; ===== Module: quickjs-module-functions.js =====
+; Exports:
+;   export twice;
+;   export held;
+;   export gen;
+
+
+  ; ===== Function #1: function twice =====
+  ;   args=1  vars=0  defined_args=1  stack_size=3
+  ;   closure_vars=1  cpool=0  bytecode_len=6  locals=1
+  ;   js_mode=0x01  func_kind=0  has_prototype=1  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=quickjs-module-functions.js  line=0  pc2line_len=14
+  ; ----- Locals / Args (1) -----
+  ;   [ 0] a                    scope=0 next=0 kind=0 
+  ; ----- Closure Vars (1) -----
+  ;   [ 0] other                var_idx=1 kind=10 
+  ; ----- Bytecode (6 bytes) -----
+  [0x0000] get_arg0                    ; stack -0 +1
+  [0x0001] get_var_ref0                ; stack -0 +1
+  [0x0002] get_arg0                    ; stack -0 +1
+  [0x0003] call1                       ; stack -1 +1
+  [0x0004] add                         ; stack -2 +1
+  [0x0005] return                      ; stack -1 +0
+  ; ===== End Function #1 =====
+
+
+  ; ===== Function #2: function other =====
+  ;   args=1  vars=0  defined_args=1  stack_size=1
+  ;   closure_vars=0  cpool=0  bytecode_len=2  locals=1
+  ;   js_mode=0x01  func_kind=0  has_prototype=1  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=quickjs-module-functions.js  line=0  pc2line_len=6
+  ; ----- Locals / Args (1) -----
+  ;   [ 0] a                    scope=0 next=0 kind=0 
+  ; ----- Bytecode (2 bytes) -----
+  [0x0000] get_arg0                    ; stack -0 +1
+  [0x0001] return                      ; stack -1 +0
+  ; ===== End Function #2 =====
+
+
+  ; ===== Function #3: function <anonymous> =====
+  ;   args=0  vars=0  defined_args=0  stack_size=1
+  ;   closure_vars=0  cpool=0  bytecode_len=2  locals=0
+  ;   js_mode=0x01  func_kind=0  has_prototype=1  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=quickjs-module-functions.js  line=0  pc2line_len=4
+  ; ----- Bytecode (2 bytes) -----
+  [0x0000] push_3                      ; stack -0 +1
+  [0x0001] return                      ; stack -1 +0
+  ; ===== End Function #3 =====
+
+
+  ; ===== Function #4: async function* gen =====
+  ;   args=0  vars=0  defined_args=0  stack_size=1
+  ;   closure_vars=0  cpool=0  bytecode_len=3  locals=0
+  ;   js_mode=0x01  func_kind=3  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=quickjs-module-functions.js  line=0  pc2line_len=2
+  ; ----- Bytecode (3 bytes) -----
+  [0x0000] initial_yield               ; stack -0 +0
+  [0x0001] undefined                   ; stack -0 +1
+  [0x0002] return_async                ; stack -1 +0
+  ; ===== End Function #4 =====
+
+
+  ; ===== Function #5: async function <eval> =====
+  ;   args=0  vars=0  defined_args=0  stack_size=4
+  ;   closure_vars=5  cpool=4  bytecode_len=40  locals=0
+  ;   js_mode=0x01  func_kind=2  has_prototype=0  has_debug=1
+  ;   need_home_object=0  is_derived_ctor=0  super_allowed=0  arguments_allowed=1
+  ;   filename=quickjs-module-functions.js  line=0  pc2line_len=20
+  ; ----- Closure Vars (5) -----
+  ;   [ 0] twice                var_idx=0 kind=10 module_decl 
+  ;   [ 1] other                var_idx=1 kind=10 module_decl 
+  ;   [ 2] held                 var_idx=2 kind=0 module_decl 
+  ;   [ 3] gen                  var_idx=3 kind=10 module_decl 
+  ;   [ 4] console              var_idx=0 kind=0 global 
+  ; ----- Constant Pool (4 entries) -----
+  ;   c[0] _function_1
+  ;   c[1] _function_2
+  ;   c[2] _function_3
+  ;   c[3] _function_4
+  ; ----- Bytecode (40 bytes) -----
+  [0x0000] push_this                   ; stack -0 +1
+  [0x0001] if_false8                -> 0x000D    ; stack -1 +0
+  [0x0003] fclosure8                c[0]    ; stack -0 +1
+  [0x0005] put_var_ref0                ; stack -1 +0
+  [0x0006] fclosure8                c[1]    ; stack -0 +1
+  [0x0008] put_var_ref1                ; stack -1 +0
+  [0x0009] fclosure8                c[3]    ; stack -0 +1
+  [0x000B] put_var_ref3                ; stack -1 +0
+  [0x000C] return_undef                ; stack -0 +0
+  [0x000D] fclosure8                c[2]    ; stack -0 +1
+  [0x000F] set_name                 held    ; stack -1 +1
+  [0x0014] put_var_ref2                ; stack -1 +0
+  [0x0015] get_var                  4 (console)    ; stack -0 +1
+  [0x0018] get_field2               log    ; stack -1 +2
+  [0x001D] get_var_ref0                ; stack -0 +1
+  [0x001E] push_2                      ; stack -0 +1
+  [0x001F] call1                       ; stack -1 +1
+  [0x0020] get_var_ref2                ; stack -0 +1
+  [0x0021] typeof                      ; stack -1 +1
+  [0x0022] call_method              nargs=2    ; stack -2 +1
+  [0x0025] drop                        ; stack -1 +0
+  [0x0026] undefined                   ; stack -0 +1
+  [0x0027] return_async                ; stack -1 +0
+  ; ===== End Function #5 =====
+
