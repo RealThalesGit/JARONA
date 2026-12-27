@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 use std::ffi::OsString;
+use std::fmt::Write as _;
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -13,6 +14,7 @@ use jarona::bytecode::heap::{is_frida_runtime, Image};
 use jarona::bytecode::{self, Flavor};
 use jarona::gadget::{Gadget, Numbering};
 use jarona::{decompiler, disasm, verify};
+
 #[derive(Parser)]
 #[command(
     name = "jarona-decompile",
@@ -381,9 +383,9 @@ fn run(mut cli: Cli) -> Result<(), String> {
         out.push_str(&decompiler::decompile_program(&mut prog));
     } else {
         out.push_str("; ============================================\n");
-        out.push_str(&format!("; JARONA QuickJS Bytecode Decompiler v{}\n", env!("CARGO_PKG_VERSION")));
-        out.push_str(&format!("; File: {shown}\n"));
-        out.push_str(&format!("; Size: {} bytes ({} bytes bytecode payload)\n", file.len(), payload.len()));
+        let _ = writeln!(out, "; JARONA QuickJS Bytecode Decompiler v{}", env!("CARGO_PKG_VERSION"));
+        let _ = writeln!(out, "; File: {shown}");
+        let _ = writeln!(out, "; Size: {} bytes ({} bytes bytecode payload)", file.len(), payload.len());
         out.push_str("; ============================================\n\n");
         out.push_str(&disasm::disasm_text(&prog));
     }
@@ -734,7 +736,9 @@ fn report_heap(cli: &Cli, images: &[Image], head: String) -> Result<(), String> 
         eprintln!("info: the top level ended before it could be read: running this again may catch it");
     }
     let (out, shown) = heap_text(cli, scan, false);
-    write_output(cli, &(head + &out))?;
+    let mut full = head;
+    full.push_str(&out);
+    write_output(cli, &full)?;
     if shown == 0 {
         return Err("no script found in the image".into());
     }
@@ -795,7 +799,10 @@ fn heap_text(cli: &Cli, mut scan: bytecode::heap::Scan, added: bool) -> (String,
             eprint!("{}", disasm::atom_listing(prog));
         }
         if cli.decompile {
-            out.push_str(&format!("/* ===== {title}{summary} ===== */\n"));
+            out.push_str("/* ===== ");
+            out.push_str(title);
+            out.push_str(&summary);
+            out.push_str(" ===== */\n");
             let mut js = decompiler::decompile_program(prog);
             if added {
                 // the script may be strict code: declare the names
@@ -804,13 +811,19 @@ fn heap_text(cli: &Cli, mut scan: bytecode::heap::Scan, added: bool) -> (String,
                     if js.starts_with(&bare) {
                         js.insert_str(0, "var ");
                     } else {
-                        js = js.replacen(&format!("\n{bare}"), &format!("\nvar {bare}"), 1);
+                        let needle = format!("\n{bare}");
+                        if let Some(pos) = js.find(&needle) {
+                            js.insert_str(pos + 1, "var ");
+                        }
                     }
                 }
             }
             out.push_str(&js);
         } else {
-            out.push_str(&format!("; ===== {title}{summary} =====\n"));
+            out.push_str("; ===== ");
+            out.push_str(title);
+            out.push_str(&summary);
+            out.push_str(" =====\n");
             out.push_str(&disasm::disasm_text(prog));
         }
         out.push('\n');

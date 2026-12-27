@@ -1,8 +1,5 @@
-//! `--pid`: the memory of a running process (Linux, Android).
-//!
-//! The process is paused while it is read, and goes on afterwards.  Reading
-//! a process that is not a child of this one needs root on Android; on
-//! Linux root, or the same user and `kernel.yama.ptrace_scope` 0.
+// --pid 
+// include the PID of the process
 
 use std::ffi::c_int;
 use std::io::{Read, Seek, SeekFrom};
@@ -30,9 +27,12 @@ const MAX_RANGE: u64 = 1 << 30;
 
 /// The state letter of a process (`T`: stopped).
 fn state(pid: c_int) -> Option<char> {
-    // `pid (name) state ...`
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    stat.rsplit(')').next()?.trim_start().chars().next()
+    use std::io::Read;
+    let mut f = std::fs::File::open(format!("/proc/{pid}/stat")).ok()?;
+    let mut buf = [0u8; 4096]; // /proc/<pid>/stat < 4 KiB всегда
+    let n = f.read(&mut buf).ok()?;
+    let s = std::str::from_utf8(&buf[..n]).ok()?;
+    s.rsplit(')').next()?.trim_start().bytes().next().map(char::from)
 }
 
 /// A process stopped for as long as this value lives.
