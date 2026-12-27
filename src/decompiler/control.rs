@@ -2098,12 +2098,11 @@ impl<'a> Eng<'a> {
                 .filter(|x| x.op == Op::SetLocUninitialized)
                 .map(|x| i64::from(x.arg))
                 .collect();
-            #[expect(clippy::needless_range_loop, reason = "k indexes jump_srcs and statement_end too")]
-            for k in e..end {
+            // #[expect(clippy::needless_range_loop, reason = "k indexes jump_srcs and statement_end too")]
+            for (k, x) in insns.iter().enumerate().take(end).skip(e) {
                 if self.jump_srcs[k].iter().any(|&s| s < h || s >= end) {
                     break;
                 }
-                let x = &insns[k];
                 let uses = matches!(
                     x.op,
                     Op::GetLoc | Op::GetLocCheck | Op::PutLoc | Op::PutLocCheck | Op::SetLoc | Op::SetLocCheck
