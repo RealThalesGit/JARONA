@@ -2098,6 +2098,7 @@ impl<'a> Eng<'a> {
                 .filter(|x| x.op == Op::SetLocUninitialized)
                 .map(|x| i64::from(x.arg))
                 .collect();
+            #[expect(clippy::needless_range_loop, reason = "k indexes jump_srcs and statement_end too")]
             for k in e..end {
                 if self.jump_srcs[k].iter().any(|&s| s < h || s >= end) {
                     break;

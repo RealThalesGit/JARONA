@@ -1,9 +1,5 @@
-//! Reading the memory of the host while the script starts.
-//!
-//! QuickJS frees the top-level code of a script once it has run, long
-//! before `--wait` ends.  From the moment the gadget opens the script's
-//! file, the host is stopped every millisecond or less, and the memory images
-//! that hold a live top level are kept.
+// !Reading the memory of the host while the script starts.
+// !Before end reads, so kinda fix it or batch
 
 use std::ffi::{c_char, c_int, c_void, CString};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -20,29 +16,33 @@ extern "C" {
     fn read(fd: c_int, buf: *mut c_void, n: usize) -> isize;
 }
 
-// the same on every architecture the gadget exists for
 const IN_NONBLOCK: c_int = 0o4000;
 const IN_CLOEXEC: c_int = 0o2000000;
 const IN_OPEN: u32 = 0x20;
 
-/// A small script is loaded, run and freed in less than a millisecond.
 const SHORTEST: Duration = Duration::from_micros(100);
 const STARTING: Duration = Duration::from_millis(1);
-/// The gadget normally loads the script this soon after opening it.
 const LOADING: Duration = Duration::from_millis(100);
 const LONGEST: Duration = Duration::from_millis(50);
-/// Images kept: a loader may evaluate one script after the other.
 const MAX_KEPT: usize = 8;
-/// How much longer than `--wait` the pauses may make the run.
 const MAX_EXTRA: Duration = Duration::from_secs(15);
 
-/// Tells when a file is opened.
+/**
+ * Watches a file for open events via inotify.
+ *
+ * @property {OwnedFd} 0 - The inotify file descriptor, owned and closed on drop.
+ */
 pub(super) struct Watch(OwnedFd);
 
 impl Watch {
+    /**
+     * Creates a watch on `file` for open events.
+     *
+     * @param {Path} file - Path to the file to watch.
+     * @returns {Watch | null} A watch, or `null` if inotify could not be set up.
+     */
     pub(super) fn new(file: &Path) -> Option<Watch> {
         let path = CString::new(file.as_os_str().as_bytes()).ok()?;
-        // SAFETY: plain system calls; the descriptor is owned from here on
         unsafe {
             let fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
             if fd < 0 {
@@ -53,14 +53,26 @@ impl Watch {
         }
     }
 
+    /**
+     * Reports whether an open event has arrived since the last check.
+     *
+     * @returns {boolean} `true` if the watched file was opened.
+     */
     fn opened(&self) -> bool {
         let mut buf = [0u64; 64];
-        // SAFETY: a buffer of that size; the descriptor does not block
         unsafe { read(self.0.as_raw_fd(), buf.as_mut_ptr().cast(), std::mem::size_of_val(&buf)) > 0 }
     }
 }
 
-/// Let `pid` run for `wait`; return the images worth keeping.
+/**
+ * Lets `pid` run for `wait`, sampling its memory to capture live top-level
+ * code before QuickJS frees it.
+ *
+ * @param {u32} pid - Target process id.
+ * @param {Watch | null} script - Watch that signals when the script file is opened.
+ * @param {Duration} wait - How long to let the process run.
+ * @returns {Image[]} Memory images worth keeping.
+ */
 pub(super) fn run(pid: u32, script: Option<&Watch>, wait: Duration) -> Vec<Image> {
     let start = Instant::now();
     let mut kept: Vec<(TopLevels, Image)> = Vec::new();
@@ -76,7 +88,6 @@ pub(super) fn run(pid: u32, script: Option<&Watch>, wait: Duration) -> Vec<Image
             let Some(stopped) = Stopped::new(pid) else { break };
             let Ok(image) = read_memory(pid, Ranges::All) else { break };
             let now = heap::top_levels(&image);
-            // often while something happens, seldom when nothing does
             slice = if !now.started && ran - opened > LOADING {
                 STARTING
             } else if now.functions == 0 || now != before {
@@ -85,7 +96,6 @@ pub(super) fn run(pid: u32, script: Option<&Watch>, wait: Duration) -> Vec<Image
                 (slice * 5 / 4).min(LONGEST)
             };
             before = now.clone();
-            // (an image not kept is freed here: that takes longer than a slice)
             keep(&mut kept, now, image);
             let t = Instant::now();
             drop(stopped);
@@ -99,8 +109,15 @@ pub(super) fn run(pid: u32, script: Option<&Watch>, wait: Duration) -> Vec<Image
     kept.into_iter().map(|(_, image)| image).collect()
 }
 
-/// Add an image if it shows a new top level, or more of one that was still
-/// being loaded.
+/**
+ * Adds an image if it shows a new top level, or replaces a kept image when it
+ * shows more of a top level that was still being loaded.
+ *
+ * @template T
+ * @param {Array<[TopLevels, T]>} kept - Accumulated images and their metadata.
+ * @param {TopLevels} now - Metadata of the candidate image.
+ * @param {T} image - The candidate image.
+ */
 fn keep<T>(kept: &mut Vec<(TopLevels, T)>, now: TopLevels, image: T) {
     if now.live.is_empty() {
         return;
